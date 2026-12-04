@@ -3,17 +3,11 @@ set -euo pipefail
 
 # Kounter 1-command installer / updater for macOS
 # Usage:
-#   KOUNTER_REPO="org/kounter" curl -fsSL https://raw.githubusercontent.com/<org>/<repo>/main/scripts/install.sh | bash
-# Or set DEFAULT_REPO below once you push Kounter to GitHub.
+#   curl -fsSL https://raw.githubusercontent.com/wxlf1e/kounter/main/scripts/install.sh | bash
 
-REPO="${KOUNTER_REPO:-YOUR_ORG/kounter}"
+REPO="${KOUNTER_REPO:-wxlf1e/kounter}"
 APP_NAME="Kounter.app"
 DEST_APP="/Applications/${APP_NAME}"
-
-if [[ "$REPO" == "YOUR_ORG/kounter" ]]; then
-  echo "Loi: Hay dat bien KOUNTER_REPO='org/repo' hoac sua DEFAULT_REPO trong scripts/install.sh"
-  exit 1
-fi
 
 ARCH="$(uname -m)"
 echo "==> Dang kiem tra ban Kounter moi nhat tu github.com/${REPO} (${ARCH})..."
