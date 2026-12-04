@@ -952,6 +952,7 @@ export interface AppInfo {
   tasksDir?: string;
   settingsPath?: string;
   defaultRepoPath?: string;
+  figmaPluginManifestPath?: string;
   bridgePort?: number;
   bridgeOnline?: boolean;
   bridgeError?: string;

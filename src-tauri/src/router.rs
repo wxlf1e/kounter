@@ -207,16 +207,17 @@ async fn route(
 
     if method == "POST" && path == "/api/open-system-path" {
         let target = js::trim_str(body.get("target"));
-        let dir = match target.as_str() {
-            "tasksDir" => tasks_dir.clone(),
-            "defaultRepo" => default_repo.clone(),
-            _ => bail!("Target khong hop le (chi ho tro tasksDir | defaultRepo)"),
+        let (path_to_open, reveal) = match target.as_str() {
+            "tasksDir" => (tasks_dir.clone(), false),
+            "defaultRepo" => (default_repo.clone(), false),
+            "figmaPlugin" => (util::ensure_figma_plugin_extracted()?, true),
+            _ => bail!("Target khong hop le (chi ho tro tasksDir | defaultRepo | figmaPlugin)"),
         };
-        if dir.as_os_str().is_empty() || !dir.exists() {
-            bail!("Thu muc chua ton tai: {}", dir.display());
+        if path_to_open.as_os_str().is_empty() || !path_to_open.exists() {
+            bail!("Thu muc hoac tep chua ton tai: {}", path_to_open.display());
         }
-        open_in_file_manager(&dir, false)?;
-        return Ok(Some(ApiResponse::ok(json!({ "ok": true, "path": path_str(&dir) }))));
+        open_in_file_manager(&path_to_open, reveal)?;
+        return Ok(Some(ApiResponse::ok(json!({ "ok": true, "path": path_str(&path_to_open) }))));
     }
 
     if method == "GET" && path == "/api/app/update-check" {

@@ -2,6 +2,35 @@
 
 use std::path::{Path, PathBuf};
 
+const FIGMA_PLUGIN_MANIFEST: &str = include_str!("../../figma-plugin/manifest.json");
+const FIGMA_PLUGIN_CODE: &str = include_str!("../../figma-plugin/code.js");
+const FIGMA_PLUGIN_UI: &str = include_str!("../../figma-plugin/ui.html");
+
+/// Materialize the embedded Figma plugin (`manifest.json`, `code.js`, `ui.html`) into the
+/// user's application data directory so colleagues installing the packaged app can import
+/// `manifest.json` into Figma Desktop without cloning the source repo.
+pub fn ensure_figma_plugin_extracted() -> anyhow::Result<PathBuf> {
+    let plugin_dir = dirs::data_dir()
+        .unwrap_or_else(|| dirs::home_dir().unwrap_or_default())
+        .join("figma-agy-studio")
+        .join("figma-plugin");
+    std::fs::create_dir_all(&plugin_dir)?;
+    for (name, content) in [
+        ("manifest.json", FIGMA_PLUGIN_MANIFEST),
+        ("code.js", FIGMA_PLUGIN_CODE),
+        ("ui.html", FIGMA_PLUGIN_UI),
+    ] {
+        let path = plugin_dir.join(name);
+        let unchanged = std::fs::read_to_string(&path)
+            .map(|existing| existing == content)
+            .unwrap_or(false);
+        if !unchanged {
+            std::fs::write(&path, content.as_bytes())?;
+        }
+    }
+    Ok(plugin_dir.join("manifest.json"))
+}
+
 /// ISO-8601 UTC timestamp with milliseconds, matching JS `new Date().toISOString()`.
 pub fn now_iso() -> String {
     chrono::Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Millis, true)

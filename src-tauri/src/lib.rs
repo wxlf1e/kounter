@@ -65,6 +65,9 @@ fn app_info(state: tauri::State<'_, Arc<AppState>>) -> Value {
         "tasksDir": state.tasks_dir.to_string_lossy(),
         "settingsPath": state.settings_path.to_string_lossy(),
         "defaultRepoPath": eff_repo.to_string_lossy(),
+        "figmaPluginManifestPath": util::ensure_figma_plugin_extracted()
+            .map(|p| p.to_string_lossy().to_string())
+            .unwrap_or_default(),
         "bridgePort": state.bridge_port,
         "bridgeOnline": state.bridge_online.load(std::sync::atomic::Ordering::Relaxed),
         "bridgeError": state.bridge_error_string(),
@@ -169,6 +172,7 @@ pub fn run() {
                         .join("tasks")
                 });
             recover_orphaned_running_tasks(&tasks_dir);
+            let _ = util::ensure_figma_plugin_extracted();
             let default_repo = std::env::var("STUDIO_DEFAULT_REPO")
                 .map(std::path::PathBuf::from)
                 .unwrap_or_else(|_| util::guess_default_repo());

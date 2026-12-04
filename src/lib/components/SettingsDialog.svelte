@@ -3,6 +3,7 @@
     AlertTriangle,
     Check,
     CheckCircle2,
+    ClipboardCopy,
     FolderOpen,
     Gauge,
     Layers,
@@ -15,7 +16,7 @@
     XCircle,
   } from '@lucide/svelte';
   import { api, getAppInfo, isTauri } from '../api';
-  import { hasNativeDialogs, pickDirectory } from '../native';
+  import { copyText, hasNativeDialogs, pickDirectory } from '../native';
   import { toasts } from '../stores/toasts.svelte';
   import { THEME_PRESETS, ui } from '../stores/ui.svelte';
   import type { ActiveAgent, AgentProvider, AppSettings, DetectedAgent, EnvCheckResponse } from '../types';
@@ -143,9 +144,20 @@
     }
   }
 
-  async function openFolder(target: 'tasksDir' | 'defaultRepo'): Promise<void> {
+  async function openFolder(target: 'tasksDir' | 'defaultRepo' | 'figmaPlugin'): Promise<void> {
     try {
       await api('/api/open-system-path', { method: 'POST', body: { target } });
+    } catch (err) {
+      toasts.error(errMessage(err), { category: 'system' });
+    }
+  }
+
+  async function copyFigmaManifestPath(): Promise<void> {
+    const p = ui.appInfo.figmaPluginManifestPath;
+    if (!p) return;
+    try {
+      await copyText(p);
+      toasts.success('Đã copy đường dẫn manifest.json của Figma Plugin', { category: 'system' });
     } catch (err) {
       toasts.error(errMessage(err), { category: 'system' });
     }
@@ -425,6 +437,27 @@
           Mở thư mục Tasks
         </Button>
       </div>
+
+      <div class="flex flex-col gap-1.5 border-t border-line pt-2.5 text-[11px] text-muted">
+        <div class="flex flex-wrap items-center justify-between gap-2">
+          <span class="min-w-0 flex-1 truncate font-mono" title={ui.appInfo.figmaPluginManifestPath}>
+            Figma Plugin: {ui.appInfo.figmaPluginManifestPath || '—'}
+          </span>
+          <div class="flex shrink-0 items-center gap-1.5">
+            {#if ui.appInfo.figmaPluginManifestPath}
+              <Button size="xs" variant="ghost" icon={ClipboardCopy} onclick={() => void copyFigmaManifestPath()}>
+                Copy path
+              </Button>
+            {/if}
+            <Button size="xs" variant="primary" icon={FolderOpen} onclick={() => void openFolder('figmaPlugin')}>
+              Mở manifest.json
+            </Button>
+          </div>
+        </div>
+        <p class="text-[10.5px] text-subtle">
+          Figma Desktop → <b class="text-fg">Plugins → Development → Import plugin from manifest…</b> → chọn file <code class="font-mono text-fg">manifest.json</code> này để kết nối Kounter.
+        </p>
+      </div>
     </section>
 
     <!-- 3. Environment Readiness -->
@@ -475,7 +508,7 @@
       <div class="mb-2 flex items-center justify-between">
         <p class="text-[12px] font-semibold text-fg-strong">Phím tắt nhanh</p>
         <span class="font-mono text-[10.5px] text-subtle">
-          {isTauri ? 'macOS Native (Rust / Tauri)' : 'Web Bridge'} · v{ui.appInfo.version || '2.0.0'}
+          {isTauri ? 'Desktop Native (Rust / Tauri)' : 'Web Bridge'} · v{ui.appInfo.version || '2.0.0'}
         </span>
       </div>
       <div class="grid grid-cols-1 gap-1.5 sm:grid-cols-2">
