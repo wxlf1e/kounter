@@ -509,6 +509,13 @@ async function extractLiveDomSnapshot(cdp, sessionId, selector) {
       return boxes;
     };
 
+    const isGlobalShell = (el) =>
+      Boolean(
+        el &&
+          el.closest &&
+          el.closest('header.oa-header, .oa-header, nav.oa-header, .oa-nav-item, .oa-header__nav'),
+      );
+
     const elements = [];
     const seen = new Set();
     const walker = document.createTreeWalker(root, NodeFilter.SHOW_TEXT);
@@ -517,7 +524,7 @@ async function extractLiveDomSnapshot(cdp, sessionId, selector) {
       const text = (node.nodeValue || '').replace(/\\s+/g, ' ').trim();
       if (!text || text.length < 1 || text.length > 120) continue;
       const el = node.parentElement;
-      if (!el) continue;
+      if (!el || isGlobalShell(el)) continue;
       const tag = (el.tagName || '').toLowerCase();
       if (tag === 'script' || tag === 'style' || tag === 'noscript' || tag === 'svg') continue;
       const cs = getComputedStyle(el);
@@ -611,6 +618,13 @@ async function extractLiveDomSnapshot(cdp, sessionId, selector) {
       elements,
     };
   })()`;
+  // Wait for web fonts to settle before reading getComputedStyle so font-family/height never flicker
+  await cdp
+    .evalJs(
+      `Promise.race([document.fonts ? document.fonts.ready : Promise.resolve(), new Promise((r) => setTimeout(r, 1500))])`,
+      sessionId,
+    )
+    .catch(() => {});
   return cdp.evalJs(expr, sessionId).catch(() => null);
 }
 

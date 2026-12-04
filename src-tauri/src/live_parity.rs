@@ -1688,7 +1688,35 @@ pub fn audit_live_dom_vs_figma(screen_dir: &Path) -> Result<Value> {
     let mut ok_checks: Vec<Value> = Vec::new();
 
     for (idx, fg) in figma_specs.iter().enumerate() {
-        let exact = live_specs.iter().find(|lv| lv.norm == fg.norm);
+        // When the same text appears multiple times (e.g. sidebar vs card/tab), pick the closest
+        // matching live candidate deterministically instead of blindly taking the first DOM node.
+        let exact = live_specs
+            .iter()
+            .filter(|lv| lv.norm == fg.norm)
+            .min_by_key(|lv| {
+                let mut penalty: i32 = 0;
+                if let (Some(fs_f), Some(fs_l)) = (fg.font_size, lv.font_size) {
+                    if (fs_f - fs_l).abs() > 0.8 {
+                        penalty += 30;
+                    }
+                }
+                if let (Some(fw_f), Some(fw_l)) = (fg.font_weight, lv.font_weight) {
+                    if (fw_f - fw_l).abs() >= 90 {
+                        penalty += 25;
+                    }
+                }
+                if let (Some(c_f), Some(c_l)) = (fg.color, lv.color) {
+                    if !c_f.matches(c_l, 14.0) {
+                        penalty += 40;
+                    }
+                }
+                if let (Some(ff_f), Some(ff_l)) = (&fg.font_family, &lv.font_family) {
+                    if !ff_f.eq_ignore_ascii_case(ff_l) {
+                        penalty += 20;
+                    }
+                }
+                penalty
+            });
         if let Some(lv) = exact {
             dim_text.record(true);
             let mut typo_diffs: Vec<String> = Vec::new();
@@ -2025,7 +2053,7 @@ pub fn audit_live_dom_vs_figma(screen_dir: &Path) -> Result<Value> {
     let report = json!({
         "ok": true,
         "available": true,
-        "auditVersion": 2,
+        "auditVersion": 3,
         "okCount": ok_count,
         "issueCount": issue_count,
         "cssIssueCount": css_issue_count,
@@ -2063,6 +2091,111 @@ pub fn read_saved_live_audit(screen_dir: &Path) -> Result<Value> {
         }
     }
     audit_live_dom_vs_figma(screen_dir)
+}
+
+/// Automatically starts the project's local dev server (`npm run start` / `npm run dev`)
+/// when targeting `localhost:<port>` and the port is not yet listening.
+/// Returns `Ok(true)` if a new server was started and became ready, `Ok(false)` if already up or non-local.
+pub fn ensure_local_dev_server(target_url: &str, repo_path: &str) -> Result<bool> {
+    let trimmed = target_url.trim();
+    let without_scheme = trimmed
+        .strip_prefix("https://")
+        .or_else(|| trimmed.strip_prefix("http://"))
+        .unwrap_or("");
+    let host_port = without_scheme.split('/').next().unwrap_or("");
+    let (host, port_str) = match host_port.rsplit_once(':') {
+        Some((h, p)) => (h.to_ascii_lowercase(), p),
+        None => (
+            host_port.to_ascii_lowercase(),
+            if trimmed.starts_with("https://") { "443" } else { "80" },
+        ),
+    };
+    if host != "localhost" && host != "127.0.0.1" {
+        return Ok(false);
+    }
+    let Ok(port) = port_str.parse::<u16>() else {
+        return Ok(false);
+    };
+
+    let port_listening = || -> bool {
+        let addr = std::net::SocketAddr::from(([127, 0, 0, 1], port));
+        std::net::TcpStream::connect_timeout(&addr, std::time::Duration::from_millis(180)).is_ok()
+    };
+
+    if port_listening() {
+        return Ok(false);
+    }
+
+    let repo = repo_path.trim();
+    if repo.is_empty() {
+        bail!(
+            "Chưa chạy dev server tại localhost:{port} và chưa cấu hình thư mục Repo. Hãy chạy `npm start` hoặc chọn Repo trong Settings để Kounter tự bật."
+        );
+    }
+    let repo_dir = Path::new(repo);
+    let pkg_json = repo_dir.join("package.json");
+    if !pkg_json.is_file() {
+        bail!(
+            "Chưa chạy dev server tại localhost:{port} (không tìm thấy package.json trong `{repo}` để tự bật)."
+        );
+    }
+    let pkg_val: Value = std::fs::read_to_string(&pkg_json)
+        .ok()
+        .and_then(|s| serde_json::from_str(&s).ok())
+        .unwrap_or(Value::Null);
+    let scripts = pkg_val.get("scripts").and_then(Value::as_object);
+    let script_name = if scripts.and_then(|m| m.get("start")).is_some() {
+        "start"
+    } else if scripts.and_then(|m| m.get("dev")).is_some() {
+        "dev"
+    } else {
+        bail!(
+            "Chưa chạy dev server tại localhost:{port} và package.json không có script `start` hoặc `dev`."
+        );
+    };
+
+    let npm_bin = if cfg!(windows) { "npm.cmd" } else { "npm" };
+    let mut cmd = Command::new(npm_bin);
+    util::no_window(&mut cmd);
+    let mut child = cmd
+        .args(["run", script_name])
+        .current_dir(repo_dir)
+        .env("PATH", util::augmented_path_env())
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::piped())
+        .spawn()
+        .with_context(|| format!("Không thể tự bật `npm run {script_name}` trong `{repo}`"))?;
+
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(45);
+    while std::time::Instant::now() < deadline {
+        if port_listening() {
+            std::thread::sleep(std::time::Duration::from_millis(600));
+            return Ok(true);
+        }
+        if let Ok(Some(status)) = child.try_wait() {
+            let mut err_buf = String::new();
+            if let Some(mut se) = child.stderr.take() {
+                use std::io::Read;
+                let _ = se.read_to_string(&mut err_buf);
+            }
+            let tail: String = err_buf
+                .lines()
+                .rev()
+                .take(6)
+                .collect::<Vec<_>>()
+                .into_iter()
+                .rev()
+                .collect::<Vec<_>>()
+                .join(" | ");
+            bail!("Tự bật `npm run {script_name}` thất bại (exit {status}): {tail}");
+        }
+        std::thread::sleep(std::time::Duration::from_millis(500));
+    }
+
+    bail!(
+        "Đã tự bật `npm run {script_name}` nhưng sau 45s vẫn chưa thấy localhost:{port} phản hồi. Hãy kiểm tra terminal xem code có lỗi biên dịch không."
+    );
 }
 
 fn extract_url_path(url: &str) -> String {

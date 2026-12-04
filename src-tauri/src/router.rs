@@ -1466,13 +1466,33 @@ async fn route(
                 "outPng": path_str(&out_png),
                 "outDomJson": path_str(&out_dom),
             });
+            let check_url = url.clone();
+            let check_repo = repo_path.clone();
+            let _ = blocking(move || crate::live_parity::ensure_local_dev_server(&check_url, &check_repo)).await?;
             let cap_res = blocking(move || crate::live_parity::run_cdp_job(job, 35)).await?;
             let final_w = cap_res.get("width").and_then(Value::as_u64).unwrap_or(width as u64);
             let final_h = cap_res.get("height").and_then(Value::as_u64).unwrap_or(height as u64);
             let audit_dir = s_dir.clone();
-            let audit_report = blocking(move || crate::live_parity::audit_live_dom_vs_figma(&audit_dir))
+            let mut audit_report = blocking(move || crate::live_parity::audit_live_dom_vs_figma(&audit_dir))
                 .await
                 .unwrap_or_else(|_| json!({ "ok": true, "available": false, "okCount": 0, "issueCount": 0, "checks": [] }));
+            if audit_report.get("available").and_then(Value::as_bool) == Some(false) && !repo_path.is_empty() {
+                let br_repo = repo_path.clone();
+                if let Ok(br_info) = blocking(move || Ok(crate::git::get_git_branches_info(&br_repo))).await {
+                    let cur_br = js::trim_str(br_info.get("currentBranch"));
+                    if !cur_br.is_empty() {
+                        let base_err = js::trim_str(audit_report.get("error"));
+                        if let Some(obj) = audit_report.as_object_mut() {
+                            obj.insert(
+                                "error".into(),
+                                json!(format!(
+                                    "{base_err} (Repo hiện đang ở nhánh `{cur_br}` — kiểm tra xem bạn có đang mở nhầm nhánh không.)"
+                                )),
+                            );
+                        }
+                    }
+                }
+            }
 
             if let Some(Value::Array(screens)) = obj_mut(&mut task).get_mut("screens") {
                 if let Some(scr) = screens.get_mut(screen_idx) {
@@ -1755,6 +1775,9 @@ async fn route(
                 "tabId": tab_id,
                 "items": items,
             });
+            let check_origin = base_origin.clone();
+            let check_repo = repo_path.clone();
+            let _ = blocking(move || crate::live_parity::ensure_local_dev_server(&check_origin, &check_repo)).await?;
             let cap_res = blocking(move || crate::live_parity::run_cdp_job(job, timeout_secs)).await?;
             let results = cap_res
                 .get("results")
