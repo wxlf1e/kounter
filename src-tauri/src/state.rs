@@ -182,8 +182,14 @@ impl AppState {
             {
                 let pgid = format!("-{pid}");
                 let _ = std::process::Command::new("kill").args(["-TERM", &pgid]).status();
+                let _ = std::process::Command::new("kill").args(["-TERM", &pid.to_string()]).status();
             }
-            let _ = std::process::Command::new("kill").args(["-TERM", &pid.to_string()]).status();
+            #[cfg(windows)]
+            {
+                let mut cmd = std::process::Command::new("taskkill");
+                crate::util::no_window(&mut cmd);
+                let _ = cmd.args(["/PID", &pid.to_string(), "/T", "/F"]).status();
+            }
         }
 
         if let Ok(mut runs) = self.active_runs.lock() {

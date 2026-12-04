@@ -270,11 +270,18 @@ def analyze_git_delta(
             if rel:
                 file_status.setdefault(rel, "A")
 
-    scope_norm = scope.strip().strip("/")
+    scope_norms = [
+        s.strip().replace("\\", "/").strip("/")
+        for s in re.split(r"[,\n;]+", scope or "")
+        if s.strip().replace("\\", "/").strip("/")
+    ]
     scoped_files = {
         rel: st
         for rel, st in file_status.items()
-        if (not scope_norm or rel.startswith(scope_norm + "/") or rel == scope_norm)
+        if (
+            not scope_norms
+            or any(rel.startswith(sn + "/") or rel == sn for sn in scope_norms)
+        )
     }
 
     # Discover Angular component directories inside scope
@@ -289,14 +296,16 @@ def analyze_git_delta(
                 continue
             comp_dirs_changed.setdefault(parent, {})[rel] = st
 
-    # Detect ALL existing component directories under scope on disk to report unchanged siblings
+    # Detect ALL existing component directories under scope(s) on disk to report unchanged siblings
     unchanged_components: list[str] = []
-    if scope_norm and (repo / scope_norm).is_dir():
-        all_html = sorted((repo / scope_norm).rglob("*.html"))
-        for hf in all_html:
-            d = str(hf.parent.relative_to(repo)).replace("\\", "/")
-            if d not in comp_dirs_changed:
-                unchanged_components.append(d)
+    seen_unchanged: set[str] = set()
+    for sn in scope_norms:
+        if (repo / sn).is_dir():
+            for hf in sorted((repo / sn).rglob("*.html")):
+                d = str(hf.parent.relative_to(repo)).replace("\\", "/")
+                if d not in comp_dirs_changed and d not in seen_unchanged:
+                    seen_unchanged.add(d)
+                    unchanged_components.append(d)
 
     new_components: list[dict[str, Any]] = []
     modified_components: list[dict[str, Any]] = []

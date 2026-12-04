@@ -37,14 +37,16 @@ fn tlgp_venv_python() -> String {
     if !p.is_empty() {
         return p;
     }
-    let fallback = dirs::home_dir()
-        .unwrap_or_default()
-        .join("tlgp-tools")
-        .join(".venv")
-        .join("bin")
-        .join("python");
+    let home = dirs::home_dir().unwrap_or_default();
+    let fallback = if cfg!(windows) {
+        home.join("tlgp-tools").join(".venv").join("Scripts").join("python.exe")
+    } else {
+        home.join("tlgp-tools").join(".venv").join("bin").join("python")
+    };
     if fallback.exists() {
         path_str(&fallback)
+    } else if cfg!(windows) {
+        "python".into()
     } else {
         "python3".into()
     }

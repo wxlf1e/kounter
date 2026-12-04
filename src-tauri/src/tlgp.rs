@@ -476,6 +476,43 @@ fn parse_url_port(url: &str) -> Option<u16> {
     }
 }
 
+fn parse_diff_scopes(raw: &str) -> Vec<String> {
+    let mut out: Vec<String> = Vec::new();
+    for part in raw.split([',', '\n', ';']) {
+        let cleaned = part.trim().replace('\\', "/").trim_matches('/').to_string();
+        if !cleaned.is_empty() && !out.contains(&cleaned) {
+            out.push(cleaned);
+        }
+    }
+    out
+}
+
+fn derive_scopes_leaf(scopes: &[String]) -> String {
+    if scopes.is_empty() {
+        return String::new();
+    }
+    if scopes.len() == 1 {
+        return scopes[0].rsplit('/').next().unwrap_or("").to_string();
+    }
+    let split_all: Vec<Vec<&str>> = scopes.iter().map(|s| s.split('/').collect()).collect();
+    let mut common: Vec<&str> = Vec::new();
+    let min_len = split_all.iter().map(Vec::len).min().unwrap_or(0);
+    for idx in 0..min_len {
+        let cand = split_all[0][idx];
+        if split_all.iter().all(|v| v[idx] == cand) {
+            common.push(cand);
+        } else {
+            break;
+        }
+    }
+    if let Some(&last) = common.last() {
+        if !matches!(last, "src" | "app" | "features" | "pages" | "modules" | "views") {
+            return last.to_string();
+        }
+    }
+    scopes[0].rsplit('/').next().unwrap_or("").to_string()
+}
+
 /// Zero-LLM fast pre-scanner (< 100ms) that extracts routes, auth localStorage keys,
 /// API endpoints (for `mockApis`), component/template inventory, resolved `vi.json` labels,
 /// and live devServer probe into `<out_dir>/feature_prescan.md`.
@@ -563,8 +600,13 @@ pub fn generate_feature_prescan(
         res
     };
 
-    let clean_scope = diff_scope.trim().trim_matches('/').replace('\\', "/");
-    let scope_leaf = clean_scope.rsplit('/').next().unwrap_or("").to_string();
+    let scopes = parse_diff_scopes(diff_scope);
+    let clean_scope = scopes.first().cloned().unwrap_or_default();
+    let scope_leaves: Vec<String> = scopes
+        .iter()
+        .filter_map(|s| s.rsplit('/').next().filter(|l| !l.is_empty()).map(str::to_string))
+        .collect();
+    let scope_leaf = derive_scopes_leaf(&scopes);
 
     // 1. Live local dev-server fast TCP probe (< 120ms)
     let probe_port = parse_url_port(live_app_url).unwrap_or(4200);
@@ -581,16 +623,16 @@ pub fn generate_feature_prescan(
         }
     }
 
-    // 3. Extract matching routes from `app.routes.ts` & scope routing files
+    // 3. Extract matching routes from `app.routes.ts` & all selected scope routing files
     let mut route_hits: Vec<String> = Vec::new();
     let mut route_files = vec!["src/app/app.routes.ts".to_string()];
-    if !clean_scope.is_empty() {
-        for f in list_rel_files(&clean_scope) {
-            if f.ends_with(".routes.ts") || f.ends_with("-routing.module.ts") {
+    for sc in &scopes {
+        for f in list_rel_files(sc) {
+            if (f.ends_with(".routes.ts") || f.ends_with("-routing.module.ts")) && !route_files.contains(&f) {
                 route_files.push(f);
             }
         }
-        if let Some(parent_scope) = clean_scope.rsplit_once('/').map(|(p, _)| p) {
+        if let Some(parent_scope) = sc.rsplit_once('/').map(|(p, _)| p) {
             for f in list_rel_files(parent_scope) {
                 if (f.ends_with(".routes.ts") || f.ends_with("-routing.module.ts")) && !route_files.contains(&f) {
                     route_files.push(f);
@@ -602,8 +644,9 @@ pub fn generate_feature_prescan(
         let Some(txt) = read_rel(rf) else { continue };
         let lines: Vec<&str> = txt.lines().collect();
         for (li, line) in lines.iter().enumerate() {
-            let matches_scope = if !scope_leaf.is_empty() {
-                line.contains(&scope_leaf)
+            let matches_scope = if !scope_leaves.is_empty() {
+                scope_leaves.iter().any(|leaf| line.contains(leaf.as_str()))
+                    || (!scope_leaf.is_empty() && line.contains(&scope_leaf))
             } else {
                 line.contains("path:")
             };
@@ -649,12 +692,16 @@ pub fn generate_feature_prescan(
         }
     }
 
-    // 5. Scan scope files: components, child modals/drawers, click handlers, i18n labels, API endpoints for mockApis
-    let scope_files = if !clean_scope.is_empty() {
-        list_rel_files(&clean_scope)
-    } else {
-        Vec::new()
-    };
+    // 5. Scan scope files across all selected screen paths: components, child modals/drawers, click handlers, i18n labels, API endpoints for mockApis
+    let mut scope_files: Vec<String> = Vec::new();
+    for sc in &scopes {
+        for f in list_rel_files(sc) {
+            if !scope_files.contains(&f) {
+                scope_files.push(f);
+            }
+        }
+    }
+    scope_files.sort();
     let mut api_endpoints: Vec<String> = Vec::new();
     let mut imported_services: Vec<String> = Vec::new();
     let mut comp_summaries: Vec<String> = Vec::new();
@@ -883,6 +930,7 @@ pub fn build_tlgp_prompt(tasks_dir: &Path, task: &Value, options: &Value) -> Res
     };
     let target_branch = js::or_str(opt("targetBranch"), "").trim().to_string();
     let diff_scope = js::or_str(opt("diffScope"), "").trim().to_string();
+    let diff_scopes = parse_diff_scopes(&diff_scope);
     let capture_mode = match js::or_str(opt("captureMode"), "auto").trim().to_ascii_lowercase().as_str() {
         "live" => "live",
         "figma" => "figma",
@@ -904,13 +952,7 @@ pub fn build_tlgp_prompt(tasks_dir: &Path, task: &Value, options: &Value) -> Res
     let screen_name = screen.as_ref().and_then(|s| s.get("name"));
     let branch_live_target =
         auto_mode && capture_mode != "figma" && (!target_branch.is_empty() || !diff_scope.is_empty());
-    let scope_leaf = diff_scope
-        .trim_end_matches('/')
-        .rsplit('/')
-        .next()
-        .unwrap_or("")
-        .trim()
-        .to_string();
+    let scope_leaf = derive_scopes_leaf(&diff_scopes);
     let slug_src = if auto_mode && capture_mode != "figma" {
         if !scope_leaf.is_empty() {
             scope_leaf.clone()
@@ -1070,12 +1112,27 @@ pub fn build_tlgp_prompt(tasks_dir: &Path, task: &Value, options: &Value) -> Res
         skill_ref_line,
         upgrade_mode_block,
         "2. NGUYEN TAC BAT BUOC:".into(),
-        if diff_scope.is_empty() {
+        if diff_scopes.is_empty() {
             String::new()
-        } else {
+        } else if diff_scopes.len() == 1 {
             format!(
-                "   - GIOI HAN PHAM VI TUYET DOI (`diffScope`): CHI viet TLGP cho DUNG tinh nang/man hinh nam trong thu muc `{diff_scope}`! Tieu de Phan he (`moduleTitle` = \"{}\") CHI la ten tieu de muc cha (Heading 3) trong file Word/Docs — TUYET DOI KHONG mo rong viet cho cac man hinh/tinh nang khac cung phan he (khong thuoc `{diff_scope}`).",
-                if module_title.is_empty() { "mac dinh" } else { module_title.as_str() }
+                "   - GIOI HAN PHAM VI TUYET DOI (`diffScope`): CHI viet TLGP cho DUNG tinh nang/man hinh nam trong thu muc `{}`! Tieu de Phan he (`moduleTitle` = \"{}\") CHI la ten tieu de muc cha (Heading 3) trong file Word/Docs — TUYET DOI KHONG mo rong viet cho cac man hinh/tinh nang khac cung phan he (khong thuoc `{}`).",
+                diff_scopes[0],
+                if module_title.is_empty() { "mac dinh" } else { module_title.as_str() },
+                diff_scopes[0],
+            )
+        } else {
+            let numbered = diff_scopes
+                .iter()
+                .enumerate()
+                .map(|(i, s)| format!("     {}. `{s}`", i + 1))
+                .collect::<Vec<_>>()
+                .join("\n");
+            format!(
+                "   - GIOI HAN PHAM VI DA MAN HINH (`diffScope` — {} duong dan tren cung nhanh): Viet 1 tai lieu TLGP thong nhat bao phu DAY DU tat ca cac man hinh nam trong {} thu muc sau (moi man hinh co muc/anh chup & bang mo ta rieng theo dung thu tu):\n{numbered}\n     Tieu de Phan he (`moduleTitle` = \"{}\") la muc cha chung — KHONG mo rong ra cac man hinh khac nam ngoai danh sach tren.",
+                diff_scopes.len(),
+                diff_scopes.len(),
+                if module_title.is_empty() { "mac dinh" } else { module_title.as_str() },
             )
         },
         numbering_rule_line,

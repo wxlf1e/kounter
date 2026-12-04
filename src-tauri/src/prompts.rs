@@ -134,10 +134,13 @@ for child in body:
 
 print("\n".join(out))
 "#;
-    let out = std::process::Command::new("python3")
+    let py_bin = if cfg!(windows) { "python" } else { "python3" };
+    let mut cmd = std::process::Command::new(py_bin);
+    crate::util::no_window(&mut cmd);
+    let out = cmd
         .args(["-c", DOCX_EXTRACT_PY, &path_str(path)])
         .output()
-        .map_err(|e| anyhow!("Khong chay duoc python3 de doc file .docx: {e}"))?;
+        .map_err(|e| anyhow!("Khong chay duoc {py_bin} de doc file .docx: {e}"))?;
     if !out.status.success() {
         bail!(
             "Khong trich xuat duoc noi dung .docx ({}): {}",
@@ -1765,6 +1768,10 @@ pub fn build_agent_prompt(
         push_rule("Source-of-truth priority: (a) Explicit user instructions, `display_condition`, and frame `notes` -> (b) Figma visual tokens, layout IR, and `reference.png` -> (c) Repo conventions (`repo-context.md`).".into());
         push_rule("Read order: Inspect `repo-context.md` and `shared-tokens.md` (when listed) first, then each screen's `reference.png`, `design-summary.md`, and `component-variants.json` (when listed). Open `design-ir.json` / `raw.css` / `raw.html` selectively only for exact spacing, typography, or state-diff details.".into());
         push_rule("Vietnamese copy fidelity: Preserve every UI label, placeholder, badge, empty state, and message verbatim from Figma/user notes in i18n/code — never paraphrase.".into());
+    }
+
+    if !is_plan {
+        push_rule("GIT BRANCH HYGIENE (MANDATORY WHEN STARTING A NEW FEATURE): Before editing or creating any code for a new feature, inspect the current git branch (`git status --short -b`). If you are on `master`/`main` or an unrelated feature branch (not already dedicated to this feature), FIRST pull the latest `master` (`git fetch origin && git checkout master && git pull origin master` — if there are unrelated uncommitted changes, preserve/warn safely instead of overwriting), then create and checkout a clean descriptive branch (`git checkout -b feat/<feature-slug>`) and implement all work on that new branch. If you are already on the dedicated branch for this feature, stay on it.".into());
     }
 
     push_rule("REUSE-FIRST (Components, Design Tokens & Utilities — MANDATORY): Read `repo-context.md` FIRST before writing any code. Always reuse existing shared components (tables, modals, date-pickers, selects, buttons, loaders, toasts, pipes, directives, services) instead of re-implementing them. For EVERY color, font-family, font-size, font-weight, line-height, border-radius, and box-shadow, import and reuse the EXACT matching SCSS variable / CSS custom property / `@mixin` from the repo's token files (`@use` paths listed in `repo-context.md`) — NEVER hardcode raw hex/font literals when a matching repo token exists, and NEVER pick an approximate color variable when an exact token matches the Figma hex.".into());

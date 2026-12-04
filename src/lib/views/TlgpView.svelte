@@ -1,6 +1,7 @@
 <script lang="ts">
   import {
     ArrowLeft,
+    Check,
     CheckCircle2,
     ChevronDown,
     ChevronLeft,
@@ -1037,8 +1038,26 @@
     void refreshBranchScopes();
   }
 
+  function parseScopePaths(raw: string): string[] {
+    const out: string[] = [];
+    for (const part of raw.split(/[,\n;]+/)) {
+      const cleaned = part.trim().replace(/\\/g, '/').replace(/^\/+|\/+$/g, '');
+      if (cleaned && !out.includes(cleaned)) out.push(cleaned);
+    }
+    return out;
+  }
+
+  const selectedScopes = $derived(parseScopePaths(cfg.diffScope ?? ''));
+
   function pickBranchScope(scopePath: string): void {
-    cfg.diffScope = scopePath;
+    const cleaned = scopePath.trim().replace(/\\/g, '/').replace(/^\/+|\/+$/g, '');
+    if (!cleaned) {
+      cfg.diffScope = '';
+    } else {
+      const cur = parseScopePaths(cfg.diffScope ?? '');
+      const next = cur.includes(cleaned) ? cur.filter((p) => p !== cleaned) : [...cur, cleaned];
+      cfg.diffScope = next.join(', ');
+    }
     gitDelta = null;
     saveCfg();
   }
@@ -1153,11 +1172,12 @@
   const visibleBranchScopes = $derived.by(() => {
     const all = branchScopes?.scopes ?? [];
     if (showAllScopes || all.length <= MAX_COMPACT_SCOPES) return all;
-    const pickedPath = (cfg.diffScope ?? '').trim();
     const top = all.slice(0, MAX_COMPACT_SCOPES);
-    if (pickedPath && !top.some((s) => s.path === pickedPath)) {
-      const picked = all.find((s) => s.path === pickedPath);
-      if (picked) return [...top.slice(0, MAX_COMPACT_SCOPES - 1), picked];
+    for (const pickedPath of selectedScopes) {
+      if (!top.some((s) => s.path === pickedPath)) {
+        const picked = all.find((s) => s.path === pickedPath);
+        if (picked) top.push(picked);
+      }
     }
     return top;
   });
@@ -1486,7 +1506,10 @@
               <div class="flex flex-col gap-1.5">
                 <div class="flex items-center justify-between gap-2">
                   <span class="text-[10.5px] text-subtle">
-                    Phạm vi gợi ý ({branchScopes.totalChangedFiles} file thay đổi)
+                    Phạm vi gợi ý ({branchScopes.totalChangedFiles} file · bấm để chọn nhiều)
+                    {#if selectedScopes.length > 0}
+                      <b class="ml-1 text-orchid">({selectedScopes.length} đã chọn)</b>
+                    {/if}
                   </span>
                   {#if branchScopes.scopes.length > MAX_COMPACT_SCOPES}
                     <button
@@ -1504,7 +1527,7 @@
                     onclick={() => pickBranchScope('')}
                     class={cx(
                       'inline-flex h-6 items-center gap-1 rounded-full border px-2 text-[10.5px] whitespace-nowrap transition-colors',
-                      !(cfg.diffScope ?? '').trim()
+                      selectedScopes.length === 0
                         ? 'border-accent/55 bg-accent-soft font-medium text-orchid'
                         : 'border-line bg-surface-2 text-muted hover:text-fg',
                     )}
@@ -1512,10 +1535,10 @@
                     Tất cả
                   </button>
                   {#each visibleBranchScopes as sc (sc.path)}
-                    {@const picked = (cfg.diffScope ?? '').trim() === sc.path}
+                    {@const picked = selectedScopes.includes(sc.path)}
                     <button
                       type="button"
-                      title={sc.path}
+                      title={`${sc.path} (bấm để chọn/bỏ chọn)`}
                       onclick={() => pickBranchScope(sc.path)}
                       class={cx(
                         'inline-flex h-6 max-w-full items-center gap-1 rounded-full border px-2 font-mono text-[10px] whitespace-nowrap transition-colors',
@@ -1524,6 +1547,9 @@
                           : 'border-line bg-surface-2 text-muted hover:text-fg',
                       )}
                     >
+                      {#if picked}
+                        <Check size={10} class="shrink-0" />
+                      {/if}
                       <span class="max-w-[155px] truncate">{sc.label}</span>
                       <span class="opacity-65 tabular-nums">({sc.fileCount})</span>
                     </button>
@@ -1541,14 +1567,14 @@
               </div>
             {/if}
 
-            <Field label="Thư mục tính năng (tùy chọn)">
+            <Field label="Thư mục / đường dẫn các màn hình (tùy chọn, phân tách dấu phẩy)">
               <Input
                 mono
                 inputSize="sm"
                 bind:value={cfg.diffScope}
-                title={cfg.diffScope || 'Thư mục tính năng (tùy chọn)'}
+                title={cfg.diffScope || 'Có thể chọn nhiều đường dẫn màn hình, phân tách bằng dấu phẩy'}
                 onchange={saveCfg}
-                placeholder="VD: src/app/features/..."
+                placeholder="VD: src/app/features/a, src/app/features/b"
               />
             </Field>
 

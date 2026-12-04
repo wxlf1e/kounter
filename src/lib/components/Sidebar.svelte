@@ -17,7 +17,7 @@
   import { tasks } from '../stores/tasks.svelte';
   import { ui } from '../stores/ui.svelte';
   import type { TabId } from '../types';
-  import { cx, modKey } from '../utils';
+  import { cx, isMac, modKey } from '../utils';
   import KounterIcon, { type KounterIconName } from './KounterIcon.svelte';
   import KounterLogo from './KounterLogo.svelte';
 
@@ -144,7 +144,7 @@
       data-tauri-drag-region
       class={cx(
         'flex shrink-0 items-center justify-between gap-2 px-3.5 pb-3',
-        isTauri ? 'pt-8' : 'pt-4',
+        isTauri && isMac ? 'pt-8' : 'pt-4',
         ui.sidebarCollapsed && 'flex-col justify-center px-2',
       )}
     >
