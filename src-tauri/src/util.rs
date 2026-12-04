@@ -31,6 +31,27 @@ pub fn ensure_figma_plugin_extracted() -> anyhow::Result<PathBuf> {
     Ok(plugin_dir.join("manifest.json"))
 }
 
+/// Prevent Windows from flashing a console window when spawning background CLI tools (`git`, `node`, `python`, `powershell`, `taskkill`).
+pub fn no_window(cmd: &mut std::process::Command) -> &mut std::process::Command {
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+        cmd.creation_flags(CREATE_NO_WINDOW);
+    }
+    cmd
+}
+
+/// Async (`tokio::process::Command`) variant of [`no_window`].
+pub fn no_window_tokio(cmd: &mut tokio::process::Command) -> &mut tokio::process::Command {
+    #[cfg(windows)]
+    {
+        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+        cmd.creation_flags(CREATE_NO_WINDOW);
+    }
+    cmd
+}
+
 /// ISO-8601 UTC timestamp with milliseconds, matching JS `new Date().toISOString()`.
 pub fn now_iso() -> String {
     chrono::Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Millis, true)
@@ -334,13 +355,21 @@ pub fn collect_extra_path_dirs() -> Vec<String> {
             let base = PathBuf::from(&local_app);
             push_if_dir(base.join("Programs/Antigravity/resources/app/bin"));
             push_if_dir(base.join("Programs/Antigravity/bin"));
+            push_if_dir(base.join("Programs/Git/cmd"));
+            push_if_dir(base.join("Programs/Git/bin"));
             push_if_dir(base.join("Volta/bin"));
         }
         if let Ok(nvm_sym) = std::env::var("NVM_SYMLINK") {
             push_if_dir(PathBuf::from(nvm_sym));
         }
         if let Ok(pf) = std::env::var("PROGRAMFILES") {
-            push_if_dir(PathBuf::from(pf).join("nodejs"));
+            let base = PathBuf::from(&pf);
+            push_if_dir(base.join("nodejs"));
+            push_if_dir(base.join("Git/cmd"));
+            push_if_dir(base.join("Git/bin"));
+        }
+        if let Ok(pf86) = std::env::var("PROGRAMFILES(X86)") {
+            push_if_dir(PathBuf::from(pf86).join("Git/cmd"));
         }
     }
 
@@ -456,6 +485,7 @@ fn strip_diacritic(c: char) -> char {
 /// Run a command and capture stdout as UTF-8 (lossy). Returns Err on spawn failure / non-zero exit.
 pub fn run_capture(program: &str, args: &[&str], cwd: Option<&Path>) -> anyhow::Result<String> {
     let mut cmd = std::process::Command::new(program);
+    no_window(&mut cmd);
     cmd.args(args);
     if let Some(d) = cwd {
         cmd.current_dir(d);

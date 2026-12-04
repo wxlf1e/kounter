@@ -378,9 +378,11 @@
     toasts.success('Đã copy lệnh PowerShell VDI vào clipboard!');
   }
 
-  // Initial & task-switch load
+  // Initial, task-switch, and repo-change load
   $effect(() => {
     void taskId;
+    void task.repoPath;
+    void ui.appInfo.defaultRepoPath;
     void ui.refreshTick;
     untrack(() => {
       result = null;

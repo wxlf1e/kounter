@@ -133,7 +133,13 @@ pub fn run_engine_in_sandbox(ps_text: &str, sandbox_dir: &Path) -> Result<String
     let eng_path = work.path().join("engine.cjs");
     std::fs::write(&b64_path, b64.as_str().as_bytes())?;
     std::fs::write(&eng_path, eng.as_str().as_bytes())?;
-    let out = Command::new(&node)
+    let mut cmd = Command::new(&node);
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        cmd.creation_flags(0x0800_0000);
+    }
+    let out = cmd
         .arg(&eng_path)
         .arg(&b64_path)
         .current_dir(sandbox_dir)

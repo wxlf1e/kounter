@@ -62,9 +62,9 @@ fn kill_term(pid: Option<u32>) {
         }
         #[cfg(windows)]
         {
-            let _ = std::process::Command::new("taskkill")
-                .args(["/PID", &pid.to_string(), "/T", "/F"])
-                .status();
+            let mut cmd = std::process::Command::new("taskkill");
+            crate::util::no_window(&mut cmd);
+            let _ = cmd.args(["/PID", &pid.to_string(), "/T", "/F"]).status();
         }
     }
 }

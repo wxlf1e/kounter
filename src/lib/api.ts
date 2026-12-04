@@ -8,6 +8,9 @@ export const BRIDGE_ORIGIN = 'http://localhost:4789';
 export const isTauri: boolean =
   typeof window !== 'undefined' && '__TAURI_INTERNALS__' in (window as unknown as Record<string, unknown>);
 
+const isWindowsWebView: boolean =
+  typeof navigator !== 'undefined' && /windows/i.test(navigator.userAgent);
+
 interface ApiResult {
   status: number;
   data: unknown;
@@ -71,7 +74,11 @@ export function taskFileUrl(taskId: string, rel: string, bust?: string): string 
   const id = encodeURIComponent(taskId);
   const relPath = encodeRel(rel);
   const query = bust ? `?t=${encodeURIComponent(bust)}` : '';
-  if (isTauri) return `studio-file://localhost/${id}/${relPath}${query}`;
+  if (isTauri) {
+    // Tauri v2 WebView2 on Windows serves custom URI schemes via `http://<scheme>.localhost/...`
+    const origin = isWindowsWebView ? 'http://studio-file.localhost' : 'studio-file://localhost';
+    return `${origin}/${id}/${relPath}${query}`;
+  }
   return `${BRIDGE_ORIGIN}/api/tasks/${id}/files/${relPath}${query}`;
 }
 

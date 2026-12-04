@@ -357,7 +357,9 @@ pub fn run_cdp_job(mut job: Value, timeout_secs: u64) -> Result<Value> {
     ));
     std::fs::write(&tmp_job, serde_json::to_vec(&job)?)?;
 
-    let mut child = Command::new(&node_bin)
+    let mut cmd = Command::new(&node_bin);
+    util::no_window(&mut cmd);
+    let mut child = cmd
         .arg(&script_path)
         .arg("--job")
         .arg(&tmp_job)

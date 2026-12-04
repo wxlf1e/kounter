@@ -9,7 +9,9 @@ use serde_json::{json, Value};
 
 /// Runs a subprocess and captures raw stdout bytes.
 pub fn exec_capture_bytes(program: &str, args: &[&str], cwd: &Path) -> Result<Vec<u8>, String> {
-    let out = std::process::Command::new(program)
+    let mut cmd = std::process::Command::new(program);
+    crate::util::no_window(&mut cmd);
+    let out = cmd
         .args(args)
         .current_dir(cwd)
         .output()

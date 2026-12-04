@@ -2587,8 +2587,9 @@ fn trigger_app_self_update() -> Result<()> {
         let script = format!(
             "Start-Sleep -Seconds 1; irm https://raw.githubusercontent.com/{KOUNTER_GITHUB_REPO}/main/scripts/install.ps1 | iex"
         );
-        std::process::Command::new("powershell")
-            .args([
+        let mut cmd = std::process::Command::new("powershell");
+        util::no_window(&mut cmd);
+        cmd.args([
                 "-NoProfile",
                 "-ExecutionPolicy",
                 "Bypass",
@@ -2695,7 +2696,9 @@ fn pbcopy(content: &[u8]) -> Result<()> {
 
     #[cfg(target_os = "windows")]
     {
-        let mut child = std::process::Command::new("powershell")
+        let mut cmd = std::process::Command::new("powershell");
+        util::no_window(&mut cmd);
+        let mut child = cmd
             .args([
                 "-NoProfile",
                 "-NonInteractive",
@@ -2834,8 +2837,9 @@ fn detect_repo_asset_dirs(repo_root: &Path) -> Value {
 }
 
 fn probe_cmd_version(bin: &Path, args: &[&str]) -> String {
-    std::process::Command::new(bin)
-        .args(args)
+    let mut cmd = std::process::Command::new(bin);
+    util::no_window(&mut cmd);
+    cmd.args(args)
         .output()
         .ok()
         .filter(|o| o.status.success())

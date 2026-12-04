@@ -411,9 +411,9 @@ fn kill_process_group(pid: Option<u32>, sig: &str) {
         #[cfg(windows)]
         {
             let _ = sig;
-            let _ = std::process::Command::new("taskkill")
-                .args(["/PID", &pid.to_string(), "/T", "/F"])
-                .status();
+            let mut cmd = std::process::Command::new("taskkill");
+            util::no_window(&mut cmd);
+            let _ = cmd.args(["/PID", &pid.to_string(), "/T", "/F"]).status();
         }
     }
 }
@@ -1114,6 +1114,7 @@ pub fn start_agy_run(state: &Arc<AppState>, task: &mut Value, opts: RunOptions) 
     let snapshot = task.clone();
 
     let mut cmd = tokio::process::Command::new(&agent_bin);
+    util::no_window_tokio(&mut cmd);
     cmd.args(&args)
         .current_dir(&repo_path)
         .env("PATH", util::augmented_path_env())

@@ -6,7 +6,13 @@ use std::process::{Command, Stdio};
 
 /// `gitRun(repo, args)` -> raw stdout bytes; errors like the JS version.
 pub fn run(repo: &Path, args: &[&str]) -> Result<Vec<u8>> {
-    let out = Command::new("git")
+    let mut cmd = Command::new("git");
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        cmd.creation_flags(0x0800_0000);
+    }
+    let out = cmd
         .arg("-C")
         .arg(repo)
         .arg("-c")
