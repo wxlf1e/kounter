@@ -664,9 +664,18 @@ mod tests {
 
     #[test]
     fn path_resolution() {
-        assert_eq!(resolve_path(Path::new("/a/b"), "../c"), PathBuf::from("/a/c"));
-        assert_eq!(resolve_path(Path::new("/a/b"), "/x/./y"), PathBuf::from("/x/y"));
-        assert_eq!(resolve_path(Path::new("/a"), "../../.."), PathBuf::from("/"));
+        #[cfg(unix)]
+        {
+            assert_eq!(resolve_path(Path::new("/a/b"), "../c"), PathBuf::from("/a/c"));
+            assert_eq!(resolve_path(Path::new("/a/b"), "/x/./y"), PathBuf::from("/x/y"));
+            assert_eq!(resolve_path(Path::new("/a"), "../../.."), PathBuf::from("/"));
+        }
+        #[cfg(windows)]
+        {
+            assert_eq!(resolve_path(Path::new(r"C:\a\b"), "../c"), PathBuf::from(r"C:\a\c"));
+            assert_eq!(resolve_path(Path::new(r"C:\a\b"), r"C:\x\.\y"), PathBuf::from(r"C:\x\y"));
+            assert_eq!(resolve_path(Path::new(r"C:\a"), "../../.."), PathBuf::from(r"C:\"));
+        }
     }
 
     #[test]

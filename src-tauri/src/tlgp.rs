@@ -1910,19 +1910,22 @@ mod tests {
             "sectionPrefix": "", "outputPath": "/out/TLGP.docx", "extraNote": "  note  "
         });
         let p = build_tlgp_prompt(dir, &task, &opts).unwrap();
-        let tdir = path_str(&dir.join(&id));
+        let tdir_path = dir.join(&id);
+        let ref_png = path_str(&tdir_path.join("screens").join("scr-1").join("reference.png"));
+        let export_dir = path_str(&tdir_path.join("tlgp").join("danh-sach"));
+        let spec_json = path_str(&tdir_path.join("tlgp").join("danh-sach").join("spec.json"));
         assert!(p.starts_with("Su dung QUY TRINH HOP NHAT TLGP 1"));
         assert!(p.contains("- Ten tinh nang: Quản lý nhân viên"));
         assert!(p.contains("- Man hinh dang viet TLGP: Danh sach (route: /employees)"));
-        assert!(p.contains(&format!("- Anh chup man hinh: {tdir}/screens/scr-1/reference.png")));
+        assert!(p.contains(&format!("- Anh chup man hinh: {ref_png}")));
         assert!(p.contains("- Git branches can tong hop:\n  1. feat/a\n  2. feat/b\n  3. feat/c"));
         assert!(p.contains("(DOC_ID=1AbC_def-GHIjklMNOpqrSTUvwxYZ, muc can chen: 1.4)"));
-        assert!(p.contains(&format!("- Thu muc scaffold Annotator: {tdir}/tlgp/danh-sach")));
+        assert!(p.contains(&format!("- Thu muc scaffold Annotator: {export_dir}")));
         assert!(p.contains("- File .docx dich den: /out/TLGP.docx"));
         assert!(p.contains(&format!(
-            "4. Ket noi `connect_to_annotator(url=\"http://127.0.0.1:5123\")` -> goi `scaffold_spec(output_dir=\"{tdir}/tlgp/danh-sach\", section_prefix=\"1.4\", section_title=\"Muc \\\"X\\\"\", module_title=\"Phan he\", screen_location=\"Danh sach (/employees)\")`."
+            "4. Ket noi `connect_to_annotator(url=\"http://127.0.0.1:5123\")` -> goi `scaffold_spec(output_dir=\"{export_dir}\", section_prefix=\"1.4\", section_title=\"Muc \\\"X\\\"\", module_title=\"Phan he\", screen_location=\"Danh sach (/employees)\")`."
         )));
-        assert!(p.contains(&format!("compile_spec(spec_path=\"{tdir}/tlgp/danh-sach/spec.json\", output_path=\"/out/TLGP.docx\")")));
+        assert!(p.contains(&format!("compile_spec(spec_path=\"{spec_json}\", output_path=\"/out/TLGP.docx\")")));
         assert!(p.contains("7. CAP NHAT THANG LEN FILE GOOGLE DOCS DICH DEN"));
         assert!(p.ends_with("Yeu cau bo sung: note"));
         assert!(!p.contains("\n\n\n"));
@@ -2062,9 +2065,21 @@ mod tests {
         assert!(!p.contains("screens/scr-1/reference.png"));
         assert!(!p.contains("screens/scr-1/design-ir.json"));
         // Output dir & filename must follow branch/scope (`employee-management`), NOT parent module (`quan-ly`) or stale Figma screen (`danh-sach`)
-        let tdir = path_str(&dir.join(&id));
-        assert!(p.contains(&format!("{tdir}/tlgp/employee-management/capture_plan.json")));
-        assert!(p.contains(&format!("{tdir}/tlgp/employee-management/blueprint.json")));
+        let tdir_path = dir.join(&id);
+        let capture_plan = path_str(
+            &tdir_path
+                .join("tlgp")
+                .join("employee-management")
+                .join("capture_plan.json"),
+        );
+        let blueprint = path_str(
+            &tdir_path
+                .join("tlgp")
+                .join("employee-management")
+                .join("blueprint.json"),
+        );
+        assert!(p.contains(&capture_plan));
+        assert!(p.contains(&blueprint));
         assert!(p.contains("\"outputName\": \"TLGP_employee-management\""));
         assert!(p.contains("GIOI HAN PHAM VI TUYET DOI (`diffScope`)"));
         assert!(p.contains("KHONG TACH VUN COMPONENT TINH NHO"));
