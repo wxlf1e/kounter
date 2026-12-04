@@ -1,0 +1,18 @@
+# Dependencies & build outputs
+node_modules/
+dist/
+dist-share/
+src-tauri/target/
+
+# Local runtime / generated outputs
+tlgp-output/
+.unslop-anything/
+*.log
+.env
+.env.*
+
+# OS / Editor
+.DS_Store
+Thumbs.db
+.vscode/
+.idea/

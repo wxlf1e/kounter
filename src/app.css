@@ -1,0 +1,853 @@
+@import 'tailwindcss' source('./');
+
+@custom-variant dark (&:where(.dark, .dark *));
+
+/* ============================================================================
+ * KOUNTER — DARK FINTECH CLAYMORPHISM + TRANSLUCENT GLASS + CUSTOM THEME ENGINE
+ * Default Theme: Fintech Cobalt Blue (#3B82F6) · Corner Gradient Glow Cards
+ * Soft 3D Claymorphism double inner/outer bevels · Low-opacity see-through shell
+ * ============================================================================ */
+
+:root {
+  --bg-alpha: 0.72;
+  --surface-alpha: 0.86;
+  --chrome-alpha: 0.84;
+  --sidebar-alpha: 0.86;
+
+  /* Light Soft Clay Porcelain Tokens */
+  --bg: rgba(236, 241, 250, var(--bg-alpha));
+  --bg-solid: #ecf1fa;
+  --bg-canvas: radial-gradient(960px 580px at 4% -6%, color-mix(in srgb, var(--accent) 18%, transparent), transparent 56%),
+    radial-gradient(840px 520px at 96% 8%, color-mix(in srgb, var(--accent-2) 15%, transparent), transparent 54%),
+    radial-gradient(720px 500px at 50% 108%, color-mix(in srgb, var(--accent) 10%, transparent), transparent 60%),
+    rgba(236, 241, 250, var(--bg-alpha));
+  --chrome: rgba(248, 250, 255, var(--chrome-alpha));
+  --sidebar: rgba(244, 247, 254, var(--sidebar-alpha));
+  --surface: rgba(255, 255, 255, var(--surface-alpha));
+  --surface-2: rgba(235, 241, 252, 0.84);
+  --surface-3: rgba(224, 232, 248, 0.92);
+  --line: rgba(15, 23, 42, 0.095);
+  --line-strong: rgba(15, 23, 42, 0.17);
+  --clay-border: rgba(255, 255, 255, 0.88);
+  --glass-rim: rgba(255, 255, 255, 0.95);
+  --glass-glow: rgba(37, 99, 235, 0.28);
+
+  --fg: #1e293b;
+  --fg-strong: #090d16;
+  --fg-muted: #475569;
+  --fg-subtle: #59677b;
+
+  /* Default Dynamic Accent (Fintech Cobalt Blue — overridden live by Custom Theme Engine) */
+  --accent-rgb: 37, 99, 235;
+  --accent: #1d4ed8;
+  --accent-2: #0284c7;
+  --accent-hover: #2563eb;
+  --accent-deep: #1e40af;
+  --accent-btn-top: #2563eb;
+  --accent-btn-bottom: #1d4ed8;
+  --accent-soft: rgba(37, 99, 235, 0.11);
+  --orchid: #1d4ed8;
+  --orchid-soft: rgba(37, 99, 235, 0.11);
+  --lavender: #1e40af;
+  --indigo: #4f46e5;
+  --indigo-soft: rgba(79, 70, 229, 0.11);
+  --fuchsia: #0284c7;
+  --fuchsia-soft: rgba(2, 132, 199, 0.11);
+
+  --success: #15803d;
+  --success-soft: rgba(21, 128, 61, 0.11);
+  --warning: #b45309;
+  --warning-soft: rgba(180, 83, 9, 0.12);
+  --danger: #dc2626;
+  --danger-soft: rgba(220, 38, 38, 0.11);
+  --info: #0284c7;
+  --info-soft: rgba(2, 132, 199, 0.11);
+
+  /* Shared Motion Tokens (Clay soft-spring enter, brisk exit) */
+  --dur-fast: 115ms;
+  --dur-enter: 220ms;
+  --dur-exit: 140ms;
+  --ease-enter: cubic-bezier(0.34, 1.32, 0.64, 1);
+  --ease-exit: cubic-bezier(0.4, 0, 1, 1);
+
+  --overlay: rgba(8, 13, 28, 0.44);
+  --clay-shadow:
+    0 18px 34px -14px rgba(15, 23, 42, 0.15),
+    0 6px 14px -6px rgba(15, 23, 42, 0.08),
+    inset 0 2px 3px rgba(255, 255, 255, 0.96),
+    inset 2px 0 3px rgba(255, 255, 255, 0.65),
+    inset 0 -4px 10px rgba(148, 163, 184, 0.24);
+  --clay-shadow-hover:
+    0 22px 42px -14px rgba(15, 23, 42, 0.19),
+    0 0 0 1px color-mix(in srgb, var(--accent) 26%, transparent),
+    inset 0 2px 3px rgba(255, 255, 255, 0.98),
+    inset 0 -4px 10px rgba(148, 163, 184, 0.22);
+  --clay-well-shadow:
+    inset 0 2px 6px rgba(15, 23, 42, 0.09),
+    inset 0 -1px 1px rgba(255, 255, 255, 0.85);
+  --shadow-pop:
+    0 26px 60px -14px rgba(15, 23, 42, 0.25),
+    inset 0 2px 2px rgba(255, 255, 255, 0.96),
+    inset 0 -4px 10px rgba(148, 163, 184, 0.2);
+  --shadow-card: var(--clay-shadow);
+  --glass-blur: 20px;
+  --scrollbar: rgba(71, 85, 105, 0.26);
+  color-scheme: light;
+}
+
+.dark {
+  /* Dark Fintech Midnight Translucent Shell */
+  --bg: rgba(7, 11, 22, var(--bg-alpha));
+  --bg-solid: #070b16;
+  --bg-canvas: radial-gradient(960px 580px at 8% -8%, color-mix(in srgb, var(--accent) 22%, transparent), transparent 56%),
+    radial-gradient(820px 540px at 94% 6%, color-mix(in srgb, var(--accent-2) 14%, transparent), transparent 54%),
+    radial-gradient(740px 480px at 50% 108%, color-mix(in srgb, var(--accent) 13%, transparent), transparent 60%),
+    rgba(6, 10, 20, var(--bg-alpha));
+  --chrome: rgba(12, 18, 34, var(--chrome-alpha));
+  --sidebar: rgba(11, 16, 31, var(--sidebar-alpha));
+  --surface: rgba(16, 23, 42, var(--surface-alpha));
+  --surface-2: rgba(23, 33, 58, 0.72);
+  --surface-3: rgba(32, 46, 78, 0.84);
+  --line: rgba(148, 179, 255, 0.125);
+  --line-strong: rgba(148, 179, 255, 0.24);
+  --clay-border: rgba(148, 186, 255, 0.16);
+  --glass-rim: rgba(219, 234, 254, 0.18);
+  --glass-glow: rgba(59, 130, 246, 0.44);
+
+  --fg: #e2e8f0;
+  --fg-strong: #f8fafc;
+  --fg-muted: #94a3b8;
+  --fg-subtle: #8b9bb4;
+
+  /* Default Dark Fintech Cobalt Blue Accent */
+  --accent-rgb: 59, 130, 246;
+  --accent: #3b82f6;
+  --accent-2: #38bdf8;
+  --accent-hover: #60a5fa;
+  --accent-deep: #1d4ed8;
+  --accent-btn-top: #2563eb;
+  --accent-btn-bottom: #1d4ed8;
+  --accent-soft: rgba(59, 130, 246, 0.16);
+  --orchid: #60a5fa;
+  --orchid-soft: rgba(59, 130, 246, 0.16);
+  --lavender: #93c5fd;
+  --indigo: #818cf8;
+  --indigo-soft: rgba(129, 140, 248, 0.15);
+  --fuchsia: #38bdf8;
+  --fuchsia-soft: rgba(56, 189, 248, 0.15);
+
+  --success: #22c55e;
+  --success-soft: rgba(34, 197, 94, 0.14);
+  --warning: #fbbf24;
+  --warning-soft: rgba(251, 191, 36, 0.15);
+  --danger: #f43f5e;
+  --danger-soft: rgba(244, 63, 94, 0.15);
+  --info: #38bdf8;
+  --info-soft: rgba(56, 189, 248, 0.15);
+
+  --overlay: rgba(2, 6, 18, 0.72);
+  --clay-shadow:
+    0 20px 40px -16px rgba(2, 6, 23, 0.84),
+    0 8px 18px -10px rgba(2, 6, 23, 0.65),
+    inset 0 2px 3px rgba(219, 234, 254, 0.14),
+    inset 2px 0 3px rgba(219, 234, 254, 0.05),
+    inset 0 -5px 12px rgba(2, 6, 23, 0.62);
+  --clay-shadow-hover:
+    0 24px 48px -16px rgba(2, 6, 23, 0.9),
+    0 0 28px -12px var(--glass-glow),
+    inset 0 2px 3px rgba(219, 234, 254, 0.19),
+    inset 0 -5px 12px rgba(2, 6, 23, 0.66);
+  --clay-well-shadow:
+    inset 0 3px 8px rgba(2, 6, 23, 0.62),
+    inset 0 -1px 1px rgba(148, 186, 255, 0.12);
+  --shadow-pop:
+    0 30px 70px -14px rgba(2, 6, 23, 0.9),
+    0 0 0 1px rgba(148, 186, 255, 0.16),
+    inset 0 2px 3px rgba(219, 234, 254, 0.15),
+    inset 0 -5px 14px rgba(2, 6, 23, 0.68);
+  --shadow-card: var(--clay-shadow);
+  --glass-blur: 20px;
+  --scrollbar: rgba(148, 163, 184, 0.25);
+  color-scheme: dark;
+}
+
+.glass-lite {
+  --glass-blur: 0px;
+}
+
+@theme inline {
+  --color-bg: var(--bg);
+  --color-canvas: var(--bg-solid);
+  --color-chrome: var(--chrome);
+  --color-sidebar: var(--sidebar);
+  --color-surface: var(--surface);
+  --color-surface-2: var(--surface-2);
+  --color-surface-3: var(--surface-3);
+  --color-line: var(--line);
+  --color-line-strong: var(--line-strong);
+  --color-fg: var(--fg);
+  --color-fg-strong: var(--fg-strong);
+  --color-muted: var(--fg-muted);
+  --color-subtle: var(--fg-subtle);
+  --color-accent: var(--accent);
+  --color-accent-hover: var(--accent-hover);
+  --color-accent-deep: var(--accent-deep);
+  --color-accent-soft: var(--accent-soft);
+  --color-orchid: var(--orchid);
+  --color-orchid-soft: var(--orchid-soft);
+  --color-fuchsia: var(--fuchsia);
+  --color-fuchsia-soft: var(--fuchsia-soft);
+  --color-indigo: var(--indigo);
+  --color-indigo-soft: var(--indigo-soft);
+  --color-lavender: var(--lavender);
+  --color-success: var(--success);
+  --color-success-soft: var(--success-soft);
+  --color-warning: var(--warning);
+  --color-warning-soft: var(--warning-soft);
+  --color-danger: var(--danger);
+  --color-danger-soft: var(--danger-soft);
+  --color-info: var(--info);
+  --color-info-soft: var(--info-soft);
+  --color-overlay: var(--overlay);
+  --shadow-pop: var(--shadow-pop);
+  --shadow-card: var(--shadow-card);
+}
+
+@theme {
+  --font-sans: -apple-system, BlinkMacSystemFont, 'SF Pro Display', 'SF Pro Text', 'Inter', 'Segoe UI', sans-serif;
+  --font-mono: 'JetBrains Mono', 'SF Mono', ui-monospace, Menlo, Consolas, monospace;
+
+  --text-2xs: 11px;
+  --text-2xs--line-height: 15px;
+  --text-xs: 12px;
+  --text-xs--line-height: 17px;
+  --text-sm: 13px;
+  --text-sm--line-height: 19px;
+
+  /* Claymorphism soft 3D radii (16-24px cards, 12px controls) */
+  --radius-card: 22px;
+  --radius-subcard: 16px;
+  --radius-ctl: 12px;
+
+  --animate-fade-in: fade-in 150ms cubic-bezier(0.16, 1, 0.3, 1);
+  --animate-pop-in: pop-in 210ms cubic-bezier(0.34, 1.32, 0.64, 1);
+  --animate-drawer-in: drawer-in 240ms cubic-bezier(0.16, 1, 0.3, 1);
+  --animate-slide-in: slide-in 200ms cubic-bezier(0.34, 1.32, 0.64, 1);
+  --animate-view-in: view-in 220ms cubic-bezier(0.16, 1, 0.3, 1);
+  --animate-pulse-glow: pulse-glow 2.6s ease-in-out infinite;
+}
+
+@keyframes fade-in {
+  from { opacity: 0; }
+  to { opacity: 1; }
+}
+@keyframes pop-in {
+  from { opacity: 0; transform: translateY(-6px) scale(0.965); }
+  to { opacity: 1; transform: translateY(0) scale(1); }
+}
+@keyframes drawer-in {
+  from { opacity: 0; transform: translateX(30px) scale(0.985); }
+  to { opacity: 1; transform: translateX(0) scale(1); }
+}
+@keyframes slide-in {
+  from { opacity: 0; transform: translateY(10px) scale(0.97); }
+  to { opacity: 1; transform: translateY(0) scale(1); }
+}
+@keyframes view-in {
+  from { opacity: 0; transform: translateY(7px); }
+  to { opacity: 1; transform: translateY(0); }
+}
+@keyframes pulse-glow {
+  0%, 100% { box-shadow: 0 0 0 0 color-mix(in srgb, var(--accent) 45%, transparent); }
+  50% { box-shadow: 0 0 0 7px transparent; }
+}
+@keyframes ambient-float {
+  0%, 100% { transform: translate3d(0, 0, 0) scale(1); }
+  50% { transform: translate3d(18px, -14px, 0) scale(1.06); }
+}
+
+@layer base {
+  html,
+  body,
+  #app {
+    height: 100%;
+    overflow: hidden;
+  }
+  html {
+    scroll-padding-top: 64px;
+    background: transparent;
+  }
+  body {
+    font-family: var(--font-sans);
+    font-size: 13px;
+    line-height: 1.5;
+    background: transparent;
+    color: var(--fg);
+    -webkit-font-smoothing: antialiased;
+    -moz-osx-font-smoothing: grayscale;
+    font-feature-settings: 'cv02', 'cv03', 'cv04', 'cv11';
+  }
+  /* In non-Tauri browser preview, render a dark translucent-ready backdrop so low-opacity shell reveals depth */
+  html:not(.is-tauri).dark body {
+    background:
+      radial-gradient(640px 420px at 14% 18%, color-mix(in srgb, var(--accent) 34%, transparent), transparent 65%),
+      radial-gradient(580px 420px at 84% 78%, color-mix(in srgb, var(--accent-2) 26%, transparent), transparent 66%),
+      linear-gradient(135deg, #030712 0%, #0a1228 48%, #040814 100%);
+  }
+  html:not(.is-tauri):not(.dark) body {
+    background:
+      radial-gradient(640px 420px at 14% 18%, color-mix(in srgb, var(--accent) 22%, transparent), transparent 65%),
+      radial-gradient(580px 420px at 84% 78%, color-mix(in srgb, var(--accent-2) 18%, transparent), transparent 66%),
+      linear-gradient(135deg, #dce6f7 0%, #eef2fb 50%, #d8e4f8 100%);
+  }
+
+  .is-tauri body {
+    user-select: none;
+    -webkit-user-select: none;
+  }
+  .is-tauri input,
+  .is-tauri textarea,
+  .is-tauri pre,
+  .is-tauri code,
+  .is-tauri [data-selectable] {
+    user-select: text;
+    -webkit-user-select: text;
+  }
+
+  h1,
+  h2,
+  h3 {
+    text-wrap: balance;
+  }
+  select option {
+    background: #0f172a;
+    color: #f8fafc;
+  }
+  :root:not(.dark) select option {
+    background: #ffffff;
+    color: #090d16;
+  }
+  button,
+  [role='button'],
+  summary {
+    cursor: pointer;
+  }
+  button:disabled,
+  [role='button'][aria-disabled='true'] {
+    cursor: not-allowed;
+  }
+  :focus-visible {
+    outline: 2px solid var(--accent);
+    outline-offset: 2px;
+  }
+  ::selection {
+    background: color-mix(in srgb, var(--accent) 40%, transparent);
+    color: #ffffff;
+  }
+  ::-webkit-scrollbar {
+    width: 8px;
+    height: 8px;
+  }
+  ::-webkit-scrollbar-track {
+    background: transparent;
+  }
+  ::-webkit-scrollbar-thumb {
+    background: var(--scrollbar);
+    border-radius: 999px;
+    border: 2px solid transparent;
+    background-clip: content-box;
+  }
+  ::-webkit-scrollbar-thumb:hover {
+    background: color-mix(in srgb, var(--accent) 55%, transparent);
+    background-clip: content-box;
+  }
+  ::-webkit-scrollbar-corner {
+    background: transparent;
+  }
+}
+
+@layer components {
+  /* Recessed Claymorphism Input Control */
+  .ctl {
+    @apply w-full rounded-ctl border border-line bg-surface-2 px-3 text-[12.5px] text-fg placeholder:text-subtle
+      transition-[border-color,background-color,box-shadow] duration-150 outline-none hover:border-line-strong hover:bg-surface-3/70
+      focus:border-accent/80 focus:ring-2 focus:ring-accent/25 disabled:opacity-55;
+    box-shadow: var(--clay-well-shadow);
+  }
+  .label {
+    @apply text-2xs font-medium text-muted;
+  }
+  .mono {
+    font-family: var(--font-mono);
+    font-size: 12px;
+    line-height: 1.55;
+  }
+
+  /* ---------- Translucent See-Through Shell ---------- */
+  .glass-shell {
+    background: var(--bg-canvas);
+  }
+
+  /* Floating Clay Island Header & Footer Chrome */
+  .glass-chrome {
+    background: var(--chrome);
+    border: 1.5px solid var(--clay-border);
+    box-shadow:
+      0 12px 26px -14px rgba(2, 6, 23, 0.55),
+      inset 0 1.5px 2px rgba(255, 255, 255, 0.14),
+      inset 0 -3px 8px rgba(2, 6, 23, 0.34);
+    backdrop-filter: blur(var(--glass-blur)) saturate(165%);
+    -webkit-backdrop-filter: blur(var(--glass-blur)) saturate(165%);
+  }
+  :root:not(.dark) .glass-chrome {
+    box-shadow:
+      0 10px 24px -12px rgba(15, 23, 42, 0.12),
+      inset 0 2px 2px rgba(255, 255, 255, 0.95),
+      inset 0 -3px 8px rgba(148, 163, 184, 0.18);
+  }
+
+  /* Floating Clay Sidebar Island */
+  .glass-sidebar {
+    position: relative;
+    background:
+      radial-gradient(240px 200px at 0% 0%, color-mix(in srgb, var(--accent) 18%, transparent), transparent 72%),
+      var(--sidebar);
+    border: 1.5px solid var(--clay-border);
+    box-shadow: var(--clay-shadow);
+    backdrop-filter: blur(var(--glass-blur)) saturate(170%);
+    -webkit-backdrop-filter: blur(var(--glass-blur)) saturate(170%);
+  }
+  .no-corner-glow .glass-sidebar {
+    background: var(--sidebar);
+  }
+
+  /* ---------- DARK FINTECH CLAYMORPHISM CARD WITH CORNER GRADIENT GLOW ---------- */
+  .clay-card,
+  .lunor-card,
+  .glass-card {
+    position: relative;
+    background:
+      radial-gradient(300px 210px at 0% 0%, color-mix(in srgb, var(--accent) 22%, transparent), transparent 68%),
+      radial-gradient(240px 170px at 100% 100%, color-mix(in srgb, var(--accent-2) 12%, transparent), transparent 70%),
+      var(--surface);
+    border: 1.5px solid var(--clay-border);
+    border-radius: var(--radius-card);
+    box-shadow: var(--clay-shadow);
+    transition:
+      border-color 180ms ease,
+      box-shadow 220ms ease,
+      transform 220ms var(--ease-enter);
+  }
+  .clay-card::before,
+  .lunor-card::before,
+  .glass-card::before {
+    content: '';
+    position: absolute;
+    inset: -1.5px;
+    border-radius: inherit;
+    padding: 1.5px;
+    background: linear-gradient(
+      138deg,
+      color-mix(in srgb, var(--accent) 56%, rgba(255, 255, 255, 0.35)) 0%,
+      transparent 34%,
+      transparent 68%,
+      color-mix(in srgb, var(--accent-2) 34%, transparent) 100%
+    );
+    -webkit-mask:
+      linear-gradient(#000 0 0) content-box,
+      linear-gradient(#000 0 0);
+    -webkit-mask-composite: xor;
+    mask-composite: exclude;
+    pointer-events: none;
+    opacity: 0.72;
+    transition: opacity 200ms ease;
+  }
+  .clay-card:hover,
+  .lunor-card:hover,
+  .glass-card:hover {
+    border-color: color-mix(in srgb, var(--accent) 34%, var(--clay-border));
+    box-shadow: var(--clay-shadow-hover);
+  }
+  .clay-card:hover::before,
+  .lunor-card:hover::before,
+  .glass-card:hover::before {
+    opacity: 1;
+  }
+  :root:not(.dark) .clay-card,
+  :root:not(.dark) .lunor-card,
+  :root:not(.dark) .glass-card {
+    background:
+      radial-gradient(280px 190px at 0% 0%, color-mix(in srgb, var(--accent) 13%, transparent), transparent 68%),
+      radial-gradient(220px 160px at 100% 100%, color-mix(in srgb, var(--accent-2) 9%, transparent), transparent 72%),
+      var(--surface);
+  }
+  .no-corner-glow .clay-card,
+  .no-corner-glow .lunor-card,
+  .no-corner-glow .glass-card {
+    background: var(--surface);
+  }
+  .no-corner-glow .clay-card::before,
+  .no-corner-glow .lunor-card::before,
+  .no-corner-glow .glass-card::before {
+    opacity: 0;
+  }
+
+  /* Signature Dark Fintech Hero Clay Card (Dual Electric Corner Gradient Glow) */
+  .clay-card-hero,
+  .bento-card-accent,
+  .glass-card-luminous {
+    position: relative;
+    overflow: hidden;
+    border-radius: var(--radius-card);
+    border: 1.5px solid color-mix(in srgb, var(--accent) 44%, rgba(255, 255, 255, 0.16));
+    background:
+      radial-gradient(340px 220px at 0% 0%, color-mix(in srgb, var(--accent) 34%, transparent), transparent 64%),
+      radial-gradient(300px 200px at 100% 100%, color-mix(in srgb, var(--accent-2) 24%, transparent), transparent 66%),
+      linear-gradient(150deg, rgba(19, 29, 56, var(--surface-alpha)) 0%, rgba(12, 18, 36, var(--surface-alpha)) 100%);
+    box-shadow:
+      0 22px 46px -16px color-mix(in srgb, var(--accent) 42%, rgba(2, 6, 23, 0.9)),
+      inset 0 2px 3px rgba(219, 234, 254, 0.24),
+      inset 2px 0 3px rgba(219, 234, 254, 0.08),
+      inset 0 -5px 14px rgba(2, 6, 23, 0.65);
+    transition: border-color 200ms ease, box-shadow 220ms ease, transform 220ms var(--ease-enter);
+  }
+  .clay-card-hero:hover,
+  .bento-card-accent:hover,
+  .glass-card-luminous:hover {
+    border-color: color-mix(in srgb, var(--accent) 62%, rgba(255, 255, 255, 0.24));
+    box-shadow:
+      0 26px 52px -14px color-mix(in srgb, var(--accent) 52%, rgba(2, 6, 23, 0.92)),
+      inset 0 2px 3px rgba(219, 234, 254, 0.30),
+      inset 0 -5px 14px rgba(2, 6, 23, 0.68);
+  }
+  :root:not(.dark) .clay-card-hero,
+  :root:not(.dark) .bento-card-accent,
+  :root:not(.dark) .glass-card-luminous {
+    border-color: color-mix(in srgb, var(--accent) 32%, rgba(255, 255, 255, 0.9));
+    background:
+      radial-gradient(320px 210px at 0% 0%, color-mix(in srgb, var(--accent) 18%, transparent), transparent 64%),
+      radial-gradient(280px 180px at 100% 100%, color-mix(in srgb, var(--accent-2) 15%, transparent), transparent 66%),
+      linear-gradient(150deg, rgba(255, 255, 255, 0.94) 0%, rgba(240, 246, 255, 0.90) 100%);
+    box-shadow:
+      0 20px 40px -16px color-mix(in srgb, var(--accent) 24%, rgba(15, 23, 42, 0.16)),
+      inset 0 2px 3px rgba(255, 255, 255, 0.98),
+      inset 0 -4px 10px rgba(148, 163, 184, 0.22);
+  }
+
+  /* Inner Sculpted Clay Subcard */
+  .clay-subcard,
+  .lunor-subcard,
+  .glass-subcard {
+    background: var(--surface-2);
+    border: 1.5px solid var(--line);
+    border-radius: var(--radius-subcard);
+    box-shadow:
+      0 8px 18px -10px rgba(2, 6, 23, 0.42),
+      inset 0 1.5px 2px rgba(255, 255, 255, 0.10),
+      inset 0 -3px 7px rgba(2, 6, 23, 0.34);
+    transition: border-color 160ms ease, background-color 160ms ease, transform 180ms var(--ease-enter);
+  }
+  :root:not(.dark) .clay-subcard,
+  :root:not(.dark) .lunor-subcard,
+  :root:not(.dark) .glass-subcard {
+    box-shadow:
+      0 6px 14px -8px rgba(15, 23, 42, 0.10),
+      inset 0 2px 2px rgba(255, 255, 255, 0.92),
+      inset 0 -2px 6px rgba(148, 163, 184, 0.18);
+  }
+  .clay-subcard:hover,
+  .glass-subcard:hover {
+    border-color: color-mix(in srgb, var(--accent) 36%, var(--line-strong));
+  }
+
+  /* Concave Recessed Clay Well (Preview Canvas / Dropzone / Code Bay) */
+  .clay-well {
+    background: rgba(8, 13, 27, 0.56);
+    border: 1.5px solid var(--line);
+    border-radius: 18px;
+    box-shadow: var(--clay-well-shadow);
+  }
+  :root:not(.dark) .clay-well {
+    background: rgba(226, 234, 248, 0.58);
+  }
+
+  /* Interactive Dark Fintech Clay KPI Tile with Glowing Accent Corner */
+  .clay-kpi,
+  .glass-kpi {
+    position: relative;
+    overflow: hidden;
+    background:
+      radial-gradient(190px 130px at 100% 0%, color-mix(in srgb, var(--accent) 26%, transparent), transparent 72%),
+      radial-gradient(150px 100px at 0% 100%, color-mix(in srgb, var(--accent-2) 12%, transparent), transparent 72%),
+      var(--surface);
+    border: 1.5px solid var(--clay-border);
+    border-radius: 20px;
+    box-shadow: var(--clay-shadow);
+    transition: transform 220ms var(--ease-enter), border-color 180ms ease, box-shadow 220ms ease;
+  }
+  .clay-kpi::after,
+  .glass-kpi::after {
+    content: '';
+    position: absolute;
+    top: 0;
+    right: 0;
+    width: 96px;
+    height: 2px;
+    background: linear-gradient(90deg, transparent, var(--accent), var(--accent-2));
+    opacity: 0.72;
+    transition: opacity 180ms ease, width 220ms ease;
+  }
+  .clay-kpi:hover,
+  .glass-kpi:hover {
+    transform: translateY(-2.5px);
+    border-color: color-mix(in srgb, var(--accent) 50%, var(--clay-border));
+    box-shadow: var(--clay-shadow-hover);
+  }
+  .clay-kpi:hover::after,
+  .glass-kpi:hover::after {
+    opacity: 1;
+    width: 132px;
+  }
+  :root:not(.dark) .clay-kpi,
+  :root:not(.dark) .glass-kpi {
+    background:
+      radial-gradient(180px 120px at 100% 0%, color-mix(in srgb, var(--accent) 14%, transparent), transparent 72%),
+      var(--surface);
+  }
+  .no-corner-glow .clay-kpi,
+  .no-corner-glow .glass-kpi {
+    background: var(--surface);
+  }
+  .no-corner-glow .clay-kpi::after,
+  .no-corner-glow .glass-kpi::after {
+    opacity: 0;
+  }
+
+  /* Claymorphism Floating Popover / Modal / Drawer */
+  .glass-popover {
+    background:
+      radial-gradient(280px 190px at 0% 0%, color-mix(in srgb, var(--accent) 20%, transparent), transparent 68%),
+      rgba(13, 19, 36, 0.92);
+    border: 1.5px solid color-mix(in srgb, var(--accent) 28%, rgba(219, 234, 254, 0.16));
+    border-radius: 22px;
+    box-shadow: var(--shadow-pop);
+    backdrop-filter: blur(24px) saturate(185%);
+    -webkit-backdrop-filter: blur(24px) saturate(185%);
+  }
+  :root:not(.dark) .glass-popover {
+    background:
+      radial-gradient(280px 190px at 0% 0%, color-mix(in srgb, var(--accent) 12%, transparent), transparent 68%),
+      rgba(255, 255, 255, 0.94);
+    border-color: color-mix(in srgb, var(--accent) 24%, rgba(255, 255, 255, 0.9));
+  }
+
+  /* Sculpted 3D Clay Orb (Active Pillar / Companion Icon) */
+  .glass-orb-active {
+    background: radial-gradient(circle at 28% 24%, var(--lavender) 0%, var(--accent) 48%, var(--accent-deep) 100%);
+    color: #ffffff;
+    border: 1.5px solid rgba(255, 255, 255, 0.42);
+    box-shadow:
+      0 8px 22px -4px var(--glass-glow),
+      inset 0 2px 3px rgba(255, 255, 255, 0.62),
+      inset 0 -3px 6px rgba(2, 6, 23, 0.36);
+  }
+
+  .glass-orb-idle {
+    background: var(--surface-2);
+    border: 1.5px solid var(--line);
+    color: var(--fg-muted);
+    box-shadow:
+      0 4px 10px -4px rgba(2, 6, 23, 0.35),
+      inset 0 1.5px 2px rgba(255, 255, 255, 0.12),
+      inset 0 -2px 5px rgba(2, 6, 23, 0.32);
+    transition:
+      transform 200ms var(--ease-enter),
+      background-color 180ms ease,
+      border-color 180ms ease,
+      color 180ms ease,
+      box-shadow 200ms ease;
+  }
+  :root:not(.dark) .glass-orb-idle {
+    box-shadow:
+      0 4px 10px -4px rgba(15, 23, 42, 0.10),
+      inset 0 2px 2px rgba(255, 255, 255, 0.94),
+      inset 0 -2px 4px rgba(148, 163, 184, 0.22);
+  }
+  .glass-orb-idle:hover {
+    background: var(--accent-soft);
+    border-color: color-mix(in srgb, var(--accent) 50%, transparent);
+    color: var(--fg-strong);
+    transform: translateY(-1.5px);
+    box-shadow:
+      0 8px 18px -6px var(--glass-glow),
+      inset 0 1.5px 2px rgba(255, 255, 255, 0.24);
+  }
+
+  /* Active Clay Nav Pill in Sidebar */
+  .lunor-nav-active {
+    background:
+      radial-gradient(160px 90px at 0% 50%, color-mix(in srgb, var(--accent) 26%, transparent), transparent 72%),
+      var(--surface-2);
+    border: 1.5px solid color-mix(in srgb, var(--accent) 46%, var(--clay-border));
+    box-shadow:
+      0 10px 22px -12px var(--glass-glow),
+      inset 0 1.5px 2px rgba(255, 255, 255, 0.18),
+      inset 0 -3px 7px rgba(2, 6, 23, 0.36);
+  }
+  :root:not(.dark) .lunor-nav-active {
+    background:
+      radial-gradient(160px 90px at 0% 50%, color-mix(in srgb, var(--accent) 14%, transparent), transparent 72%),
+      #ffffff;
+    box-shadow:
+      0 8px 18px -10px var(--glass-glow),
+      inset 0 2px 2px rgba(255, 255, 255, 0.98),
+      inset 0 -2px 5px rgba(148, 163, 184, 0.18);
+  }
+
+  .rail-squircle-active {
+    color: var(--fg-strong);
+    background: var(--accent-soft);
+  }
+
+  /* Sculpted Clay Segmented Control Active Pill (subordinate to Primary CTA) */
+  .glass-seg-active {
+    background: var(--surface-3);
+    color: var(--fg-strong);
+    border: 1.5px solid color-mix(in srgb, var(--accent) 52%, transparent);
+    box-shadow:
+      0 6px 14px -6px rgba(2, 6, 23, 0.56),
+      inset 0 1.5px 2px rgba(255, 255, 255, 0.18),
+      inset 0 -2px 5px rgba(2, 6, 23, 0.38);
+  }
+  :root:not(.dark) .glass-seg-active {
+    background: #ffffff;
+    color: var(--fg-strong);
+    border: 1.5px solid color-mix(in srgb, var(--accent) 42%, transparent);
+    box-shadow:
+      0 5px 12px -5px rgba(15, 23, 42, 0.14),
+      inset 0 2px 2px rgba(255, 255, 255, 0.98),
+      inset 0 -2px 4px rgba(148, 163, 184, 0.2);
+  }
+
+  /* 3D Sculpted Soft-Clay Primary CTA Button (WCAG AA white text, physical clay squish) */
+  .lunor-btn-primary {
+    position: relative;
+    overflow: hidden;
+    background: linear-gradient(180deg, var(--accent-btn-top) 0%, var(--accent-btn-bottom) 100%);
+    color: #ffffff;
+    text-shadow: 0 1px 1px rgba(0, 0, 0, 0.24);
+    border: 1.5px solid rgba(255, 255, 255, 0.34);
+    box-shadow:
+      0 12px 26px -8px var(--glass-glow),
+      0 4px 10px -4px rgba(2, 6, 23, 0.45),
+      inset 0 2px 3px rgba(255, 255, 255, 0.42),
+      inset 0 -3px 7px rgba(0, 0, 0, 0.32);
+    transition: transform var(--dur-enter) var(--ease-enter), box-shadow var(--dur-enter) ease, filter var(--dur-fast) ease;
+  }
+  .lunor-btn-primary::after {
+    content: '';
+    position: absolute;
+    inset: 0;
+    background: linear-gradient(110deg, transparent 22%, rgba(255, 255, 255, 0.28) 50%, transparent 78%);
+    transform: translateX(-125%);
+    transition: transform 520ms var(--ease-enter);
+    pointer-events: none;
+  }
+  .lunor-btn-primary:hover:not(:disabled) {
+    transform: translateY(-1.5px);
+    filter: brightness(1.07);
+    box-shadow:
+      0 16px 32px -8px var(--glass-glow),
+      inset 0 2px 3px rgba(255, 255, 255, 0.56),
+      inset 0 -3px 7px rgba(0, 0, 0, 0.28);
+  }
+  .lunor-btn-primary:hover:not(:disabled)::after {
+    transform: translateX(125%);
+  }
+  .lunor-btn-primary:active:not(:disabled) {
+    transform: translateY(1px) scale(0.975);
+    box-shadow:
+      0 4px 10px -4px var(--glass-glow),
+      inset 0 3px 6px rgba(0, 0, 0, 0.32);
+    transition-duration: var(--dur-fast);
+  }
+
+  /* 3D Soft-Clay Secondary Button */
+  .lunor-btn-secondary {
+    background: var(--surface-2);
+    color: var(--fg);
+    border: 1.5px solid var(--line-strong);
+    box-shadow:
+      0 6px 14px -8px rgba(2, 6, 23, 0.46),
+      inset 0 1.5px 2px rgba(255, 255, 255, 0.14),
+      inset 0 -3px 6px rgba(2, 6, 23, 0.34);
+    transition:
+      transform 180ms var(--ease-enter),
+      background-color 160ms ease,
+      border-color 160ms ease,
+      color 160ms ease,
+      box-shadow 180ms ease;
+  }
+  :root:not(.dark) .lunor-btn-secondary {
+    background: #ffffff;
+    box-shadow:
+      0 5px 12px -6px rgba(15, 23, 42, 0.11),
+      inset 0 2px 2px rgba(255, 255, 255, 0.96),
+      inset 0 -2px 5px rgba(148, 163, 184, 0.2);
+  }
+  .lunor-btn-secondary:hover:not(:disabled) {
+    background: var(--surface-3);
+    border-color: color-mix(in srgb, var(--accent) 48%, transparent);
+    color: var(--fg-strong);
+    transform: translateY(-1px);
+    box-shadow:
+      0 10px 20px -10px var(--glass-glow),
+      inset 0 1.5px 2px rgba(255, 255, 255, 0.2);
+  }
+  .lunor-btn-secondary:active:not(:disabled) {
+    transform: translateY(0.5px) scale(0.98);
+  }
+
+  /* Diagonal-striped Fintech Accent Clay Progress Fill */
+  .glass-progress-fill {
+    background-image: repeating-linear-gradient(
+      -55deg,
+      color-mix(in srgb, var(--lavender) 92%, #ffffff) 0px,
+      color-mix(in srgb, var(--lavender) 92%, #ffffff) 5px,
+      var(--accent) 5px,
+      var(--accent) 10px
+    );
+    box-shadow: 0 0 16px var(--glass-glow);
+  }
+
+  /* Subtle animated accent ambient orbs (single composited GPU layer) */
+  .ambient-orb {
+    background: radial-gradient(circle, color-mix(in srgb, var(--accent) 26%, transparent) 0%, transparent 70%);
+    animation: ambient-float 16s ease-in-out infinite;
+    will-change: transform;
+  }
+  .ambient-orb-slow {
+    background: radial-gradient(circle, color-mix(in srgb, var(--accent-2) 22%, transparent) 0%, transparent 70%);
+    animation: ambient-float 22s ease-in-out infinite reverse;
+    will-change: transform;
+  }
+}
+
+/* Reduced motion & user animation disable switch */
+.reduce-motion *,
+.reduce-motion *::before,
+.reduce-motion *::after {
+  animation-duration: 0.001ms !important;
+  animation-iteration-count: 1 !important;
+  transition-duration: 0.001ms !important;
+}
+@media (prefers-reduced-motion: reduce) {
+  *,
+  *::before,
+  *::after {
+    animation-duration: 0.001ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 0.001ms !important;
+    scroll-behavior: auto !important;
+  }
+}

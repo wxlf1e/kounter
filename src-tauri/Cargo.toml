@@ -1,0 +1,53 @@
+[package]
+name = "figma-agy-studio"
+version = "2.0.0"
+description = "Kounter — Antigravity Companion for Figma-to-Code, VDI Packager & TLGP Docs (Rust / Tauri)"
+edition = "2021"
+rust-version = "1.80"
+
+[lib]
+name = "figma_agy_studio_lib"
+crate-type = ["staticlib", "cdylib", "rlib"]
+
+[build-dependencies]
+tauri-build = { version = "2", features = [] }
+
+[dependencies]
+tauri = { version = "2", features = ["macos-private-api"] }
+tauri-plugin-dialog = "2"
+tauri-plugin-clipboard-manager = "2"
+tauri-plugin-opener = "2"
+serde = { version = "1", features = ["derive"] }
+serde_json = { version = "1", features = ["preserve_order"] }
+tokio = { version = "1", features = ["full"] }
+axum = "0.8"
+tower-http = { version = "0.6", features = ["cors"] }
+anyhow = "1"
+thiserror = "2"
+regex = "1"
+once_cell = "1"
+chrono = { version = "0.4", features = ["serde"] }
+uuid = { version = "1", features = ["v4"] }
+rand = "0.9"
+base64 = "0.22"
+flate2 = "1"
+sha2 = "0.10"
+hex = "0.4"
+dirs = "6"
+urlencoding = "2"
+percent-encoding = "2"
+mime_guess = "2"
+futures-core = "0.3"
+vdi-packager = { path = "crates/vdi-packager" }
+reqwest = { version = "0.12", default-features = false, features = ["rustls-tls"] }
+
+[dev-dependencies]
+tempfile = "3"
+
+[workspace]
+members = [".", "crates/vdi-packager"]
+
+[profile.release]
+opt-level = "s"
+lto = "thin"
+strip = true

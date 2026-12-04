@@ -1,0 +1,1359 @@
+<!doctype html>
+<html lang="vi">
+
+<head>
+  <meta charset="utf-8" />
+  <style>
+    * {
+      box-sizing: border-box;
+    }
+
+    body {
+      margin: 0;
+      padding: 12px;
+      font-family: Inter, -apple-system, BlinkMacSystemFont, sans-serif;
+      font-size: 12px;
+      color: var(--figma-color-text, #1d1d1d);
+      background: var(--figma-color-bg, #ffffff);
+      display: flex;
+      flex-direction: column;
+      gap: 9px;
+    }
+
+    .card {
+      border: 1px solid var(--figma-color-border, #e5e7eb);
+      border-radius: 10px;
+      padding: 9px 11px;
+      background: var(--figma-color-bg-secondary, #f9fafb);
+    }
+
+    .title {
+      font-weight: 700;
+      font-size: 13px;
+      margin: 0 0 2px;
+    }
+
+    .muted {
+      color: var(--figma-color-text-secondary, #6b7280);
+      font-size: 11px;
+      margin: 0;
+    }
+
+    .row {
+      display: flex;
+      gap: 8px;
+      align-items: center;
+    }
+
+    .tabs {
+      display: grid;
+      grid-template-columns: 1fr 1fr;
+      gap: 4px;
+      padding: 3px;
+      border-radius: 9px;
+      border: 1px solid var(--figma-color-border, #e5e7eb);
+      background: var(--figma-color-bg-secondary, #f3f4f6);
+    }
+
+    .tab-btn {
+      width: 100%;
+      padding: 7px 8px;
+      border-radius: 7px;
+      border: none;
+      background: transparent;
+      color: var(--figma-color-text-secondary, #4b5563);
+      font-weight: 600;
+      font-size: 12px;
+      cursor: pointer;
+    }
+
+    .tab-btn.active {
+      background: var(--figma-color-bg, #ffffff);
+      color: var(--figma-color-text, #111827);
+      box-shadow: 0 1px 2px rgba(0, 0, 0, 0.08);
+    }
+
+    .panel {
+      display: flex;
+      flex-direction: column;
+      gap: 9px;
+    }
+
+    .hidden {
+      display: none !important;
+    }
+
+    input[type="text"],
+    select {
+      width: 100%;
+      padding: 7px 9px;
+      border-radius: 7px;
+      border: 1px solid var(--figma-color-border, #d1d5db);
+      background: var(--figma-color-bg, #fff);
+      color: inherit;
+      font-size: 12px;
+    }
+
+    button {
+      width: 100%;
+      padding: 9px 12px;
+      border-radius: 8px;
+      border: none;
+      font-weight: 600;
+      font-size: 12px;
+      cursor: pointer;
+    }
+
+    button.primary {
+      background: #7c3aed;
+      color: #fff;
+    }
+
+    button.primary:disabled,
+    button.secondary:disabled {
+      opacity: 0.45;
+      cursor: not-allowed;
+    }
+
+    button.secondary {
+      background: transparent;
+      color: inherit;
+      border: 1px solid var(--figma-color-border, #d1d5db);
+    }
+
+    button.mini {
+      width: auto;
+      padding: 4px 8px;
+      font-size: 11px;
+      border-radius: 6px;
+    }
+
+    .log {
+      font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+      font-size: 11px;
+      white-space: pre-wrap;
+      max-height: 120px;
+      overflow: auto;
+      padding: 8px;
+      border-radius: 8px;
+      border: 1px solid var(--figma-color-border, #e5e7eb);
+      background: var(--figma-color-bg, #fff);
+    }
+
+    .pill {
+      display: inline-block;
+      padding: 2px 7px;
+      border-radius: 999px;
+      font-size: 10px;
+      font-weight: 600;
+      background: #e0f2fe;
+      color: #0369a1;
+      white-space: nowrap;
+    }
+
+    .pill.ok {
+      background: #dcfce7;
+      color: #166534;
+    }
+
+    .pill.warn {
+      background: #fef3c7;
+      color: #92400e;
+    }
+
+    .pill.err {
+      background: #fee2e2;
+      color: #991b1b;
+    }
+
+    .pill.clickable {
+      cursor: pointer;
+    }
+
+    .opt-grid {
+      display: grid;
+      grid-template-columns: 1fr 1fr;
+      gap: 6px 10px;
+      margin-top: 6px;
+    }
+
+    .check-label {
+      display: flex;
+      align-items: center;
+      gap: 6px;
+      font-size: 11px;
+      color: var(--figma-color-text, #1d1d1d);
+      cursor: pointer;
+      user-select: none;
+    }
+
+    .check-label input[type="checkbox"] {
+      margin: 0;
+      accent-color: #7c3aed;
+      cursor: pointer;
+    }
+
+    .svg-list {
+      display: flex;
+      flex-direction: column;
+      gap: 7px;
+      max-height: 205px;
+      overflow-y: auto;
+      padding-right: 2px;
+    }
+
+    .svg-empty {
+      border: 1px dashed var(--figma-color-border, #d1d5db);
+      border-radius: 9px;
+      padding: 14px 10px;
+      text-align: center;
+      color: var(--figma-color-text-secondary, #6b7280);
+      font-size: 11px;
+    }
+
+    .svg-select-bar {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 6px;
+      padding: 4px 2px 0;
+    }
+
+    .svg-select-actions {
+      display: flex;
+      gap: 4px;
+      align-items: center;
+    }
+
+    .svg-item {
+      display: flex;
+      gap: 8px;
+      align-items: flex-start;
+      border: 1px solid var(--figma-color-border, #e5e7eb);
+      border-radius: 9px;
+      padding: 8px;
+      background: var(--figma-color-bg, #ffffff);
+      transition: opacity 0.12s ease;
+    }
+
+    .svg-item.unchecked {
+      opacity: 0.45;
+    }
+
+    .svg-check {
+      margin: 14px 0 0;
+      width: 15px;
+      height: 15px;
+      flex-shrink: 0;
+      accent-color: #7c3aed;
+      cursor: pointer;
+    }
+
+    .svg-thumb {
+      width: 44px;
+      height: 44px;
+      flex-shrink: 0;
+      border-radius: 7px;
+      border: 1px solid var(--figma-color-border, #e5e7eb);
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      padding: 4px;
+      cursor: pointer;
+      background-color: #f3f4f6;
+      background-image:
+        linear-gradient(45deg, #d1d5db 25%, transparent 25%),
+        linear-gradient(-45deg, #d1d5db 25%, transparent 25%),
+        linear-gradient(45deg, transparent 75%, #d1d5db 75%),
+        linear-gradient(-45deg, transparent 75%, #d1d5db 75%);
+      background-size: 10px 10px;
+      background-position: 0 0, 0 5px, 5px -5px, -5px 0;
+    }
+
+    .svg-thumb img {
+      max-width: 100%;
+      max-height: 100%;
+      object-fit: contain;
+      display: block;
+    }
+
+    .svg-body {
+      flex: 1 1 auto;
+      min-width: 0;
+      display: flex;
+      flex-direction: column;
+      gap: 4px;
+    }
+
+    .svg-name-input {
+      width: 100%;
+      padding: 3px 6px !important;
+      font-size: 11px !important;
+      font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+      border-radius: 5px !important;
+    }
+
+    .svg-meta {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 4px;
+      align-items: center;
+      font-size: 10px;
+      color: var(--figma-color-text-secondary, #6b7280);
+    }
+
+    .svg-warn {
+      font-size: 10px;
+      color: #b45309;
+      background: #fffbeb;
+      border: 1px solid #fde68a;
+      border-radius: 5px;
+      padding: 3px 6px;
+      line-height: 1.35;
+    }
+
+    .svg-actions {
+      display: flex;
+      flex-direction: column;
+      gap: 4px;
+      flex-shrink: 0;
+    }
+
+    .svg-actions button {
+      min-width: 54px;
+      text-align: center;
+    }
+
+    .save-bar {
+      display: flex;
+      flex-direction: column;
+      gap: 7px;
+      border: 1px solid var(--figma-color-border, #e5e7eb);
+      border-radius: 10px;
+      padding: 9px 11px;
+      background: var(--figma-color-bg-secondary, #f9fafb);
+    }
+
+    .dir-grid {
+      display: grid;
+      grid-template-columns: 1fr 1fr;
+      gap: 7px;
+    }
+
+    .dir-grid input[type="text"] {
+      padding: 5px 7px;
+      font-size: 11px;
+      font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+    }
+
+    .cat-btn {
+      width: auto;
+      padding: 2px 7px;
+      border-radius: 999px;
+      border: none;
+      font-size: 10px;
+      font-weight: 700;
+      cursor: pointer;
+    }
+
+    .cat-btn.icon {
+      background: #ede9fe;
+      color: #6d28d9;
+    }
+
+    .cat-btn.image {
+      background: #ffedd5;
+      color: #c2410c;
+    }
+
+    .svg-dest {
+      font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+      font-size: 10px;
+      color: var(--figma-color-text-secondary, #6b7280);
+      white-space: nowrap;
+      overflow: hidden;
+      text-overflow: ellipsis;
+    }
+  </style>
+</head>
+
+<body>
+  <div class="card">
+    <div class="row" style="justify-content: space-between; margin-bottom: 3px;">
+      <div class="row" style="gap: 7px;">
+        <svg width="20" height="20" viewBox="0 0 1024 1024" fill="none" xmlns="http://www.w3.org/2000/svg" aria-label="Kounter" style="flex-shrink:0;">
+          <rect x="24" y="24" width="976" height="976" rx="216" fill="#000000" />
+          <polygon points="272,248 380,248 380,488 618,248 766,248 506,508 774,776 626,776 432,582 380,634 380,776 272,776" fill="#FFFFFF" />
+        </svg>
+        <p class="title" style="margin: 0;">Kounter</p>
+      </div>
+      <span id="bridgeBadge" class="pill err clickable" title="Bấm để kiểm tra lại kết nối Kounter">Đang kiểm tra...</span>
+    </div>
+    <p id="headerSub" class="muted">Gửi màn hình sang Kounter hoặc xuất SVG chuẩn web trực tiếp vào repo.</p>
+  </div>
+
+  <div class="tabs" role="tablist">
+    <button id="tabScreen" class="tab-btn active" type="button" role="tab" aria-selected="true">Gửi Screen (Kounter)</button>
+    <button id="tabSvg" class="tab-btn" type="button" role="tab" aria-selected="false">SVG Export</button>
+  </div>
+
+  <div class="card">
+    <div class="row" style="justify-content: space-between; margin-bottom: 4px;">
+      <strong>Đang chọn trên Figma</strong>
+      <span id="selCount" class="pill">0 mục</span>
+    </div>
+    <p id="nodeInfo" class="muted">Chưa chọn Frame/Component/Icon nào.</p>
+  </div>
+
+  <!-- TAB 1: GỬI SCREEN -->
+  <div id="panelScreen" class="panel">
+    <div>
+      <div class="row" style="justify-content: space-between; margin-bottom: 4px;">
+        <label class="muted" for="targetFeature">Gửi vào Feature trên Desktop App</label>
+        <button id="btnRefreshTasks" class="secondary mini" type="button">Làm mới</button>
+      </div>
+      <select id="targetFeature">
+        <option value="">+ Tạo Feature mới tự động</option>
+      </select>
+    </div>
+
+    <div>
+      <label class="muted" for="targetRole" style="display:block; margin-bottom:4px;">Vai trò khi gửi</label>
+      <select id="targetRole">
+        <option value="auto">Tự động (Màn chính / Tách Figma ComponentSet thành States)</option>
+        <option value="group_first">Frame đầu = Màn chính · Các Frame sau = Trạng thái phụ</option>
+      </select>
+    </div>
+
+    <div>
+      <label class="muted" for="baseUrl" style="display:block; margin-bottom:4px;">Desktop App Base URL</label>
+      <input id="baseUrl" type="text" value="http://localhost:4789" />
+    </div>
+
+    <p class="muted">Tự tối ưu SVG (prefix ID, chuẩn viewBox, tự đổi PNG @2x nếu có blur/angular gradient).</p>
+
+    <button id="btnSend" class="primary" disabled>Trích xuất &amp; Gửi sang Desktop App</button>
+    <button id="btnDownload" class="secondary" disabled>Tải từng file bundle (.json)</button>
+
+    <div id="log" class="log">Sẵn sàng. Hãy chọn 1 hoặc nhiều Frame trong Figma.</div>
+  </div>
+
+  <!-- TAB 2: SVG EXPORT -->
+  <div id="panelSvg" class="panel hidden">
+    <div class="card">
+      <label class="muted" for="svgPreset" style="display:block; margin-bottom:4px;">Preset xuất SVG</label>
+      <select id="svgPreset">
+        <option value="clean">Clean Web SVG (Khuyên dùng)</option>
+        <option value="currentColor">CurrentColor Icon (1 màu — đổi màu bằng CSS)</option>
+        <option value="raw">Raw Figma SVG (Giữ nguyên gốc Figma)</option>
+      </select>
+
+      <div class="opt-grid">
+        <label class="check-label"><input id="optPrefixIds" type="checkbox" checked />Prefix IDs (tránh trùng)</label>
+        <label class="check-label"><input id="optSimplifyStroke" type="checkbox" checked />Simplify stroke</label>
+        <label class="check-label"><input id="optOutlineText" type="checkbox" checked />Outline text</label>
+        <label class="check-label"><input id="optAutoPngFallback" type="checkbox" checked />Auto PNG @2x (blur/angular)</label>
+        <label class="check-label"><input id="optAutoTrim" type="checkbox" checked />Bỏ khung thừa / khoảng trắng</label>
+        <label class="check-label"><input id="optTightTrim" type="checkbox" />Cắt sát viền icon (Tight)</label>
+        <label class="check-label"><input id="optExtractInnerIcons" type="checkbox" />Quét icon trong Frame</label>
+        <label class="check-label"><input id="optAddPrefix" type="checkbox" checked />Tiền tố ic_ / img_</label>
+      </div>
+    </div>
+
+    <button id="btnExportSvg" class="primary" type="button" disabled>Export &amp; Xem trước</button>
+
+    <div id="svgStatus" class="log" style="max-height: 62px;">Chọn 1 hoặc nhiều icon/layer trong Figma rồi bấm "Export &amp; Xem trước".</div>
+
+    <div id="svgSelectBar" class="svg-select-bar hidden">
+      <label class="check-label">
+        <input id="chkSelectAll" type="checkbox" checked />
+        <span id="selectAllLabel">Chọn tất cả (0/0)</span>
+      </label>
+      <div class="svg-select-actions">
+        <button id="btnSelIcons" class="secondary mini" type="button">Chỉ Icon</button>
+        <button id="btnSelImages" class="secondary mini" type="button">Chỉ Ảnh</button>
+        <button id="btnSelNone" class="secondary mini" type="button">Bỏ chọn</button>
+      </div>
+    </div>
+
+    <div id="svgResults" class="svg-list">
+      <div class="svg-empty">Chưa có file nào được export.</div>
+    </div>
+
+    <div class="save-bar">
+      <div class="row" style="justify-content: space-between;">
+        <span class="muted" style="font-weight: 600;">Đích lưu vào Repo (Icon → icon · Ảnh → images)</span>
+        <span id="svgResultCount" class="pill">0 file</span>
+      </div>
+      <div class="dir-grid">
+        <div>
+          <label class="muted" for="svgIconDir" style="display:block; margin-bottom:3px;">Thư mục Icon</label>
+          <input id="svgIconDir" type="text" list="iconDirSuggestions" value="src/assets/icon" />
+          <datalist id="iconDirSuggestions"></datalist>
+        </div>
+        <div>
+          <label class="muted" for="svgImageDir" style="display:block; margin-bottom:3px;">Thư mục Ảnh</label>
+          <input id="svgImageDir" type="text" list="imageDirSuggestions" value="src/assets/images" />
+          <datalist id="imageDirSuggestions"></datalist>
+        </div>
+      </div>
+      <div class="row">
+        <button id="btnSaveToRepo" class="primary" type="button" disabled>Lưu vào Repo (:4789)</button>
+        <button id="btnDownloadAll" class="secondary" type="button" style="width: 44%;" disabled>Tải tất cả</button>
+      </div>
+    </div>
+  </div>
+
+  <script>
+    const selCountEl = document.getElementById('selCount');
+    const nodeInfoEl = document.getElementById('nodeInfo');
+    const bridgeBadgeEl = document.getElementById('bridgeBadge');
+    const tabScreenEl = document.getElementById('tabScreen');
+    const tabSvgEl = document.getElementById('tabSvg');
+    const panelScreenEl = document.getElementById('panelScreen');
+    const panelSvgEl = document.getElementById('panelSvg');
+
+    // Tab 1 elements
+    const targetFeatureEl = document.getElementById('targetFeature');
+    const targetRoleEl = document.getElementById('targetRole');
+    const baseUrlEl = document.getElementById('baseUrl');
+    const btnRefreshTasks = document.getElementById('btnRefreshTasks');
+    const btnSend = document.getElementById('btnSend');
+    const btnDownload = document.getElementById('btnDownload');
+    const logEl = document.getElementById('log');
+
+    // Tab 2 elements
+    const svgPresetEl = document.getElementById('svgPreset');
+    const optPrefixIdsEl = document.getElementById('optPrefixIds');
+    const optSimplifyStrokeEl = document.getElementById('optSimplifyStroke');
+    const optOutlineTextEl = document.getElementById('optOutlineText');
+    const optAutoPngFallbackEl = document.getElementById('optAutoPngFallback');
+    const optAutoTrimEl = document.getElementById('optAutoTrim');
+    const optTightTrimEl = document.getElementById('optTightTrim');
+    const optExtractInnerIconsEl = document.getElementById('optExtractInnerIcons');
+    const optAddPrefixEl = document.getElementById('optAddPrefix');
+    const btnExportSvg = document.getElementById('btnExportSvg');
+    const svgStatusEl = document.getElementById('svgStatus');
+    const svgSelectBarEl = document.getElementById('svgSelectBar');
+    const chkSelectAllEl = document.getElementById('chkSelectAll');
+    const selectAllLabelEl = document.getElementById('selectAllLabel');
+    const btnSelIconsEl = document.getElementById('btnSelIcons');
+    const btnSelImagesEl = document.getElementById('btnSelImages');
+    const btnSelNoneEl = document.getElementById('btnSelNone');
+    const svgResultsEl = document.getElementById('svgResults');
+    const svgResultCountEl = document.getElementById('svgResultCount');
+    const svgIconDirEl = document.getElementById('svgIconDir');
+    const svgImageDirEl = document.getElementById('svgImageDir');
+    const iconDirSuggestionsEl = document.getElementById('iconDirSuggestions');
+    const imageDirSuggestionsEl = document.getElementById('imageDirSuggestions');
+    const btnSaveToRepo = document.getElementById('btnSaveToRepo');
+    const btnDownloadAll = document.getElementById('btnDownloadAll');
+
+    let selectedCount = 0;
+    let isBusy = false;
+    let isSvgBusy = false;
+    let tasksCache = [];
+    let svgExportItems = [];
+    let iconDirTouched = false;
+    let imageDirTouched = false;
+
+    svgIconDirEl.addEventListener('input', () => {
+      iconDirTouched = true;
+      updateItemDestinationHints();
+    });
+    svgImageDirEl.addEventListener('input', () => {
+      imageDirTouched = true;
+      updateItemDestinationHints();
+    });
+
+    function fillDatalist(listEl, baseDir, subdirs) {
+      if (!listEl) return;
+      listEl.innerHTML = '';
+      const paths = [baseDir];
+      for (const sub of subdirs || []) {
+        paths.push(`${baseDir}/${sub}`);
+      }
+      for (const p of paths) {
+        const opt = document.createElement('option');
+        opt.value = p;
+        listEl.appendChild(opt);
+      }
+    }
+
+    function applyAssetDirSuggestions(assetDirs) {
+      if (!assetDirs) return;
+      const iconDir = assetDirs.iconDir || 'src/assets/icon';
+      const imageDir = assetDirs.imageDir || 'src/assets/images';
+      if (!iconDirTouched) svgIconDirEl.value = iconDir;
+      if (!imageDirTouched) svgImageDirEl.value = imageDir;
+      fillDatalist(iconDirSuggestionsEl, iconDir, assetDirs.iconSubdirs || []);
+      fillDatalist(imageDirSuggestionsEl, imageDir, assetDirs.imageSubdirs || []);
+      updateItemDestinationHints();
+    }
+
+    function getItemCategory(item) {
+      if (item.category === 'icon' || item.category === 'image') return item.category;
+      return item.kind === 'svg' ? 'icon' : 'image';
+    }
+
+    function getDestinationDir(category) {
+      if (category === 'icon') {
+        return (svgIconDirEl.value.trim() || 'src/assets/icon').replace(/\/+$/, '');
+      }
+      return (svgImageDirEl.value.trim() || 'src/assets/images').replace(/\/+$/, '');
+    }
+
+    function swapCategoryPrefix(fileName, nextCategory) {
+      const cleaned = String(fileName || '').trim();
+      if (!cleaned) return cleaned;
+      const stripped = cleaned.replace(/^(?:ic_|ic-|icon_|icon-|img_|img-|image_|image-)/i, '');
+      const prefix = nextCategory === 'icon' ? 'ic_' : 'img_';
+      return `${prefix}${stripped || (nextCategory === 'icon' ? 'icon.svg' : 'image.png')}`;
+    }
+
+    function updateItemDestinationHints() {
+      const destEls = svgResultsEl.querySelectorAll('[data-dest-index]');
+      for (const el of destEls) {
+        const idx = Number(el.getAttribute('data-dest-index'));
+        const item = svgExportItems[idx];
+        if (!item) continue;
+        const cat = getItemCategory(item);
+        el.textContent = `→ ${getDestinationDir(cat)}/${item.fileName}`;
+      }
+      updateResultCountBadge();
+    }
+
+    function getSelectedExportItems() {
+      return svgExportItems.filter((item) => item.selected !== false);
+    }
+
+    function syncSelectionToolbar() {
+      const total = svgExportItems.length;
+      if (total === 0) {
+        svgSelectBarEl.classList.add('hidden');
+        return;
+      }
+      svgSelectBarEl.classList.remove('hidden');
+      const selected = getSelectedExportItems().length;
+      chkSelectAllEl.checked = selected === total;
+      chkSelectAllEl.indeterminate = selected > 0 && selected < total;
+      selectAllLabelEl.textContent = `Chọn tất cả (${selected}/${total})`;
+    }
+
+    chkSelectAllEl.addEventListener('change', () => {
+      const checked = chkSelectAllEl.checked;
+      for (const item of svgExportItems) {
+        item.selected = checked;
+      }
+      renderSvgResults();
+    });
+
+    btnSelIconsEl.onclick = () => {
+      for (const item of svgExportItems) {
+        item.selected = getItemCategory(item) === 'icon';
+      }
+      renderSvgResults();
+    };
+
+    btnSelImagesEl.onclick = () => {
+      for (const item of svgExportItems) {
+        item.selected = getItemCategory(item) === 'image';
+      }
+      renderSvgResults();
+    };
+
+    btnSelNoneEl.onclick = () => {
+      for (const item of svgExportItems) {
+        item.selected = false;
+      }
+      renderSvgResults();
+    };
+
+    function updateResultCountBadge() {
+      if (svgExportItems.length === 0) {
+        svgResultCountEl.textContent = '0 file';
+        syncSelectionToolbar();
+        return;
+      }
+      const selected = getSelectedExportItems();
+      const iconCnt = selected.filter((x) => getItemCategory(x) === 'icon').length;
+      const imgCnt = selected.length - iconCnt;
+      const parts = [];
+      if (iconCnt > 0) parts.push(`${iconCnt} icon`);
+      if (imgCnt > 0) parts.push(`${imgCnt} ảnh`);
+      if (parts.length === 0) {
+        svgResultCountEl.textContent = `0/${svgExportItems.length} chọn`;
+      } else {
+        svgResultCountEl.textContent = `${selected.length}/${svgExportItems.length} (${parts.join(' · ')})`;
+      }
+      syncSelectionToolbar();
+    }
+
+    function setLog(msg) { logEl.textContent = msg; }
+    function setSvgStatus(msg) { svgStatusEl.textContent = msg; }
+
+    function setBridgeBadge(connected, label) {
+      bridgeBadgeEl.textContent = label;
+      bridgeBadgeEl.className = connected ? 'pill ok clickable' : 'pill err clickable';
+    }
+
+    function updateButtons() {
+      btnSend.disabled = selectedCount === 0 || isBusy;
+      btnDownload.disabled = selectedCount === 0 || isBusy;
+      btnExportSvg.disabled = selectedCount === 0 || isSvgBusy;
+      const selectedLen = getSelectedExportItems().length;
+      btnSaveToRepo.disabled = selectedLen === 0 || isSvgBusy;
+      btnDownloadAll.disabled = selectedLen === 0 || isSvgBusy;
+      btnSaveToRepo.textContent =
+        selectedLen > 0 ? `Lưu vào Repo (${selectedLen})` : 'Lưu vào Repo (:4789)';
+      btnDownloadAll.textContent =
+        selectedLen > 0 ? `Tải đã chọn (${selectedLen})` : 'Tải đã chọn';
+    }
+
+    function switchTab(tab) {
+      const isSvg = tab === 'svg';
+      tabScreenEl.classList.toggle('active', !isSvg);
+      tabSvgEl.classList.toggle('active', isSvg);
+      tabScreenEl.setAttribute('aria-selected', String(!isSvg));
+      tabSvgEl.setAttribute('aria-selected', String(isSvg));
+      panelScreenEl.classList.toggle('hidden', isSvg);
+      panelSvgEl.classList.toggle('hidden', !isSvg);
+    }
+
+    tabScreenEl.onclick = () => switchTab('screen');
+    tabSvgEl.onclick = () => switchTab('svg');
+
+    function getBaseUrl() {
+      return baseUrlEl.value.trim().replace(/\/+$/, '') || 'http://localhost:4789';
+    }
+
+    function getBaseHostLabel() {
+      try {
+        const u = new URL(getBaseUrl());
+        return u.port ? `:${u.port}` : u.host;
+      } catch (_) {
+        return ':4789';
+      }
+    }
+
+    async function fetchWithFallback(path, options, timeoutMs) {
+      const base = getBaseUrl();
+      const ctrl = typeof AbortController !== 'undefined' && timeoutMs ? new AbortController() : null;
+      const timer = ctrl ? setTimeout(() => ctrl.abort(), timeoutMs) : null;
+      try {
+        const opts = ctrl ? Object.assign({}, options || {}, { signal: ctrl.signal }) : options;
+        const res = await fetch(`${base}${path}`, opts);
+        return { res, base };
+      } finally {
+        if (timer) clearTimeout(timer);
+      }
+    }
+
+    async function readJsonSafe(res) {
+      const txt = await res.text();
+      if (!txt) return {};
+      try {
+        return JSON.parse(txt);
+      } catch (_) {
+        return { ok: false, error: txt.slice(0, 240) };
+      }
+    }
+
+    function rebuildRoleOptions() {
+      const featureId = targetFeatureEl.value;
+      const prevRole = targetRoleEl.value;
+      targetRoleEl.innerHTML =
+        '<option value="auto">Tự động (Màn chính / Tách Figma ComponentSet thành States)</option>' +
+        '<option value="group_first">Frame đầu = Màn chính · Các Frame sau = Trạng thái phụ</option>';
+      const found = tasksCache.find((t) => t.id === featureId);
+      if (found) {
+        const primaries = (found.screens || []).filter((s) => !s.stateOfScreenId);
+        for (const scr of primaries) {
+          const opt = document.createElement('option');
+          opt.value = `state:${scr.id}`;
+          opt.textContent = `↳ Gắn làm Trạng thái phụ của: ${scr.name}`;
+          targetRoleEl.appendChild(opt);
+        }
+      }
+      if (Array.from(targetRoleEl.options).some((o) => o.value === prevRole)) {
+        targetRoleEl.value = prevRole;
+      }
+    }
+
+    async function loadFeatures() {
+      const prev = targetFeatureEl.value;
+      try {
+        const { res } = await fetchWithFallback('/api/tasks', undefined, 5000);
+        const data = await readJsonSafe(res);
+        if (!res.ok) throw new Error(data.error || `HTTP ${res.status}`);
+        tasksCache = data.tasks || [];
+        targetFeatureEl.innerHTML = '<option value="">+ Tạo Feature mới tự động</option>';
+        for (const t of tasksCache) {
+          const opt = document.createElement('option');
+          opt.value = t.id;
+          const cnt = (t.screens || []).length;
+          opt.textContent = `${t.title} (${cnt} màn hình)`;
+          targetFeatureEl.appendChild(opt);
+        }
+        if (prev) targetFeatureEl.value = prev;
+        rebuildRoleOptions();
+        applyAssetDirSuggestions(data.assetDirs);
+        setBridgeBadge(true, `Đã kết nối ${getBaseHostLabel()}`);
+      } catch (_) {
+        setBridgeBadge(false, 'Chưa mở Desktop App');
+      }
+    }
+
+    btnRefreshTasks.onclick = loadFeatures;
+    bridgeBadgeEl.onclick = loadFeatures;
+    targetFeatureEl.onchange = rebuildRoleOptions;
+    baseUrlEl.onchange = loadFeatures;
+
+    function buildExtractPayload(autoSend) {
+      const roleVal = targetRoleEl.value || 'auto';
+      const targetParentScreenId = roleVal.startsWith('state:') ? roleVal.slice(6) : '';
+      const asStatesOfFirst = roleVal === 'group_first';
+      return {
+        type: 'extract',
+        autoSend,
+        targetParentScreenId,
+        asStatesOfFirst,
+        svgExportOptions: {
+          preset: 'clean',
+          prefixIds: true,
+          removeUnusedIds: true,
+          ensureViewBox: true,
+          cleanRedundant: true,
+          currentColor: false,
+          outlineText: true,
+          simplifyStroke: true,
+          autoPngFallback: true,
+          autoUnwrap: true,
+          autoTrimDeadSpace: true,
+          tightTrim: false,
+          pngScale: 2,
+          addPrefix: true,
+        },
+      };
+    }
+
+    btnSend.onclick = () => {
+      isBusy = true;
+      updateButtons();
+      parent.postMessage({ pluginMessage: buildExtractPayload(true) }, '*');
+    };
+
+    btnDownload.onclick = () => {
+      isBusy = true;
+      updateButtons();
+      parent.postMessage({ pluginMessage: buildExtractPayload(false) }, '*');
+    };
+
+    // --- Tab 2: SVG Export logic ---
+
+    function applySvgPreset(preset) {
+      if (preset === 'raw') {
+        optPrefixIdsEl.checked = false;
+        optSimplifyStrokeEl.checked = false;
+        optOutlineTextEl.checked = true;
+        optAutoPngFallbackEl.checked = false;
+        optAutoTrimEl.checked = false;
+        optTightTrimEl.checked = false;
+      } else {
+        optPrefixIdsEl.checked = true;
+        optSimplifyStrokeEl.checked = true;
+        optOutlineTextEl.checked = true;
+        optAutoPngFallbackEl.checked = true;
+        optAutoTrimEl.checked = true;
+      }
+    }
+
+    svgPresetEl.onchange = () => applySvgPreset(svgPresetEl.value);
+
+    function readSvgExportOptions() {
+      const preset = svgPresetEl.value || 'clean';
+      const isRaw = preset === 'raw';
+      return {
+        preset,
+        prefixIds: !isRaw && optPrefixIdsEl.checked,
+        removeUnusedIds: !isRaw,
+        ensureViewBox: !isRaw,
+        cleanRedundant: !isRaw,
+        currentColor: preset === 'currentColor',
+        outlineText: optOutlineTextEl.checked,
+        simplifyStroke: optSimplifyStrokeEl.checked,
+        autoPngFallback: optAutoPngFallbackEl.checked,
+        autoUnwrap: !isRaw && optAutoTrimEl.checked,
+        autoTrimDeadSpace: !isRaw && optAutoTrimEl.checked,
+        tightTrim: !isRaw && optTightTrimEl.checked,
+        extractInnerIcons: optExtractInnerIconsEl.checked,
+        addPrefix: optAddPrefixEl.checked,
+        pngScale: 2,
+      };
+    }
+
+    function formatBytes(n) {
+      const num = Number(n || 0);
+      if (num < 1024) return `${num} B`;
+      return `${(num / 1024).toFixed(1)} KB`;
+    }
+
+    async function copyTextToClipboard(text) {
+      if (navigator.clipboard && typeof navigator.clipboard.writeText === 'function') {
+        try {
+          await navigator.clipboard.writeText(text);
+          return true;
+        } catch (_) {
+          // Figma iframe may restrict Clipboard API; fall through to execCommand.
+        }
+      }
+      const ta = document.createElement('textarea');
+      ta.value = text;
+      ta.setAttribute('readonly', '');
+      ta.style.position = 'fixed';
+      ta.style.opacity = '0';
+      ta.style.pointerEvents = 'none';
+      document.body.appendChild(ta);
+      ta.focus();
+      ta.select();
+      let copied = false;
+      try {
+        copied = document.execCommand('copy');
+      } catch (_) {
+        copied = false;
+      }
+      document.body.removeChild(ta);
+      return copied;
+    }
+
+    function base64ToUint8Array(b64) {
+      const bin = atob(b64 || '');
+      const bytes = new Uint8Array(bin.length);
+      for (let i = 0; i < bin.length; i++) {
+        bytes[i] = bin.charCodeAt(i);
+      }
+      return bytes;
+    }
+
+    function downloadExportItem(item) {
+      let blob;
+      if (item.svg != null) {
+        blob = new Blob([item.svg], { type: 'image/svg+xml;charset=utf-8' });
+      } else {
+        blob = new Blob([base64ToUint8Array(item.base64)], { type: item.mimeType || 'image/png' });
+      }
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement('a');
+      a.href = url;
+      a.download = (item.fileName || 'asset.svg').trim() || 'asset.svg';
+      document.body.appendChild(a);
+      a.click();
+      document.body.removeChild(a);
+      setTimeout(() => URL.revokeObjectURL(url), 500);
+    }
+
+    function renderSvgResults() {
+      svgResultsEl.innerHTML = '';
+      updateResultCountBadge();
+
+      if (svgExportItems.length === 0) {
+        const empty = document.createElement('div');
+        empty.className = 'svg-empty';
+        empty.textContent = 'Chưa có file nào được export.';
+        svgResultsEl.appendChild(empty);
+        updateButtons();
+        return;
+      }
+
+      for (let i = 0; i < svgExportItems.length; i++) {
+        const item = svgExportItems[i];
+        item.category = getItemCategory(item);
+        const isChecked = item.selected !== false;
+
+        const row = document.createElement('div');
+        row.className = isChecked ? 'svg-item' : 'svg-item unchecked';
+
+        const chk = document.createElement('input');
+        chk.type = 'checkbox';
+        chk.className = 'svg-check';
+        chk.checked = isChecked;
+        chk.title = 'Tick để chọn file này khi Lưu vào Repo hoặc Tải đã chọn';
+        chk.addEventListener('change', () => {
+          item.selected = chk.checked;
+          row.classList.toggle('unchecked', !chk.checked);
+          updateResultCountBadge();
+          updateButtons();
+        });
+        row.appendChild(chk);
+
+        const thumb = document.createElement('div');
+        thumb.className = 'svg-thumb';
+        thumb.title = 'Bấm để chọn / bỏ chọn';
+        thumb.onclick = () => {
+          item.selected = !chk.checked;
+          chk.checked = item.selected;
+          row.classList.toggle('unchecked', !item.selected);
+          updateResultCountBadge();
+          updateButtons();
+        };
+        const img = document.createElement('img');
+        img.src = `data:${item.mimeType};base64,${item.base64}`;
+        img.alt = item.nodeName || item.fileName || 'preview';
+        thumb.appendChild(img);
+        row.appendChild(thumb);
+
+        const body = document.createElement('div');
+        body.className = 'svg-body';
+
+        const nameInput = document.createElement('input');
+        nameInput.type = 'text';
+        nameInput.className = 'svg-name-input';
+        nameInput.value = item.fileName;
+        nameInput.title = 'Có thể đổi tên file trước khi lưu hoặc tải';
+        nameInput.addEventListener('input', () => {
+          item.fileName = nameInput.value.trim() || item.fileName;
+          updateItemDestinationHints();
+        });
+        body.appendChild(nameInput);
+
+        const meta = document.createElement('div');
+        meta.className = 'svg-meta';
+
+        const catBtn = document.createElement('button');
+        catBtn.type = 'button';
+        const isIcon = item.category === 'icon';
+        catBtn.className = isIcon ? 'cat-btn icon' : 'cat-btn image';
+        catBtn.textContent = isIcon ? 'Icon ⇄' : 'Ảnh ⇄';
+        catBtn.title = 'Bấm để đổi loại lưu: Icon (assets/icon) ↔ Ảnh (assets/images)';
+        catBtn.onclick = () => {
+          const nextCat = getItemCategory(item) === 'icon' ? 'image' : 'icon';
+          item.category = nextCat;
+          if (optAddPrefixEl.checked) {
+            item.fileName = swapCategoryPrefix(item.fileName, nextCat);
+          }
+          renderSvgResults();
+        };
+        meta.appendChild(catBtn);
+
+        const kindBadge = document.createElement('span');
+        const isSvg = item.kind === 'svg';
+        kindBadge.className = isSvg ? 'pill ok' : 'pill warn';
+        kindBadge.textContent = isSvg ? 'SVG' : String(item.kind || 'PNG').toUpperCase();
+        meta.appendChild(kindBadge);
+
+        const dimText = document.createElement('span');
+        const sizeLabel = formatBytes(item.sizeBytes);
+        let savedSuffix = '';
+        if (isSvg && item.rawSizeBytes > item.sizeBytes && item.rawSizeBytes > 0) {
+          const pct = Math.round(((item.rawSizeBytes - item.sizeBytes) / item.rawSizeBytes) * 100);
+          if (pct > 0) savedSuffix = ` (-${pct}%)`;
+        }
+        dimText.textContent = `${item.width}×${item.height} · ${sizeLabel}${savedSuffix}`;
+        meta.appendChild(dimText);
+
+        if (item.prefixedIdCount > 0) {
+          const idBadge = document.createElement('span');
+          idBadge.className = 'pill';
+          idBadge.textContent = `+${item.prefixedIdCount} ID`;
+          meta.appendChild(idBadge);
+        }
+
+        if (item.currentColorApplied) {
+          const ccBadge = document.createElement('span');
+          ccBadge.className = 'pill';
+          ccBadge.textContent = 'currentColor';
+          meta.appendChild(ccBadge);
+        }
+
+        if (item.trimNote) {
+          const trimBadge = document.createElement('span');
+          trimBadge.className = 'pill';
+          trimBadge.textContent = item.trimNote;
+          meta.appendChild(trimBadge);
+        }
+
+        body.appendChild(meta);
+
+        const destEl = document.createElement('div');
+        destEl.className = 'svg-dest';
+        destEl.setAttribute('data-dest-index', String(i));
+        destEl.textContent = `→ ${getDestinationDir(item.category)}/${item.fileName}`;
+        body.appendChild(destEl);
+
+        if (item.warning) {
+          const warnEl = document.createElement('div');
+          warnEl.className = 'svg-warn';
+          warnEl.textContent = item.warning;
+          body.appendChild(warnEl);
+        }
+
+        row.appendChild(body);
+
+        const actions = document.createElement('div');
+        actions.className = 'svg-actions';
+
+        if (item.svg != null) {
+          const btnCopy = document.createElement('button');
+          btnCopy.type = 'button';
+          btnCopy.className = 'secondary mini';
+          btnCopy.textContent = 'Copy';
+          btnCopy.onclick = async () => {
+            const ok = await copyTextToClipboard(item.svg);
+            btnCopy.textContent = ok ? 'Đã copy' : 'Lỗi';
+            setTimeout(() => {
+              btnCopy.textContent = 'Copy';
+            }, 1200);
+          };
+          actions.appendChild(btnCopy);
+        }
+
+        const btnDl = document.createElement('button');
+        btnDl.type = 'button';
+        btnDl.className = 'secondary mini';
+        btnDl.textContent = 'Tải';
+        btnDl.onclick = () => downloadExportItem(item);
+        actions.appendChild(btnDl);
+
+        row.appendChild(actions);
+        svgResultsEl.appendChild(row);
+      }
+
+      updateButtons();
+    }
+
+    let lastExportBatchOpts = null;
+
+    btnExportSvg.onclick = () => {
+      isSvgBusy = true;
+      lastExportBatchOpts = readSvgExportOptions();
+      updateButtons();
+      setSvgStatus('Đang export từ Figma...');
+      parent.postMessage(
+        {
+          pluginMessage: {
+            type: 'export-svg',
+            options: lastExportBatchOpts,
+          },
+        },
+        '*',
+      );
+    };
+
+    btnDownloadAll.onclick = async () => {
+      const selectedItems = getSelectedExportItems();
+      if (selectedItems.length === 0) return;
+      for (let i = 0; i < selectedItems.length; i++) {
+        downloadExportItem(selectedItems[i]);
+        if (i + 1 < selectedItems.length) {
+          await new Promise((r) => setTimeout(r, 90));
+        }
+      }
+      setSvgStatus(`Đã tải ${selectedItems.length} file đã chọn về máy.`);
+    };
+
+    btnSaveToRepo.onclick = async () => {
+      const selectedItems = getSelectedExportItems();
+      if (selectedItems.length === 0) return;
+      const iconDir = getDestinationDir('icon');
+      const imageDir = getDestinationDir('image');
+      const opts = lastExportBatchOpts || readSvgExportOptions();
+
+      isSvgBusy = true;
+      updateButtons();
+      setSvgStatus(`Đang lưu ${selectedItems.length} file đã chọn vào repo (icon → ${iconDir}, ảnh → ${imageDir})...`);
+
+      try {
+        const payload = {
+          taskId: targetFeatureEl.value || '',
+          iconDir,
+          imageDir,
+          addPrefix: opts.addPrefix,
+          options: {
+            preset: opts.preset,
+            prefixIds: opts.prefixIds,
+            removeUnusedIds: opts.removeUnusedIds,
+            ensureViewBox: opts.ensureViewBox,
+            cleanRedundant: opts.cleanRedundant,
+            currentColor: opts.currentColor,
+          },
+          assets: selectedItems.map((item) => ({
+            fileName: item.fileName,
+            category: getItemCategory(item),
+            kind: item.kind,
+            mimeType: item.mimeType,
+            svg: item.svg,
+            base64: item.svg ? undefined : item.base64,
+            width: item.width,
+            height: item.height,
+          })),
+        };
+
+        const { res } = await fetchWithFallback('/api/export-assets', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify(payload),
+        });
+        const data = await readJsonSafe(res);
+        if (!res.ok || !data.ok) {
+          const httpErr = new Error(data.error || `HTTP ${res.status}`);
+          httpErr.isHttp = true;
+          throw httpErr;
+        }
+
+        setBridgeBadge(true, `Đã kết nối ${getBaseHostLabel()}`);
+        const savedList = data.saved || [];
+        const previewLines = savedList
+          .slice(0, 5)
+          .map((s) => `• ${s.relPath} (${formatBytes(s.sizeBytes)})`)
+          .join('\n');
+        const moreLine = savedList.length > 5 ? `\n...và ${savedList.length - 5} file khác.` : '';
+        const summaryParts = [];
+        if (data.iconCount > 0) summaryParts.push(`${data.iconCount} icon → ${data.iconDir}`);
+        if (data.imageCount > 0) summaryParts.push(`${data.imageCount} ảnh → ${data.imageDir}`);
+        const summaryHeader = summaryParts.length ? summaryParts.join(', ') : `${savedList.length} file`;
+        setSvgStatus(`Đã lưu (${summaryHeader}):\n${previewLines}${moreLine}`);
+        parent.postMessage(
+          {
+            pluginMessage: {
+              type: 'notify',
+              text: `Đã lưu ${summaryHeader}!`,
+            },
+          },
+          '*',
+        );
+      } catch (err) {
+        if (err && err.isHttp) {
+          setSvgStatus(`Lỗi lưu vào Repo: ${err.message}`);
+        } else {
+          setBridgeBadge(false, 'Chưa mở Desktop App');
+          setSvgStatus(
+            `Không kết nối được Kounter tại ${getBaseUrl()} (${err.message}).\nHãy mở ứng dụng Kounter hoặc bấm "Tải đã chọn".`,
+          );
+        }
+      } finally {
+        isSvgBusy = false;
+        updateButtons();
+      }
+    };
+
+    function describeSelectedItem(s) {
+      if (s.variantCount > 0) {
+        return `${s.name} (ComponentSet: ${s.variantCount} trạng thái)`;
+      }
+      return `${s.name} (${s.width}×${s.height})`;
+    }
+
+    window.onmessage = async (event) => {
+      const msg = event.data && event.data.pluginMessage;
+      if (!msg) return;
+
+      if (msg.type === 'selection') {
+        const items = msg.items || [];
+        selectedCount = items.length;
+        selCountEl.textContent = `${items.length} mục`;
+        if (items.length > 0) {
+          nodeInfoEl.textContent = items.map(describeSelectedItem).join(', ');
+        } else {
+          nodeInfoEl.textContent = 'Chưa chọn Frame/Component/Icon nào.';
+        }
+        updateButtons();
+      } else if (msg.type === 'status') {
+        isBusy = !!msg.busy;
+        setLog(msg.text);
+        updateButtons();
+      } else if (msg.type === 'error') {
+        isBusy = false;
+        setLog('Lỗi: ' + msg.text);
+        updateButtons();
+      } else if (msg.type === 'svg-export-status') {
+        isSvgBusy = !!msg.busy;
+        setSvgStatus(msg.text);
+        updateButtons();
+      } else if (msg.type === 'svg-export-error') {
+        isSvgBusy = false;
+        setSvgStatus('Lỗi: ' + msg.text);
+        updateButtons();
+      } else if (msg.type === 'svg-export-result') {
+        isSvgBusy = false;
+        svgExportItems = (msg.items || []).map((item) => Object.assign({ selected: true }, item));
+        renderSvgResults();
+        const svgCount = svgExportItems.filter((x) => x.kind === 'svg').length;
+        const pngCount = svgExportItems.length - svgCount;
+        if (svgExportItems.length === 0) {
+          setSvgStatus('Không tìm thấy layer/icon hợp lệ để export.');
+        } else if (pngCount > 0) {
+          setSvgStatus(`Đã export ${svgExportItems.length} file (${svgCount} SVG, ${pngCount} PNG @2x fallback).`);
+        } else {
+          setSvgStatus(`Đã export xong ${svgCount} file SVG sạch. Bạn có thể Copy, Tải hoặc Lưu thẳng vào Repo.`);
+        }
+      } else if (msg.type === 'bundles') {
+        const bundles = msg.bundles || [];
+        let featureId = targetFeatureEl.value;
+
+        if (msg.autoSend) {
+          try {
+            for (let i = 0; i < bundles.length; i++) {
+              const b = bundles[i];
+              setLog(`Đang gửi (${i + 1}/${bundles.length}): ${b.meta.nodeName}...`);
+              const apiPath = featureId
+                ? `/api/figma-bundle?taskId=${encodeURIComponent(featureId)}`
+                : '/api/figma-bundle';
+              const { res } = await fetchWithFallback(apiPath, {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify(b),
+              });
+              const data = await readJsonSafe(res);
+              if (!res.ok || !data.ok) {
+                const httpErr = new Error(data.error || ('HTTP ' + res.status));
+                httpErr.isHttp = true;
+                throw httpErr;
+              }
+              featureId = data.taskId;
+              if (featureId) targetFeatureEl.value = featureId;
+            }
+            await loadFeatures();
+            if (featureId) targetFeatureEl.value = featureId;
+            setLog(`Đã gửi xong ${bundles.length} màn hình vào Feature ${featureId}!`);
+            parent.postMessage(
+              { pluginMessage: { type: 'notify', text: `Đã gửi ${bundles.length} màn hình sang Kounter!` } },
+              '*',
+            );
+          } catch (err) {
+            if (err && err.isHttp) {
+              setLog(`Lỗi máy chủ khi gửi bundle: ${err.message}`);
+            } else {
+              setBridgeBadge(false, 'Chưa mở Desktop App');
+              setLog(`Không kết nối được Kounter tại ${getBaseUrl()} (${err.message}).\nHãy mở ứng dụng Kounter rồi thử lại, hoặc bấm nút tải .json.`);
+            }
+          }
+        } else {
+          for (let i = 0; i < bundles.length; i++) {
+            const b = bundles[i];
+            const blob = new Blob([JSON.stringify(b)], { type: 'application/json' });
+            const url = URL.createObjectURL(blob);
+            const a = document.createElement('a');
+            a.href = url;
+            a.download = `figma-${(b.meta.nodeName || 'screen').replace(/[^a-z0-9_-]/gi, '_')}.json`;
+            document.body.appendChild(a);
+            a.click();
+            a.remove();
+            setTimeout(() => URL.revokeObjectURL(url), 1500);
+            if (i + 1 < bundles.length) {
+              await new Promise((r) => setTimeout(r, 120));
+            }
+          }
+          setLog(`Đã tải ${bundles.length} file bundle .json.`);
+        }
+
+        isBusy = false;
+        updateButtons();
+      }
+    };
+
+    loadFeatures();
+    parent.postMessage({ pluginMessage: { type: 'ready' } }, '*');
+  </script>
+</body>
+
+</html>
