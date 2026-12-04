@@ -137,7 +137,11 @@ async fn router_smoke() {
         .unwrap();
     let ln: usize = ln_str.parse().unwrap();
     assert_eq!(digest_content.lines().nth(ln - 1), Some("# UC: Đăng nhập"));
-    assert!(data["digestPath"].as_str().unwrap().ends_with("docs/tlnv-digest.md"));
+    assert!(data["digestPath"]
+        .as_str()
+        .unwrap()
+        .replace('\\', "/")
+        .ends_with("docs/tlnv-digest.md"));
 
     // GET tlgp-info
     let (st, data) = call(&state, "GET", &format!("/api/tasks/{task_id}/tlgp-info"), json!({})).await;

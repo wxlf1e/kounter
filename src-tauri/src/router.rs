@@ -219,6 +219,20 @@ async fn route(
         return Ok(Some(ApiResponse::ok(json!({ "ok": true, "path": path_str(&dir) }))));
     }
 
+    if method == "GET" && path == "/api/app/update-check" {
+        let info = check_app_update().await;
+        return Ok(Some(ApiResponse::ok(info)));
+    }
+
+    if method == "POST" && path == "/api/app/update-install" {
+        trigger_app_self_update()?;
+        return Ok(Some(ApiResponse::ok(json!({
+            "ok": true,
+            "started": true,
+            "message": "Dang tai va cai dat ban moi. Kounter se tu khoi dong lai sau vai giay."
+        }))));
+    }
+
     if method == "GET" && path == "/api/live-chrome/status" {
         let probe_main = query
             .get("probeMain")
@@ -2441,6 +2455,157 @@ async fn route(
         }
 
         _ => Ok(None),
+    }
+}
+
+const KOUNTER_GITHUB_REPO: &str = "wxlf1e/kounter";
+
+fn parse_semver_tuple(raw: &str) -> Option<(u64, u64, u64)> {
+    let cleaned = raw.trim().trim_start_matches(['v', 'V']);
+    let main_part = cleaned.split(['-', '+']).next().unwrap_or(cleaned);
+    let mut parts = main_part.split('.');
+    let major = parts.next()?.parse::<u64>().ok()?;
+    let minor = parts.next().unwrap_or("0").parse::<u64>().ok()?;
+    let patch = parts.next().unwrap_or("0").parse::<u64>().ok()?;
+    Some((major, minor, patch))
+}
+
+fn is_newer_version(latest: &str, current: &str) -> bool {
+    match (parse_semver_tuple(latest), parse_semver_tuple(current)) {
+        (Some(l), Some(c)) => l > c,
+        _ => false,
+    }
+}
+
+async fn check_app_update() -> Value {
+    let current = env!("CARGO_PKG_VERSION");
+    let url = format!("https://api.github.com/repos/{KOUNTER_GITHUB_REPO}/releases/latest");
+    let client = match reqwest::Client::builder()
+        .timeout(std::time::Duration::from_secs(6))
+        .user_agent(format!("Kounter/{current}"))
+        .build()
+    {
+        Ok(c) => c,
+        Err(err) => {
+            return json!({
+                "ok": true,
+                "currentVersion": current,
+                "latestVersion": "",
+                "hasUpdate": false,
+                "error": err.to_string(),
+            });
+        }
+    };
+
+    let res = match client.get(&url).send().await {
+        Ok(r) => r,
+        Err(err) => {
+            return json!({
+                "ok": true,
+                "currentVersion": current,
+                "latestVersion": "",
+                "hasUpdate": false,
+                "error": err.to_string(),
+            });
+        }
+    };
+
+    if !res.status().is_success() {
+        return json!({
+            "ok": true,
+            "currentVersion": current,
+            "latestVersion": "",
+            "hasUpdate": false,
+            "error": format!("HTTP {}", res.status().as_u16()),
+        });
+    }
+
+    let raw = match res.text().await {
+        Ok(t) => t,
+        Err(err) => {
+            return json!({
+                "ok": true,
+                "currentVersion": current,
+                "latestVersion": "",
+                "hasUpdate": false,
+                "error": err.to_string(),
+            });
+        }
+    };
+
+    let payload: Value = match serde_json::from_str(&raw) {
+        Ok(v) => v,
+        Err(err) => {
+            return json!({
+                "ok": true,
+                "currentVersion": current,
+                "latestVersion": "",
+                "hasUpdate": false,
+                "error": err.to_string(),
+            });
+        }
+    };
+
+    let tag = js::trim_str(payload.get("tag_name"));
+    let latest = tag.trim_start_matches(['v', 'V']).to_string();
+    let has_update = !latest.is_empty() && is_newer_version(&latest, current);
+    let release_url = js::trim_str(payload.get("html_url"));
+    let release_notes = js::trim_str(payload.get("body"));
+
+    json!({
+        "ok": true,
+        "currentVersion": current,
+        "latestVersion": latest,
+        "hasUpdate": has_update,
+        "releaseUrl": if release_url.is_empty() {
+            format!("https://github.com/{KOUNTER_GITHUB_REPO}/releases/latest")
+        } else {
+            release_url
+        },
+        "releaseNotes": release_notes,
+    })
+}
+
+fn trigger_app_self_update() -> Result<()> {
+    #[cfg(target_os = "macos")]
+    {
+        let script = format!(
+            "sleep 1 && curl -fsSL https://raw.githubusercontent.com/{KOUNTER_GITHUB_REPO}/main/scripts/install.sh | bash"
+        );
+        std::process::Command::new("sh")
+            .args(["-c", &script])
+            .stdin(std::process::Stdio::null())
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null())
+            .spawn()?;
+        return Ok(());
+    }
+
+    #[cfg(target_os = "windows")]
+    {
+        let script = format!(
+            "Start-Sleep -Seconds 1; irm https://raw.githubusercontent.com/{KOUNTER_GITHUB_REPO}/main/scripts/install.ps1 | iex"
+        );
+        std::process::Command::new("powershell")
+            .args([
+                "-NoProfile",
+                "-ExecutionPolicy",
+                "Bypass",
+                "-WindowStyle",
+                "Hidden",
+                "-Command",
+                &script,
+            ])
+            .stdin(std::process::Stdio::null())
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null())
+            .spawn()?;
+        return Ok(());
+    }
+
+    #[cfg(all(unix, not(target_os = "macos")))]
+    {
+        bail!("Tu dong cap nhat chua ho tro tren he dieu hanh nay. Hay tai truc tiep tu GitHub Releases.");
     }
 }
 

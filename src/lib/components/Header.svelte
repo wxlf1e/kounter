@@ -1,9 +1,12 @@
 <script lang="ts">
+  import { onMount } from 'svelte';
   import {
+    ArrowUpCircle,
     ChevronRight,
     ClipboardCopy,
     Ellipsis,
     FileJson,
+    Loader2,
     MessageSquarePlus,
     Moon,
     Plus,
@@ -13,8 +16,10 @@
     Sun,
     Trash2,
   } from '@lucide/svelte';
+  import { api } from '../api';
   import { copyAntigravityContext, importScreenIntoTask } from '../commands';
   import { tasks } from '../stores/tasks.svelte';
+  import { toasts } from '../stores/toasts.svelte';
   import { ui } from '../stores/ui.svelte';
   import type { TabId, Task } from '../types';
   import { cx, isImeComposing, modKey } from '../utils';
@@ -26,6 +31,56 @@
   let { task }: { task?: Task | null } = $props();
 
   const running = $derived(task?.status === 'running');
+
+  interface AppUpdateInfo {
+    currentVersion: string;
+    latestVersion: string;
+    hasUpdate: boolean;
+    releaseUrl?: string;
+    releaseNotes?: string;
+  }
+
+  let updateInfo = $state<AppUpdateInfo | null>(null);
+  let updatingApp = $state(false);
+
+  async function checkForAppUpdate(): Promise<void> {
+    try {
+      const res = await api<AppUpdateInfo>('/api/app/update-check');
+      updateInfo = res?.hasUpdate ? res : null;
+    } catch {
+      // Offline or GitHub API unreachable — stay silent
+    }
+  }
+
+  async function runAppUpdate(): Promise<void> {
+    if (updatingApp || !updateInfo?.hasUpdate) return;
+    updatingApp = true;
+    try {
+      await api('/api/app/update-install', { method: 'POST' });
+      toasts.success(
+        `Đang tải & cài Kounter v${updateInfo.latestVersion}… Ứng dụng sẽ tự khởi động lại sau vài giây.`,
+        { title: 'Cập nhật Kounter' },
+      );
+    } catch (err) {
+      updatingApp = false;
+      toasts.error(err instanceof Error ? err.message : 'Không thể tự động cập nhật Kounter.', {
+        title: 'Cập nhật thất bại',
+      });
+    }
+  }
+
+  onMount(() => {
+    const initialTimer = setTimeout(() => {
+      void checkForAppUpdate();
+    }, 2500);
+    const pollInterval = setInterval(() => {
+      void checkForAppUpdate();
+    }, 30 * 60 * 1000);
+    return () => {
+      clearTimeout(initialTimer);
+      clearInterval(pollInterval);
+    };
+  });
 
   const TAB_TITLES: Record<TabId, string> = {
     inputs: 'Figma → Code',
@@ -97,8 +152,27 @@
     </button>
   </div>
 
-  <!-- Right: Antigravity Brain Companion Pill + Notifications + Quick Controls -->
+  <!-- Right: Update Pill + Antigravity Brain Companion Pill + Notifications + Quick Controls -->
   <div data-tauri-drag-region class="flex shrink-0 items-center justify-end gap-1.5">
+    {#if updateInfo?.hasUpdate}
+      <button
+        type="button"
+        disabled={updatingApp}
+        onclick={runAppUpdate}
+        title={`Có bản mới Kounter v${updateInfo.latestVersion} (hiện tại v${updateInfo.currentVersion}) — Bấm để tự động tải và cài đặt`}
+        aria-label={`Cập nhật Kounter v${updateInfo.latestVersion}`}
+        class="inline-flex h-8 shrink-0 items-center gap-1.5 rounded-full border border-success/45 bg-success-soft px-2.5 text-[11.5px] font-semibold whitespace-nowrap text-success transition-colors hover:bg-success/20 disabled:opacity-60 lg:px-3"
+      >
+        {#if updatingApp}
+          <Loader2 size={12} aria-hidden="true" class="animate-spin" />
+          <span class="hidden sm:inline">Đang cập nhật…</span>
+        {:else}
+          <ArrowUpCircle size={13} aria-hidden="true" />
+          <span class="hidden sm:inline">Cập nhật v{updateInfo.latestVersion}</span>
+        {/if}
+      </button>
+    {/if}
+
     {#if task && running}
       <button
         type="button"
