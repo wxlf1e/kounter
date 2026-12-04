@@ -1,6 +1,6 @@
 [package]
 name = "figma-agy-studio"
-version = "2.0.1"
+version = "2.0.2"
 description = "Kounter — Antigravity Companion for Figma-to-Code, VDI Packager & TLGP Docs (Rust / Tauri)"
 edition = "2021"
 rust-version = "1.80"
