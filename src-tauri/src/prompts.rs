@@ -151,6 +151,20 @@ print("\n".join(out))
     Ok(String::from_utf8_lossy(&out.stdout).into_owned())
 }
 
+/// Reads a TLNV source file (`.md` / `.txt` / `.markdown` / `.docx`) as raw Markdown text.
+/// Returns `None` for unsupported extensions or unreadable files.
+pub fn read_tlnv_source(p: &Path) -> Option<String> {
+    let ext = p
+        .extension()
+        .map(|e| e.to_string_lossy().to_lowercase())
+        .unwrap_or_default();
+    match ext.as_str() {
+        "md" | "txt" | "markdown" => std::fs::read(p).ok().map(|b| decode_text_bytes(&b)),
+        "docx" => extract_docx_as_markdown(p).ok(),
+        _ => None,
+    }
+}
+
 /// Port of `cleanTlnvMarkdown`: drops base64 images, shortens PlantUML links, removes empty table rows.
 pub fn clean_tlnv_markdown(raw: &str) -> String {
     let mut cleaned: Vec<String> = Vec::new();

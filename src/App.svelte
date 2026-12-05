@@ -22,7 +22,7 @@
   import { ui } from './lib/stores/ui.svelte';
   import type { EnvCheckResponse, TabId } from './lib/types';
 
-  const TAB_KEYS: TabId[] = ['inputs', 'live', 'vdi', 'tlgp'];
+  const TAB_KEYS: TabId[] = ['inputs', 'live', 'vdi', 'tlgp', 'bizflow'];
 
   ui.applyTheme();
 

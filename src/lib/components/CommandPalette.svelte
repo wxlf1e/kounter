@@ -8,6 +8,7 @@
     CornerDownLeft,
     FileJson,
     FileText,
+    Workflow,
     Layers,
     MessageSquarePlus,
     Moon,
@@ -52,6 +53,7 @@
     { id: 'live', label: 'Soi Live CSS (Kết quả từng màn & AI Fix)', icon: ScanSearch },
     { id: 'vdi', label: 'Đóng gói VDI', icon: PackageOpen },
     { id: 'tlgp', label: 'Tài liệu TLGP', icon: FileText },
+    { id: 'bizflow', label: 'Sơ đồ nghiệp vụ (TLNV ↔ code)', icon: Workflow },
   ];
 
   const commands = $derived.by<Cmd[]>(() => {

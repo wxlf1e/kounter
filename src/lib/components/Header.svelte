@@ -87,6 +87,7 @@
     live: 'Soi Live CSS',
     vdi: 'Đóng gói VDI',
     tlgp: 'Tài liệu TLGP',
+    bizflow: 'Sơ đồ nghiệp vụ',
   };
 
   function commitTitle(e: Event & { currentTarget: HTMLInputElement }): void {

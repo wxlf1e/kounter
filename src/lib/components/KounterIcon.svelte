@@ -1,5 +1,5 @@
 <script lang="ts">
-  export type KounterIconName = 'figma' | 'live' | 'vdi' | 'tlgp' | 'antigravity';
+  export type KounterIconName = 'figma' | 'live' | 'vdi' | 'tlgp' | 'bizflow' | 'antigravity';
 
   interface Props {
     name: KounterIconName;
@@ -102,6 +102,23 @@
     <path d="M13.6 3.4V8.2H18.4" stroke="currentColor" stroke-width="1.55" stroke-linecap="round" stroke-linejoin="round" />
     <path d="M7.8 12.2H15.2M7.8 15.8H12.6" stroke="currentColor" stroke-width="1.65" stroke-linecap="round" />
     <circle cx="17.8" cy="16.4" r="2.6" style={active ? 'fill: #ffffff;' : 'fill: var(--orchid);'} fill-opacity="0.94" />
+  </svg>
+{:else if name === 'bizflow'}
+  <!-- Custom SVG: Business Flow swimlane nodes -->
+  <svg
+    width={size}
+    height={size}
+    viewBox="0 0 24 24"
+    fill="none"
+    xmlns="http://www.w3.org/2000/svg"
+    class={className}
+    aria-hidden="true"
+  >
+    <rect x="3" y="3.6" width="7.2" height="5.6" rx="1.8" fill="currentColor" fill-opacity={active ? '0.26' : '0.1'} stroke="currentColor" stroke-width="1.6" />
+    <rect x="13.8" y="9.2" width="7.2" height="5.6" rx="1.8" fill="currentColor" fill-opacity={active ? '0.26' : '0.1'} stroke="currentColor" stroke-width="1.6" />
+    <rect x="3" y="14.8" width="7.2" height="5.6" rx="1.8" fill="currentColor" fill-opacity={active ? '0.26' : '0.1'} stroke="currentColor" stroke-width="1.6" />
+    <path d="M10.2 6.4H12.2C13 6.4 13.6 7 13.6 7.8V12M10.2 17.6H12.2C13 17.6 13.6 17 13.6 16.2V12" stroke="currentColor" stroke-width="1.55" stroke-linecap="round" />
+    <circle cx="17.4" cy="12" r="1.5" style={active ? 'fill: #ffffff;' : 'fill: var(--orchid);'} />
   </svg>
 {:else}
   <!-- Custom SVG: Antigravity Orbital Core -->

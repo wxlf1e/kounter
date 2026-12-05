@@ -265,7 +265,7 @@ function hexToRgb(hex: string): [number, number, number] {
 }
 
 export function normalizeTab(tab: string | undefined | null): TabId {
-  if (tab === 'live' || tab === 'vdi' || tab === 'tlgp' || tab === 'inputs') return tab;
+  if (tab === 'live' || tab === 'vdi' || tab === 'tlgp' || tab === 'inputs' || tab === 'bizflow') return tab;
   return 'inputs';
 }
 

@@ -304,6 +304,21 @@ class TasksStore {
     if (!ok) agent.clear(task.id);
   }
 
+  async runBizflowMap(extraNote = ''): Promise<boolean> {
+    const task = this.selected;
+    if (!task) return false;
+    agent.set(task.id, 'Đang chạy AI map Sơ đồ nghiệp vụ (TLNV ↔ code, API, mã lỗi, gap)...\n\n', true);
+    ui.openAgentDrawer();
+    const ok = await this.guard(() =>
+      api(`/api/tasks/${task.id}/bizflow-map`, { method: 'POST', body: { ...this.runOptions(task), extraNote } }),
+    );
+    if (!ok) {
+      agent.clear(task.id);
+      return false;
+    }
+    return true;
+  }
+
   async runVisualParityFix(payload: {
     screenId?: string;
     screenIds?: string[];

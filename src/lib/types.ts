@@ -475,6 +475,8 @@ export interface Task {
   tlgpConfig?: Partial<TlgpConfig>;
   tlgpSkillConfig?: TlgpSkillConfig;
   tlgpAnnotatorUrl?: string;
+  /** Bumped by the backend whenever `bizflow/bizflow.json` changes (parse / AI map / save). */
+  bizflowUpdatedAt?: string;
   runs: Run[];
   createdAt: string;
   updatedAt: string;
@@ -1024,4 +1026,4 @@ export type StudioEvent =
       data: { phase: string; authUrl?: string; message?: string; status?: TlgpStatus };
     };
 
-export type TabId = 'inputs' | 'live' | 'vdi' | 'tlgp';
+export type TabId = 'inputs' | 'live' | 'vdi' | 'tlgp' | 'bizflow';

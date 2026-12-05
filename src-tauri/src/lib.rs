@@ -11,6 +11,7 @@
 pub mod agy;
 pub mod annotator;
 pub mod asset_export;
+pub mod bizflow;
 pub mod bridge;
 pub mod cluster;
 pub mod figma;

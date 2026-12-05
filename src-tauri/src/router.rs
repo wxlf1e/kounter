@@ -1381,6 +1381,91 @@ async fn route(
             Ok(Some(ApiResponse::ok(summary)))
         }
 
+        ("GET", "/bizflow") => {
+            let td = tasks_dir.clone();
+            let t = task.clone();
+            let data = blocking(move || crate::bizflow::load_response(&td, &t)).await?;
+            Ok(Some(ApiResponse::ok(data)))
+        }
+
+        ("POST", "/bizflow-parse") => {
+            let keep_mapping = body.get("keepMapping") != Some(&Value::Bool(false));
+            let td = tasks_dir.clone();
+            let t = task.clone();
+            let flow = blocking(move || {
+                let prev = crate::bizflow::load(&td, &crate::tasks::task_id_of(&t)).ok().flatten();
+                crate::bizflow::reparse(&t, prev.as_ref(), keep_mapping)
+            })
+            .await?;
+            crate::bizflow::save(&tasks_dir, &task_id, &flow)?;
+            obj_mut(&mut task).insert("bizflowUpdatedAt".into(), json!(util::now_iso()));
+            write_task(&tasks_dir, &mut task)?;
+            state.broadcast("task-updated", task.clone());
+            let data = crate::bizflow::load_response(&tasks_dir, &task)?;
+            Ok(Some(ApiResponse::ok(data)))
+        }
+
+        ("PUT", "/bizflow") => {
+            let mut flow = body.get("flow").cloned().unwrap_or(Value::Null);
+            if !flow.is_object() {
+                bail!("Thieu du lieu `flow`");
+            }
+            crate::bizflow::normalize(&mut flow);
+            crate::bizflow::save(&tasks_dir, &task_id, &flow)?;
+            obj_mut(&mut task).insert("bizflowUpdatedAt".into(), json!(util::now_iso()));
+            write_task(&tasks_dir, &mut task)?;
+            state.broadcast("task-updated", task.clone());
+            let data = crate::bizflow::load_response(&tasks_dir, &task)?;
+            Ok(Some(ApiResponse::ok(data)))
+        }
+
+        ("POST", "/bizflow-map") | ("POST", "/bizflow-preview-prompt") => {
+            let is_preview = sub == "/bizflow-preview-prompt";
+            if crate::bizflow::load(&tasks_dir, &task_id)?.is_none() {
+                let flow = crate::bizflow::reparse(&task, None, false)?;
+                crate::bizflow::save(&tasks_dir, &task_id, &flow)?;
+            }
+            let extra = js::or_str(body.get("extraNote"), "");
+            let prompt = crate::bizflow::build_map_prompt(&tasks_dir, &task, &extra)?;
+            if is_preview {
+                return Ok(Some(ApiResponse::ok(json!({ "ok": true, "prompt": prompt }))));
+            }
+            crate::bizflow::backup(&tasks_dir, &task_id)?;
+            let run_body = merge(
+                &body,
+                &json!({
+                    "mode": "accept-edits",
+                    "resetConversation": true,
+                    "persistConversation": false,
+                    "customPrompt": prompt,
+                }),
+            );
+            let mut opts = RunOptions::from_value(&run_body);
+            let td = tasks_dir.clone();
+            opts.on_close = Some(Box::new(move |t: &mut Value, _run: &mut Value, _st: &AppState, _rid: &str| {
+                crate::bizflow::finalize_after_map(&td, t)
+            }));
+            let result = agy::start_agy_run(&state, &mut task, opts)?;
+            Ok(Some(ApiResponse::ok(ok_with(result))))
+        }
+
+        ("POST", "/bizflow-export") => {
+            let md = js::or_str(body.get("markdown"), "");
+            if md.trim().is_empty() {
+                bail!("Noi dung Markdown rong");
+            }
+            let p = crate::bizflow::write_export(&tasks_dir, &task_id, &md)?;
+            Ok(Some(ApiResponse::ok(json!({ "ok": true, "path": path_str(&p) }))))
+        }
+
+        ("POST", "/bizflow-open") => {
+            let reference = js::or_str(body.get("ref"), "");
+            let root = util::resolve_abs(&repo_path);
+            let feature_root = js::or_str(body.get("featureRoot"), "");
+            let editor = blocking(move || crate::bizflow::open_code_ref(&root, &feature_root, &reference)).await?;
+            Ok(Some(ApiResponse::ok(json!({ "ok": true, "editor": editor }))))
+        }
+
         ("POST", "/scan-repo") => {
             if repo_path.is_empty() || !Path::new(&repo_path).is_dir() {
                 bail!("Thu muc Repo dich khong ton tai. Hay chon Repo truoc khi quet ngu canh.");

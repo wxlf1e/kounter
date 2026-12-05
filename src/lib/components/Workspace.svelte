@@ -6,6 +6,7 @@
   import LiveAuditView from '../views/LiveAuditView.svelte';
   import TlgpView from '../views/TlgpView.svelte';
   import VdiView from '../views/VdiView.svelte';
+  import BizflowView from '../views/BizflowView.svelte';
   import ConfigRow from './ConfigRow.svelte';
 
   let { task }: { task: Task } = $props();
@@ -21,7 +22,7 @@
   <!-- Floating Dark Fintech Claymorphism 3-Pillar Canvas -->
   <main
     class={`min-h-0 flex-1 overflow-y-auto px-0.5 py-0.5 ${
-      ui.activeTab === 'tlgp' || ui.activeTab === 'live'
+      ui.activeTab === 'tlgp' || ui.activeTab === 'live' || ui.activeTab === 'bizflow'
         ? 'min-[1060px]:overflow-hidden'
         : 'min-[1180px]:overflow-hidden'
     }`}
@@ -34,6 +35,8 @@
           <LiveAuditView {task} />
         {:else if ui.activeTab === 'vdi'}
           <VdiView {task} />
+        {:else if ui.activeTab === 'bizflow'}
+          <BizflowView {task} />
         {:else}
           <TlgpView {task} />
         {/if}

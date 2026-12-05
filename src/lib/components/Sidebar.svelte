@@ -68,6 +68,13 @@
       icon: 'tlgp',
       hint: `${modKey}4`,
     },
+    {
+      id: 'bizflow',
+      label: 'Sơ đồ nghiệp vụ',
+      caption: 'TLNV ↔ code, rule & gap',
+      icon: 'bizflow',
+      hint: `${modKey}5`,
+    },
   ]);
 
   const filteredTasks = $derived.by(() => {
