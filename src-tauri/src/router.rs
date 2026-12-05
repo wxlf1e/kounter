@@ -1453,11 +1453,27 @@ async fn route(
 
         ("POST", "/bizflow-export") => {
             let md = js::or_str(body.get("markdown"), "");
-            if md.trim().is_empty() {
-                bail!("Noi dung Markdown rong");
-            }
-            let p = crate::bizflow::write_export(&tasks_dir, &task_id, &md)?;
+            let html = js::or_str(body.get("html"), "");
+            let svg = js::or_str(body.get("svg"), "");
+            let (fname, content) = if !html.trim().is_empty() {
+                (js::or_str(body.get("fileName"), "bizflow.html"), html)
+            } else if !svg.trim().is_empty() {
+                (js::or_str(body.get("fileName"), "bizflow.svg"), svg)
+            } else if !md.trim().is_empty() {
+                (js::or_str(body.get("fileName"), "bizflow.md"), md)
+            } else {
+                bail!("Noi dung export rong");
+            };
+            let p = crate::bizflow::write_export_file(&tasks_dir, &task_id, &fname, &content)?;
             Ok(Some(ApiResponse::ok(json!({ "ok": true, "path": path_str(&p) }))))
+        }
+
+        ("POST", "/bizflow-snippet") => {
+            let reference = js::or_str(body.get("ref"), "");
+            let root = util::resolve_abs(&repo_path);
+            let feature_root = js::or_str(body.get("featureRoot"), "");
+            let data = blocking(move || crate::bizflow::read_code_snippet(&root, &feature_root, &reference)).await?;
+            Ok(Some(ApiResponse::ok(data)))
         }
 
         ("POST", "/bizflow-open") => {

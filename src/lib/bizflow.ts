@@ -1,6 +1,9 @@
-// Sơ đồ nghiệp vụ (Business Flow) — types + pure helpers shared by the Bizflow views.
+// Sơ đồ nghiệp vụ (Business Flow) — types, Archify-inspired graph compiler,
+// BFS reachability & route probe, guided story generator, search & Markdown export.
 
 export type BizStatus = 'DONE' | 'PARTIAL' | 'DEVIATION' | 'MISSING' | 'BE_ONLY' | 'EXTRA' | 'UNKNOWN';
+export type BizPreset = 'signal-flow' | 'blueprint' | 'light';
+export type SemanticKind = 'frontend' | 'backend' | 'database' | 'cloud' | 'security' | 'messagebus' | 'external';
 export type CodeRefs = string | string[] | null | undefined;
 
 export interface BizActor {
@@ -183,6 +186,20 @@ export interface BizPersistence {
   risk?: string | null;
 }
 
+export interface BizStoryStep {
+  targetId: string;
+  caption: string;
+  focusEdgeId?: string;
+}
+
+export interface BizStory {
+  id: string;
+  title: string;
+  summary?: string;
+  tone?: 'happy' | 'exception' | 'gap';
+  steps: BizStoryStep[];
+}
+
 export interface BizFlow {
   version?: number;
   feature: {
@@ -202,6 +219,8 @@ export interface BizFlow {
   messages: BizMessage[];
   persistence: BizPersistence[];
   gaps: BizGap[];
+  mainPath?: string[];
+  stories?: BizStory[];
   meta?: {
     parsedAt?: string;
     mappedAt?: string | null;
@@ -243,6 +262,20 @@ export interface BizflowResponse {
   tlnvCount: number;
 }
 
+export interface BizSnippetResponse {
+  ok: boolean;
+  ref: string;
+  path: string;
+  absPath: string;
+  startLine: number;
+  endLine: number;
+  highlightStart: number;
+  highlightEnd: number;
+  totalLines: number;
+  truncated: boolean;
+  lines: { no: number; text: string }[];
+}
+
 export type BizSelectionKind = 'uc' | 'step' | 'branch' | 'rule' | 'api' | 'state' | 'message' | 'gap';
 export interface BizSelection {
   kind: BizSelectionKind;
@@ -262,6 +295,16 @@ export const STATUS_META: Record<BizStatus, { label: string; tone: BadgeTone; co
 };
 
 export const STATUS_ORDER: BizStatus[] = ['DONE', 'PARTIAL', 'DEVIATION', 'MISSING', 'BE_ONLY', 'EXTRA', 'UNKNOWN'];
+
+export const SEMANTIC_META: Record<SemanticKind, { label: string; short: string }> = {
+  frontend: { label: 'Web OA / Màn hình', short: 'FE' },
+  backend: { label: 'Backend / Hoàn tất', short: 'BE' },
+  database: { label: 'Trạng thái / Lưu trữ', short: 'DB' },
+  cloud: { label: 'Chờ / Xử lý', short: 'WAIT' },
+  security: { label: 'Ngoại lệ / Lỗi / Guard', short: 'ERR' },
+  messagebus: { label: 'Cổng ngoài / Rẽ nhánh', short: 'EXT' },
+  external: { label: 'Người dùng / Hệ thống ngoài', short: 'USR' },
+};
 
 export function statusOf(s: string | null | undefined): BizStatus {
   const up = (s || 'UNKNOWN').toUpperCase();
@@ -319,7 +362,958 @@ export function indexFlow(flow: BizFlow): Map<string, { kind: BizSelectionKind; 
 }
 
 // ---------------------------------------------------------------------------------------------
-// Journey graph (state machine or UC chain fallback) + layered layout
+// Archify-grade Unified Scene Model (Lifecycle + Horizontal Workflow Swimlane)
+// ---------------------------------------------------------------------------------------------
+
+export interface BizGraphLane {
+  id: string;
+  label: string;
+  kind: SemanticKind;
+  variant?: 'default' | 'exception';
+  x: number;
+  y: number;
+  w: number;
+  h: number;
+}
+
+export interface BizGraphNode {
+  id: string;
+  selectKind: BizSelectionKind;
+  label: string;
+  sublabel?: string;
+  tag?: string;
+  badge?: string;
+  semantic: SemanticKind;
+  status?: BizStatus;
+  srcCount: number;
+  gapCount: number;
+  isMainPath?: boolean;
+  laneId?: string;
+  x: number;
+  y: number;
+  w: number;
+  h: number;
+}
+
+export type EdgeVariant = 'default' | 'emphasis' | 'security' | 'dashed';
+
+export interface BizGraphEdge {
+  id: string;
+  from: string;
+  to: string;
+  label?: string;
+  guard?: string;
+  variant: EdgeVariant;
+  isReturn?: boolean;
+  isMainPath?: boolean;
+  /** Orthogonal SVG path (with rounded corners) for rendering & Live comet motion. */
+  d: string;
+  lx: number;
+  ly: number;
+  /** Semantic order for staggered comet flow timing. */
+  order: number;
+}
+
+export interface BizSummaryCard {
+  dot: SemanticKind;
+  title: string;
+  items: string[];
+}
+
+export interface BizGraphScene {
+  kind: 'lifecycle' | 'workflow';
+  title: string;
+  subtitle?: string;
+  inferred?: boolean;
+  width: number;
+  height: number;
+  lanes: BizGraphLane[];
+  nodes: BizGraphNode[];
+  edges: BizGraphEdge[];
+  mainPath: string[];
+  cards: BizSummaryCard[];
+}
+
+/** Builds a crisp orthogonal SVG path through waypoints with rounded corners (Archify style). */
+export function buildOrthoPath(points: [number, number][], radius = 10): string {
+  if (points.length < 2) return '';
+  // Remove redundant consecutive duplicates or collinear middle points.
+  const pts: [number, number][] = [];
+  for (const p of points) {
+    const prev = pts[pts.length - 1];
+    if (!prev || Math.hypot(p[0] - prev[0], p[1] - prev[1]) > 0.5) pts.push(p);
+  }
+  const clean: [number, number][] = [];
+  for (let i = 0; i < pts.length; i++) {
+    const a = clean[clean.length - 1];
+    const b = pts[i];
+    const c = pts[i + 1];
+    if (a && c) {
+      const sameX = Math.abs(a[0] - b[0]) < 0.5 && Math.abs(b[0] - c[0]) < 0.5;
+      const sameY = Math.abs(a[1] - b[1]) < 0.5 && Math.abs(b[1] - c[1]) < 0.5;
+      if (sameX || sameY) continue;
+    }
+    clean.push(b);
+  }
+  if (clean.length < 2) return '';
+  const cmds: string[] = [`M ${clean[0][0].toFixed(1)} ${clean[0][1].toFixed(1)}`];
+  for (let i = 1; i < clean.length - 1; i++) {
+    const prev = clean[i - 1];
+    const cur = clean[i];
+    const next = clean[i + 1];
+    const d1 = Math.hypot(cur[0] - prev[0], cur[1] - prev[1]);
+    const d2 = Math.hypot(next[0] - cur[0], next[1] - cur[1]);
+    const r = Math.min(radius, d1 * 0.45, d2 * 0.45);
+    if (r < 1) {
+      cmds.push(`L ${cur[0].toFixed(1)} ${cur[1].toFixed(1)}`);
+      continue;
+    }
+    const ax = cur[0] - ((cur[0] - prev[0]) / d1) * r;
+    const ay = cur[1] - ((cur[1] - prev[1]) / d1) * r;
+    const bx = cur[0] + ((next[0] - cur[0]) / d2) * r;
+    const by = cur[1] + ((next[1] - cur[1]) / d2) * r;
+    cmds.push(`L ${ax.toFixed(1)} ${ay.toFixed(1)}`);
+    cmds.push(`Q ${cur[0].toFixed(1)} ${cur[1].toFixed(1)} ${bx.toFixed(1)} ${by.toFixed(1)}`);
+  }
+  const last = clean[clean.length - 1];
+  cmds.push(`L ${last[0].toFixed(1)} ${last[1].toFixed(1)}`);
+  return cmds.join(' ');
+}
+
+function classifyStateSemantic(s: BizState): SemanticKind {
+  const id = (s.id || '').toLowerCase();
+  const name = (s.name || '').toLowerCase();
+  const kind = (s.kind || '').toLowerCase();
+  if (id.includes('fail') || id.includes('denied') || id.includes('error') || name.includes('thất bại') || name.includes('lỗi')) {
+    return 'security';
+  }
+  if (id.includes('success') || name.includes('thành công') || name.includes('hoàn tất')) return 'backend';
+  if (kind === 'external' || id.includes('ctt') || name.includes('cổng thanh toán')) return 'messagebus';
+  if (kind === 'loading' || id.includes('processing') || id.includes('check') || name.includes('đang xử lý')) return 'cloud';
+  if (kind === 'terminal') return 'database';
+  return 'frontend';
+}
+
+function classifyActorSemantic(actor?: BizActor, laneId?: string): SemanticKind {
+  const id = (actor?.id || laneId || '').toLowerCase();
+  const kind = (actor?.kind || '').toLowerCase();
+  if (id === 'exception' || id === 'policy') return 'security';
+  if (kind === 'human' || id === 'user') return 'external';
+  if (kind === 'frontend' || id === 'fe') return 'frontend';
+  if (kind === 'external' || id === 'ctt' || id === 'bccs') return 'messagebus';
+  if (id === 'order') return 'database';
+  if (id === 'cron') return 'cloud';
+  return 'backend';
+}
+
+function classifyEdgeVariant(trigger?: string, toSemantic?: SemanticKind, isReturn?: boolean): EdgeVariant {
+  const l = (trigger || '').toLowerCase();
+  if (toSemantic === 'security' || l.includes('lỗi') || l.includes('thất bại') || l.includes('avt') || l.includes('ord') || l.includes('timeout')) {
+    return 'security';
+  }
+  if (isReturn) return 'dashed';
+  if (toSemantic === 'backend' || l.includes('thành công') || l.includes('hợp lệ') || l.includes('tiếp tục') || l.includes('thanh toán')) {
+    return 'emphasis';
+  }
+  return 'default';
+}
+
+function countGapsFor(flow: BizFlow, id: string): number {
+  return flow.gaps.filter((g) => g.ref === id || (g.ref && g.ref.startsWith(`${id}.`))).length;
+}
+
+/** Infers happy-path node sequence if `flow.mainPath` is not authored. */
+function resolveMainPath(nodes: { id: string; semantic: SemanticKind }[], edges: { from: string; to: string; variant: EdgeVariant }[], authored?: string[]): string[] {
+  const idSet = new Set(nodes.map((n) => n.id));
+  if (authored && authored.length >= 2) {
+    const valid = authored.filter((id) => idSet.has(id));
+    if (valid.length >= 2) return valid;
+  }
+  if (nodes.length === 0) return [];
+  const start = nodes[0].id;
+  const successTarget = [...nodes].reverse().find((n) => n.semantic === 'backend')?.id ?? nodes[nodes.length - 1].id;
+  if (start === successTarget) return [start];
+  // BFS preferring non-security edges first
+  const adj = new Map<string, string[]>();
+  for (const e of edges) {
+    if (e.from === e.to) continue;
+    const list = adj.get(e.from) ?? [];
+    if (e.variant !== 'security') list.unshift(e.to);
+    else list.push(e.to);
+    adj.set(e.from, list);
+  }
+  const prev = new Map<string, string | null>([[start, null]]);
+  const q: string[] = [start];
+  while (q.length > 0) {
+    const u = q.shift() as string;
+    if (u === successTarget) break;
+    for (const v of adj.get(u) ?? []) {
+      if (!prev.has(v)) {
+        prev.set(v, u);
+        q.push(v);
+      }
+    }
+  }
+  if (!prev.has(successTarget)) return nodes.filter((n) => n.semantic !== 'security').map((n) => n.id);
+  const path: string[] = [];
+  let cur: string | null = successTarget;
+  while (cur) {
+    path.unshift(cur);
+    cur = prev.get(cur) ?? null;
+  }
+  return path;
+}
+
+/** Compiles the top-level Screen Lifecycle (or UC overview fallback) into an Archify scene. */
+export function compileLifecycleScene(flow: BizFlow): BizGraphScene {
+  const hasStates = flow.states.length > 0;
+  const rawNodes = hasStates
+    ? flow.states.map((s, idx) => ({
+        id: s.id,
+        selectKind: 'state' as BizSelectionKind,
+        label: s.name || s.id,
+        sublabel: s.screen ? `Màn ${s.screen}` : s.id,
+        tag: s.kind || 'normal',
+        badge: String(idx + 1).padStart(2, '0'),
+        semantic: classifyStateSemantic(s),
+        status: undefined as BizStatus | undefined,
+        srcCount: asList(s.code as string[] | string | null | undefined).length,
+        gapCount: countGapsFor(flow, s.id),
+      }))
+    : flow.useCases.map((uc) => ({
+        id: uc.id,
+        selectKind: 'uc' as BizSelectionKind,
+        label: uc.name,
+        sublabel: `${uc.steps.length} bước · ${uc.exceptions.length + uc.alternates.length} nhánh`,
+        tag: uc.id,
+        badge: uc.id,
+        semantic: (statusOf(uc.status) === 'BE_ONLY' ? 'backend' : statusOf(uc.status) === 'MISSING' ? 'security' : 'frontend') as SemanticKind,
+        status: statusOf(uc.status),
+        srcCount: asList(uc.code as string[] | string | null | undefined).length + uc.steps.reduce((acc, st) => acc + asList(st.code as string[] | string | null | undefined).length, 0),
+        gapCount: countGapsFor(flow, uc.id),
+      }));
+
+  const nodeMap = new Map(rawNodes.map((n) => [n.id, n]));
+  const rawEdges = hasStates
+    ? flow.transitions
+        .filter((t) => nodeMap.has(t.from) && nodeMap.has(t.to))
+        .map((t, i) => ({
+          id: `tr-${i}-${t.from}-${t.to}`,
+          from: t.from,
+          to: t.to,
+          label: truncate(t.trigger, 36),
+          guard: t.guard,
+          uc: t.uc,
+        }))
+    : rawNodes.slice(0, -1).map((n, i) => ({
+        id: `uc-edge-${i}`,
+        from: n.id,
+        to: rawNodes[i + 1].id,
+        label: truncate(flow.useCases[i + 1]?.trigger, 32),
+        guard: undefined as string | undefined,
+        uc: rawNodes[i + 1].id,
+      }));
+
+  const W = 216;
+  const H = 74;
+  const GAP_X = 96;
+  const GAP_Y = 58;
+  const PAD_X = 48;
+  const PAD_Y = 72;
+
+  const layout = layoutGraph(rawNodes, rawEdges, { w: W, h: H, gapX: GAP_X, gapY: GAP_Y, pad: PAD_X });
+  // Shift Y down slightly so top return channels have clean headroom.
+  const yShift = PAD_Y - PAD_X;
+
+  const preEdges = rawEdges.map((e, i) => {
+    const a = layout.pos.get(e.from);
+    const b = layout.pos.get(e.to);
+    const isReturn = layout.back.has(i) || (!!a && !!b && b.x <= a.x);
+    const toSem = nodeMap.get(e.to)?.semantic;
+    return { ...e, isReturn, variant: classifyEdgeVariant(e.label, toSem, isReturn) };
+  });
+
+  const mainPath = resolveMainPath(rawNodes, preEdges, flow.mainPath);
+  const mainSet = new Set(mainPath);
+  const mainPairSet = new Set<string>();
+  for (let i = 0; i + 1 < mainPath.length; i++) mainPairSet.add(`${mainPath[i]}->${mainPath[i + 1]}`);
+
+  const nodes: BizGraphNode[] = rawNodes.map((n) => {
+    const p = layout.pos.get(n.id) ?? { x: PAD_X, y: PAD_Y };
+    return {
+      ...n,
+      isMainPath: mainSet.has(n.id),
+      x: p.x,
+      y: p.y + yShift,
+      w: W,
+      h: H,
+    };
+  });
+  const posById = new Map(nodes.map((n) => [n.id, n]));
+
+  // Track port offsets & outer return lanes so edges NEVER overlap each other!
+  const outCount = new Map<string, number>();
+  const inCount = new Map<string, number>();
+  const outTotal = new Map<string, number>();
+  const inTotal = new Map<string, number>();
+  for (const e of preEdges) {
+    outTotal.set(e.from, (outTotal.get(e.from) ?? 0) + 1);
+    inTotal.set(e.to, (inTotal.get(e.to) ?? 0) + 1);
+  }
+  const maxNodeBottom = nodes.reduce((m, n) => Math.max(m, n.y + n.h), 180);
+  let bottomChannelIdx = 0;
+  let topChannelIdx = 0;
+
+  const edges: BizGraphEdge[] = [];
+  preEdges.forEach((e, idx) => {
+    const a = posById.get(e.from);
+    const b = posById.get(e.to);
+    if (!a || !b) return;
+    const isMain = mainPairSet.has(`${e.from}->${e.to}`);
+    const oi = outCount.get(e.from) ?? 0;
+    outCount.set(e.from, oi + 1);
+    const ii = inCount.get(e.to) ?? 0;
+    inCount.set(e.to, ii + 1);
+    const oSpread = ((oi + 1) / ((outTotal.get(e.from) ?? 1) + 1) - 0.5) * 28;
+    const iSpread = ((ii + 1) / ((inTotal.get(e.to) ?? 1) + 1) - 0.5) * 28;
+
+    let d = '';
+    let lx = 0;
+    let ly = 0;
+    if (e.from === e.to) {
+      // Self-loop routed cleanly over top
+      const x1 = a.x + a.w * 0.35;
+      const x2 = a.x + a.w * 0.65;
+      const yTop = a.y - 32 - topChannelIdx * 18;
+      topChannelIdx += 1;
+      d = buildOrthoPath([
+        [x1, a.y],
+        [x1, yTop],
+        [x2, yTop],
+        [x2, a.y],
+      ]);
+      lx = (x1 + x2) / 2;
+      ly = yTop - 6;
+    } else if (e.isReturn) {
+      // Return / retry edge routed cleanly along dedicated bottom channel
+      const x1 = a.x + a.w * 0.5 + oSpread * 0.6;
+      const x2 = b.x + b.w * 0.5 + iSpread * 0.6;
+      const yChan = maxNodeBottom + 36 + bottomChannelIdx * 28;
+      bottomChannelIdx += 1;
+      d = buildOrthoPath([
+        [x1, a.y + a.h],
+        [x1, yChan],
+        [x2, yChan],
+        [x2, b.y + b.h],
+      ]);
+      lx = (x1 + x2) / 2;
+      ly = yChan - 8;
+    } else if (Math.abs(a.x - b.x) < 10) {
+      // Same column vertical connection
+      const goingDown = b.y > a.y;
+      const x = a.x + a.w / 2 + oSpread * 0.5;
+      const y1 = goingDown ? a.y + a.h : a.y;
+      const y2 = goingDown ? b.y : b.y + b.h;
+      d = buildOrthoPath([
+        [x, y1],
+        [x, y2],
+      ]);
+      lx = x + 12;
+      ly = (y1 + y2) / 2;
+    } else {
+      // Forward orthogonal L/Z-route through mid-gutter
+      const x1 = a.x + a.w;
+      const y1 = a.y + a.h / 2 + oSpread;
+      const x2 = b.x;
+      const y2 = b.y + b.h / 2 + iSpread;
+      const midX = x1 + Math.min(48, (x2 - x1) * 0.5) + (oi % 3 - 1) * 10;
+      if (Math.abs(y1 - y2) < 4) {
+        d = buildOrthoPath([
+          [x1, y1],
+          [x2, y1],
+        ]);
+        lx = (x1 + x2) / 2;
+        ly = y1 - 10;
+      } else {
+        d = buildOrthoPath([
+          [x1, y1],
+          [midX, y1],
+          [midX, y2],
+          [x2, y2],
+        ]);
+        lx = midX + (x2 - midX) * 0.45;
+        ly = y2 - 10;
+      }
+    }
+    edges.push({
+      id: e.id,
+      from: e.from,
+      to: e.to,
+      label: e.label,
+      guard: e.guard,
+      variant: isMain && e.variant === 'default' ? 'emphasis' : e.variant,
+      isReturn: e.isReturn,
+      isMainPath: isMain,
+      d,
+      lx,
+      ly,
+      order: idx,
+    });
+  });
+
+  const height = Math.max(layout.height + yShift, maxNodeBottom + 44 + bottomChannelIdx * 28 + 36);
+  const width = Math.max(layout.width + 24, 720);
+
+  // Executive summary cards (Archify `cards[]` pattern — conclusion first)
+  const highGaps = flow.gaps.filter((g) => g.severity === 'high');
+  const cards: BizSummaryCard[] = [
+    {
+      dot: 'frontend',
+      title: 'Tuyến luồng chính',
+      items: [
+        `${nodes.length} ${hasStates ? 'trạng thái màn hình' : 'use case'} · ${edges.length} chuyển tiếp`,
+        mainPath.length >= 2
+          ? `${truncate(posById.get(mainPath[0])?.label, 28)} → ${truncate(posById.get(mainPath[mainPath.length - 1])?.label, 28)}`
+          : 'Bấm một node để xem Upstream / Downstream',
+      ],
+    },
+    {
+      dot: 'backend',
+      title: 'Bằng chứng Code & API',
+      items: [
+        `${flow.apis.length} API endpoint · ${flow.rules.length} quy tắc nghiệp vụ`,
+        `${flow.persistence.length} state lưu trữ · ${flow.glossary.length} thuật ngữ đối chiếu`,
+      ],
+    },
+    {
+      dot: highGaps.length > 0 ? 'security' : 'cloud',
+      title: highGaps.length > 0 ? `${highGaps.length} Gap ưu tiên cao` : 'Điểm lệch TLNV ↔ Code',
+      items:
+        highGaps.length > 0
+          ? highGaps.slice(0, 2).map((g) => truncate(g.title, 64))
+          : [`Tổng ${flow.gaps.length} mục cần kiểm tra trước khi merge`],
+    },
+  ];
+
+  return {
+    kind: 'lifecycle',
+    title: flow.feature.name || 'Sơ đồ luồng màn hình',
+    subtitle: hasStates ? 'Máy trạng thái màn hình thực tế đối chiếu từ code' : 'Chuỗi Use Case từ TLNV (chưa AI map code)',
+    inferred: !hasStates,
+    width,
+    height,
+    lanes: [],
+    nodes,
+    edges,
+    mainPath,
+    cards,
+  };
+}
+
+/** Compiles one Use Case into an Archify v2 Horizontal Workflow Swimlane scene. */
+export function compileWorkflowScene(flow: BizFlow, uc: BizUseCase): BizGraphScene {
+  const usedActorIds: string[] = [];
+  const pushActor = (id?: string | null): void => {
+    if (id && !usedActorIds.includes(id)) usedActorIds.push(id);
+  };
+  for (const s of uc.steps) {
+    pushActor(s.lane || 'fe');
+    pushActor(s.to);
+  }
+  if (usedActorIds.length === 0) pushActor('fe');
+
+  const actorById = new Map(flow.actors.map((a) => [a.id, a]));
+  const branches = [...uc.alternates, ...uc.exceptions];
+  const hasExceptionLane = branches.length > 0;
+
+  const LANE_LABEL_W = 148;
+  const NODE_W = 204;
+  const NODE_H = 68;
+  const COL_GAP = 64;
+  const LANE_PAD_Y = 20;
+  const LANE_GAP = 14;
+  const TOP_PAD = 28;
+  const LEFT_PAD = 20;
+  const BRANCH_W = 186;
+  const BRANCH_H = 58;
+
+  // Map each step to a column index 0..steps.length-1
+  const stepCol = new Map<string, number>();
+  uc.steps.forEach((s, i) => stepCol.set(String(s.n ?? i + 1), i));
+
+  // Group branches by column so stacked exceptions inside the exception lane never collide!
+  const branchesByCol = new Map<number, BizBranch[]>();
+  branches.forEach((b, i) => {
+    const col = b.at && stepCol.has(String(b.at)) ? (stepCol.get(String(b.at)) as number) : Math.min(i, Math.max(0, uc.steps.length - 1));
+    branchesByCol.set(col, [...(branchesByCol.get(col) ?? []), b]);
+  });
+  const maxBranchStack = Math.max(1, ...[...branchesByCol.values()].map((list) => list.length));
+
+  const cols = Math.max(uc.steps.length, 1);
+  const contentW = LANE_LABEL_W + cols * NODE_W + Math.max(0, cols - 1) * COL_GAP + 48;
+  const totalW = Math.max(contentW + LEFT_PAD * 2, 760);
+
+  const lanes: BizGraphLane[] = [];
+  let curY = TOP_PAD;
+  const laneY = new Map<string, { y: number; h: number }>();
+
+  for (const aid of usedActorIds) {
+    const actor = actorById.get(aid);
+    const h = NODE_H + LANE_PAD_Y * 2;
+    lanes.push({
+      id: aid,
+      label: actor?.name || aid,
+      kind: classifyActorSemantic(actor, aid),
+      variant: 'default',
+      x: LEFT_PAD,
+      y: curY,
+      w: totalW - LEFT_PAD * 2,
+      h,
+    });
+    laneY.set(aid, { y: curY, h });
+    curY += h + LANE_GAP;
+  }
+
+  if (hasExceptionLane) {
+    const exH = maxBranchStack * BRANCH_H + Math.max(0, maxBranchStack - 1) * 14 + LANE_PAD_Y * 2;
+    lanes.push({
+      id: '__exception__',
+      label: 'Ngoại lệ & Rẽ nhánh',
+      kind: 'security',
+      variant: 'exception',
+      x: LEFT_PAD,
+      y: curY,
+      w: totalW - LEFT_PAD * 2,
+      h: exH,
+    });
+    laneY.set('__exception__', { y: curY, h: exH });
+    curY += exH + LANE_GAP;
+  }
+
+  const colX = (col: number): number => LEFT_PAD + LANE_LABEL_W + 16 + col * (NODE_W + COL_GAP);
+
+  const nodes: BizGraphNode[] = [];
+  const mainPath: string[] = [];
+
+  uc.steps.forEach((s, i) => {
+    const laneId = s.lane || usedActorIds[0];
+    const band = laneY.get(laneId) ?? { y: TOP_PAD, h: NODE_H + LANE_PAD_Y * 2 };
+    const x = colX(i);
+    const y = band.y + (band.h - NODE_H) / 2;
+    const apis = asList(s.api);
+    const rules = s.rules ?? [];
+    const subParts: string[] = [];
+    if (apis.length > 0) subParts.push(apis.join(', '));
+    if (rules.length > 0) subParts.push(rules.slice(0, 2).join(', '));
+    if (s.outcome) subParts.push(s.outcome);
+    if (subParts.length === 0 && s.to) subParts.push(`→ ${actorById.get(s.to)?.name || s.to}`);
+    nodes.push({
+      id: s.id,
+      selectKind: 'step',
+      label: s.action,
+      sublabel: subParts.join(' · ') || undefined,
+      tag: s.to ? `→ ${s.to}` : undefined,
+      badge: `B${s.n ?? i + 1}`,
+      semantic: classifyActorSemantic(actorById.get(laneId), laneId),
+      status: statusOf(s.status),
+      srcCount: asList(s.code as string[] | string | null | undefined).length,
+      gapCount: countGapsFor(flow, s.id),
+      isMainPath: true,
+      laneId,
+      x,
+      y,
+      w: NODE_W,
+      h: NODE_H,
+    });
+    mainPath.push(s.id);
+  });
+
+  if (hasExceptionLane) {
+    const exBand = laneY.get('__exception__')!;
+    for (const [col, list] of branchesByCol.entries()) {
+      list.forEach((b, stackIdx) => {
+        const isExc = b.id.includes('.E');
+        const x = colX(col) + (NODE_W - BRANCH_W) / 2;
+        const y = exBand.y + LANE_PAD_Y + stackIdx * (BRANCH_H + 14);
+        nodes.push({
+          id: b.id,
+          selectKind: 'branch',
+          label: truncate(b.when, 58),
+          sublabel: [b.apiError, b.outcome, b.ui?.type].filter(Boolean).join(' · ') || undefined,
+          tag: b.recovery ? `↺ ${b.recovery}` : undefined,
+          badge: b.label || b.id,
+          semantic: isExc ? 'security' : 'cloud',
+          status: statusOf(b.status),
+          srcCount: asList(b.code as string[] | string | null | undefined).length,
+          gapCount: countGapsFor(flow, b.id),
+          isMainPath: false,
+          laneId: '__exception__',
+          x,
+          y,
+          w: BRANCH_W,
+          h: BRANCH_H,
+        });
+      });
+    }
+  }
+
+  const nodeById = new Map(nodes.map((n) => [n.id, n]));
+  const edges: BizGraphEdge[] = [];
+  let order = 0;
+
+  // Main sequential workflow edges between steps
+  for (let i = 0; i + 1 < uc.steps.length; i++) {
+    const sA = uc.steps[i];
+    const sB = uc.steps[i + 1];
+    const a = nodeById.get(sA.id);
+    const b = nodeById.get(sB.id);
+    if (!a || !b) continue;
+    const x1 = a.x + a.w;
+    const y1 = a.y + a.h / 2;
+    const x2 = b.x;
+    const y2 = b.y + b.h / 2;
+    const midX = (x1 + x2) / 2;
+    const d =
+      Math.abs(y1 - y2) < 2
+        ? buildOrthoPath([
+            [x1, y1],
+            [x2, y1],
+          ])
+        : buildOrthoPath([
+            [x1, y1],
+            [midX, y1],
+            [midX, y2],
+            [x2, y2],
+          ]);
+    const apis = asList(sA.api);
+    edges.push({
+      id: `wf-main-${sA.id}-${sB.id}`,
+      from: sA.id,
+      to: sB.id,
+      label: apis.length > 0 ? apis.join('+') : undefined,
+      variant: 'emphasis',
+      isMainPath: true,
+      d,
+      lx: midX,
+      ly: Math.abs(y1 - y2) < 2 ? y1 - 10 : (y1 + y2) / 2,
+      order: order++,
+    });
+  }
+
+  // Exception / alternate branch edges dropping vertically from parent step into exception lane
+  for (const [col, list] of branchesByCol.entries()) {
+    const parentStep = uc.steps[col];
+    const pNode = parentStep ? nodeById.get(parentStep.id) : undefined;
+    if (!pNode) continue;
+    list.forEach((b, stackIdx) => {
+      const bNode = nodeById.get(b.id);
+      if (!bNode) return;
+      const isExc = b.id.includes('.E');
+      const startX = pNode.x + pNode.w * 0.5;
+      const startY = pNode.y + pNode.h;
+      let d: string;
+      let lx: number;
+      let ly: number;
+      if (stackIdx === 0) {
+        d = buildOrthoPath([
+          [startX, startY],
+          [bNode.x + bNode.w / 2, bNode.y],
+        ]);
+        lx = startX + 10;
+        ly = bNode.y - 12;
+      } else {
+        // Route cleanly along left gutter of the branch stack to avoid cutting through upper branch cards
+        const gutterX = bNode.x - 16 - (stackIdx - 1) * 6;
+        d = buildOrthoPath([
+          [pNode.x + 22, startY],
+          [gutterX, startY + 14],
+          [gutterX, bNode.y + bNode.h / 2],
+          [bNode.x, bNode.y + bNode.h / 2],
+        ]);
+        lx = gutterX;
+        ly = bNode.y + bNode.h / 2 - 8;
+      }
+      edges.push({
+        id: `wf-br-${pNode.id}-${b.id}`,
+        from: pNode.id,
+        to: b.id,
+        label: b.apiError || (stackIdx === 0 ? b.label : undefined),
+        variant: isExc ? 'security' : 'dashed',
+        isMainPath: false,
+        d,
+        lx,
+        ly,
+        order: order++,
+      });
+    });
+  }
+
+  const cards: BizSummaryCard[] = [
+    {
+      dot: 'frontend',
+      title: `${uc.id} · Trigger & Tiền điều kiện`,
+      items: [truncate(uc.trigger || 'Xem chi tiết trong Passport', 80), truncate(uc.pre || 'Không có tiền điều kiện riêng', 80)],
+    },
+    {
+      dot: 'backend',
+      title: 'Hậu điều kiện & Quy tắc',
+      items: [
+        truncate(uc.post || 'Hoàn tất bước nghiệp vụ', 80),
+        (uc.rules ?? []).length > 0 ? `Áp dụng ${(uc.rules ?? []).length} BR: ${(uc.rules ?? []).slice(0, 5).join(', ')}` : 'Không gắn BR riêng',
+      ],
+    },
+  ];
+
+  return {
+    kind: 'workflow',
+    title: `${uc.id} — ${uc.name}`,
+    subtitle: uc.purpose || undefined,
+    width: totalW,
+    height: curY + 24,
+    lanes,
+    nodes,
+    edges,
+    mainPath,
+    cards,
+  };
+}
+
+// ---------------------------------------------------------------------------------------------
+// Archify Exploration Engines: Reachability, Route Probe, Guided Stories, Node Finder
+// ---------------------------------------------------------------------------------------------
+
+export interface BizReachResult {
+  originId: string;
+  direction: 'upstream' | 'downstream';
+  nodeIds: Set<string>;
+  edgeIds: Set<string>;
+  depths: Map<string, number>;
+  maxHops: number;
+}
+
+/** Authored BFS reachability (`Upstream` incoming / `Downstream` outgoing) — Archify Focus contract. */
+export function computeReachability(scene: BizGraphScene, originId: string, direction: 'upstream' | 'downstream'): BizReachResult {
+  const nodeIds = new Set<string>([originId]);
+  const edgeIds = new Set<string>();
+  const depths = new Map<string, number>([[originId, 0]]);
+  const queue: string[] = [originId];
+  let maxHops = 0;
+
+  while (queue.length > 0) {
+    const cur = queue.shift() as string;
+    const d = depths.get(cur) ?? 0;
+    for (const e of scene.edges) {
+      const match = direction === 'downstream' ? e.from === cur : e.to === cur;
+      if (!match) continue;
+      const next = direction === 'downstream' ? e.to : e.from;
+      edgeIds.add(e.id);
+      if (!nodeIds.has(next)) {
+        nodeIds.add(next);
+        depths.set(next, d + 1);
+        maxHops = Math.max(maxHops, d + 1);
+        queue.push(next);
+      }
+    }
+  }
+  return { originId, direction, nodeIds, edgeIds, depths, maxHops };
+}
+
+/** Immediate 1-hop neighborhood counts for the Semantic Passport. */
+export function countReach(scene: BizGraphScene, originId: string): { upstream: number; downstream: number } {
+  const up = computeReachability(scene, originId, 'upstream');
+  const down = computeReachability(scene, originId, 'downstream');
+  return { upstream: Math.max(0, up.nodeIds.size - 1), downstream: Math.max(0, down.nodeIds.size - 1) };
+}
+
+export interface BizRouteResult {
+  fromId: string;
+  toId: string;
+  nodeIds: string[];
+  edgeIds: string[];
+  hops: number;
+}
+
+/** Directed shortest path `fromId → toId` over authored edges (Archify Route Probe). */
+export function computeShortestRoute(scene: BizGraphScene, fromId: string, toId: string): BizRouteResult | null {
+  if (fromId === toId) return null;
+  const prevNode = new Map<string, string | null>([[fromId, null]]);
+  const prevEdge = new Map<string, string>();
+  const q: string[] = [fromId];
+  while (q.length > 0) {
+    const u = q.shift() as string;
+    if (u === toId) break;
+    for (const e of scene.edges) {
+      if (e.from !== u || e.from === e.to) continue;
+      if (!prevNode.has(e.to)) {
+        prevNode.set(e.to, u);
+        prevEdge.set(e.to, e.id);
+        q.push(e.to);
+      }
+    }
+  }
+  if (!prevNode.has(toId)) return null;
+  const nodeIds: string[] = [];
+  const edgeIds: string[] = [];
+  let cur: string | null = toId;
+  while (cur) {
+    nodeIds.unshift(cur);
+    const pe = prevEdge.get(cur);
+    if (pe) edgeIds.unshift(pe);
+    cur = prevNode.get(cur) ?? null;
+  }
+  return { fromId, toId, nodeIds, edgeIds, hops: edgeIds.length };
+}
+
+export function getReachableTargets(scene: BizGraphScene, fromId: string): Set<string> {
+  const r = computeReachability(scene, fromId, 'downstream');
+  r.nodeIds.delete(fromId);
+  return r.nodeIds;
+}
+
+/** Auto-synthesizes Archify Guided Walkthrough stories for any scene (uses authored `flow.stories` if present). */
+export function buildGuidedStories(flow: BizFlow, scene: BizGraphScene, uc?: BizUseCase): BizStory[] {
+  const nodeById = new Map(scene.nodes.map((n) => [n.id, n]));
+  const stories: BizStory[] = [];
+
+  if (scene.kind === 'lifecycle' && flow.stories && flow.stories.length > 0) {
+    for (const st of flow.stories) {
+      const valid = st.steps.filter((s) => nodeById.has(s.targetId));
+      if (valid.length > 0) stories.push({ ...st, steps: valid });
+    }
+  }
+
+  // 1. Happy Path walkthrough
+  if (scene.mainPath.length > 0) {
+    const steps: BizStoryStep[] = scene.mainPath
+      .filter((id) => nodeById.has(id))
+      .map((id, i) => {
+        const n = nodeById.get(id)!;
+        const incoming = i > 0 ? scene.edges.find((e) => e.from === scene.mainPath[i - 1] && e.to === id) : undefined;
+        const parts: string[] = [];
+        if (incoming?.label) parts.push(`Chuyển tiếp: ${incoming.label}`);
+        if (n.sublabel) parts.push(n.sublabel);
+        if (n.srcCount > 0) parts.push(`${n.srcCount} đoạn code đã xác minh`);
+        return {
+          targetId: id,
+          focusEdgeId: incoming?.id,
+          caption: parts.join(' · ') || n.label,
+        };
+      });
+    stories.push({
+      id: '__happy__',
+      title: scene.kind === 'lifecycle' ? 'Luồng chính (Happy Path)' : `Luồng chính ${uc?.id ?? ''}`,
+      summary: `Đi từng bước từ đầu đến cuối (${steps.length} chặng)`,
+      tone: 'happy',
+      steps,
+    });
+  }
+
+  // 2. Exception / Recovery walkthrough
+  const excNodes = scene.nodes.filter((n) => n.semantic === 'security' || n.semantic === 'cloud' && n.laneId === '__exception__');
+  if (excNodes.length > 0) {
+    stories.push({
+      id: '__exceptions__',
+      title: 'Ngoại lệ & Rẽ nhánh',
+      summary: `${excNodes.length} tình huống lỗi / nhánh phụ cần chú ý`,
+      tone: 'exception',
+      steps: excNodes.slice(0, 12).map((n) => {
+        const incoming = scene.edges.find((e) => e.to === n.id);
+        return {
+          targetId: n.id,
+          focusEdgeId: incoming?.id,
+          caption: `${n.label}${n.sublabel ? ` (${n.sublabel})` : ''}`,
+        };
+      }),
+    });
+  }
+
+  // 3. Gaps / Deviations spotlight
+  const gapNodes = scene.nodes.filter((n) => n.gapCount > 0 || n.status === 'MISSING' || n.status === 'DEVIATION');
+  if (gapNodes.length > 0) {
+    stories.push({
+      id: '__gaps__',
+      title: 'Điểm lệch & Gap cần sửa',
+      summary: `${gapNodes.length} điểm đang lệch TLNV hoặc còn thiếu`,
+      tone: 'gap',
+      steps: gapNodes.slice(0, 12).map((n) => {
+        const g = flow.gaps.find((x) => x.ref === n.id || (x.ref && x.ref.startsWith(`${n.id}.`)));
+        return {
+          targetId: n.id,
+          caption: g ? `[${g.kind ?? 'GAP'}] ${g.title}` : `${n.label} — trạng thái ${STATUS_META[statusOf(n.status)].label}`,
+        };
+      }),
+    });
+  }
+
+  return stories;
+}
+
+export interface BizSearchHit {
+  kind: BizSelectionKind;
+  id: string;
+  title: string;
+  subtitle: string;
+  ucId?: string;
+  status?: BizStatus;
+  view: 'journey' | 'swimlane' | 'rules' | 'errors' | 'gaps';
+}
+
+/** Searches across every node, UC, step, branch, rule, API, error code, message, and code path. */
+export function searchBizflow(flow: BizFlow, query: string): BizSearchHit[] {
+  const q = query.trim().toLowerCase();
+  const hits: BizSearchHit[] = [];
+  const push = (hit: BizSearchHit, haystack: string): void => {
+    if (!q || haystack.toLowerCase().includes(q)) hits.push(hit);
+  };
+
+  for (const s of flow.states) {
+    push(
+      { kind: 'state', id: s.id, title: s.name || s.id, subtitle: `Màn hình ${s.screen ?? ''} · ${asList(s.code as string[] | string).join(', ')}`, view: 'journey' },
+      `${s.id} ${s.name ?? ''} ${s.screen ?? ''} ${asList(s.code as string[] | string).join(' ')}`,
+    );
+  }
+  for (const uc of flow.useCases) {
+    push(
+      { kind: 'uc', id: uc.id, title: `${uc.id} — ${uc.name}`, subtitle: uc.trigger || uc.purpose || '', ucId: uc.id, status: statusOf(uc.status), view: 'swimlane' },
+      `${uc.id} ${uc.name} ${uc.trigger ?? ''} ${uc.purpose ?? ''} ${asList(uc.code as string[] | string).join(' ')}`,
+    );
+    for (const s of uc.steps) {
+      push(
+        { kind: 'step', id: s.id, title: `${s.id}: ${truncate(s.action, 70)}`, subtitle: [s.lane, s.outcome, ...asList(s.api), ...asList(s.code as string[] | string)].filter(Boolean).join(' · '), ucId: uc.id, status: statusOf(s.status), view: 'swimlane' },
+        `${s.id} ${s.action} ${s.detail ?? ''} ${s.outcome ?? ''} ${asList(s.api).join(' ')} ${asList(s.code as string[] | string).join(' ')}`,
+      );
+    }
+    for (const b of [...uc.exceptions, ...uc.alternates]) {
+      push(
+        { kind: 'branch', id: b.id, title: `${b.id}: ${truncate(b.when, 70)}`, subtitle: [b.apiError, b.outcome, b.ui?.text].filter(Boolean).join(' · '), ucId: uc.id, status: statusOf(b.status), view: 'swimlane' },
+        `${b.id} ${b.when} ${b.then ?? ''} ${b.apiError ?? ''} ${b.outcome ?? ''} ${b.ui?.text ?? ''} ${asList(b.code as string[] | string).join(' ')}`,
+      );
+    }
+  }
+  for (const r of flow.rules) {
+    push(
+      { kind: 'rule', id: r.id, title: `${r.id}${r.title ? ` (${r.title})` : ''}`, subtitle: truncate(r.statement, 80), status: statusOf(r.impl?.status), view: 'rules' },
+      `${r.id} ${r.title ?? ''} ${r.statement} ${r.owner ?? ''} ${r.impl?.note ?? ''} ${asList(r.impl?.code as string[] | string).join(' ')}`,
+    );
+  }
+  for (const a of flow.apis) {
+    const errCodes = (a.errors ?? []).map((e) => `${e.errorCode ?? e.code ?? ''} ${e.meaning ?? ''}`).join(' ');
+    push(
+      { kind: 'api', id: a.id, title: `${a.id}: ${(a.method ?? '').toUpperCase()} ${a.path ?? ''}`, subtitle: truncate(errCodes || asList(a.res).join(', '), 80), view: 'errors' },
+      `${a.id} ${a.method ?? ''} ${a.path ?? ''} ${errCodes} ${asList(a.code as string[] | string).join(' ')}`,
+    );
+  }
+  for (const g of flow.gaps) {
+    push(
+      { kind: 'gap', id: g.id, title: `[${g.kind ?? 'GAP'}] ${truncate(g.title, 70)}`, subtitle: `${g.ref ?? ''} · mức ${g.severity ?? 'low'}`, view: 'gaps' },
+      `${g.id} ${g.ref ?? ''} ${g.kind ?? ''} ${g.title} ${g.note ?? ''}`,
+    );
+  }
+  return hits.slice(0, 60);
+}
+
+// ---------------------------------------------------------------------------------------------
+// Legacy layout helper (used by compileLifecycleScene)
 // ---------------------------------------------------------------------------------------------
 
 export interface JourneyNode {
@@ -381,7 +1375,7 @@ export interface LayoutResult {
   back: Set<number>;
 }
 
-/** Left→right longest-path layering; back edges (cycles) are flagged and drawn as arcs. */
+/** Left→right longest-path layering; back edges (cycles) are flagged and drawn as outer channels. */
 export function layoutGraph(
   nodes: { id: string }[],
   edges: { from: string; to: string }[],
@@ -396,7 +1390,6 @@ export function layoutGraph(
   const indeg = new Map<string, number>(nodes.map((n) => [n.id, 0]));
   for (const e of edges) if (indeg.has(e.to) && e.from !== e.to) indeg.set(e.to, (indeg.get(e.to) ?? 0) + 1);
 
-  // DFS to find back edges.
   const back = new Set<number>();
   const color = new Map<string, number>();
   const visit = (id: string): void => {
@@ -417,7 +1410,6 @@ export function layoutGraph(
   for (const r of roots.length > 0 ? roots : nodes.slice(0, 1).map((n) => n.id)) if (!color.get(r)) visit(r);
   for (const n of nodes) if (!color.get(n.id)) visit(n.id);
 
-  // Longest path layering over forward edges (Kahn).
   const layer = new Map<string, number>(nodes.map((n) => [n.id, 0]));
   const fIn = new Map<string, number>(nodes.map((n) => [n.id, 0]));
   edges.forEach((e, i) => {
@@ -436,7 +1428,6 @@ export function layoutGraph(
     }
   }
 
-  // Wrap very long chains (UC fallback) into rows of max 5 columns.
   const maxLayer = Math.max(0, ...layer.values());
   const wrap = maxLayer >= 6 && edges.every((_, i) => !back.has(i)) && nodes.length === maxLayer + 1;
   const cols = wrap ? 5 : maxLayer + 1;

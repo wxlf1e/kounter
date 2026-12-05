@@ -1047,7 +1047,7 @@ pub fn merge_with_previous(prev: &Value, mut fresh: Value) -> Value {
             }
         }
     }
-    for key in ["glossary", "states", "transitions", "apis", "persistence"] {
+    for key in ["glossary", "states", "transitions", "apis", "persistence", "mainPath", "stories"] {
         if prev.get(key).and_then(Value::as_array).map(|a| !a.is_empty()).unwrap_or(false) {
             obj_mut(&mut fresh).insert(key.into(), prev[key].clone());
         }
@@ -1475,6 +1475,8 @@ Bạn là Senior Engineer + BA. File skeleton đã được parser tách từ TL
    - `messages[]`: với mỗi MSG có sẵn điền `code` (text thực tế hiển thị), `i18nKey`, `match` (true/false). Thêm message code-only nếu quan trọng.
    - `persistence[]`: `{ key, storage: [session|local|url], payload, clearedBy, risk }`.
    - `gaps[]`: `{ id: "G1", ref, kind: MISSING|DEVIATION|EXTRA|RISK|DOC_CONFLICT, severity: high|medium|low, title, note, source: "ai" }` — các điểm lệch đáng chú ý nhất (thiếu chức năng, sai text, giới hạn khác, mâu thuẫn trong chính TLNV, rủi ro bảo mật).
+   - `mainPath[]` *(tuỳ chọn)*: mảng `state.id` theo thứ tự luồng chính (Happy Path) để tô nổi bật tuyến chính.
+   - `stories[]` *(tuỳ chọn)*: 2–3 kịch bản walkthrough ngắn (`{ id, title, summary, steps: [{ targetId, caption }] }`, vd Luồng mua trả phí, Luồng đơn 0đ, Luồng lỗi/gap).
 6. `meta.mappedAt` = thời điểm ISO hiện tại.
 
 ## Giá trị status hợp lệ
@@ -1586,12 +1588,64 @@ pub fn finalize_after_map(tasks_dir: &Path, task: &mut Value) -> Result<()> {
 }
 
 pub fn write_export(tasks_dir: &Path, task_id: &str, markdown: &str) -> Result<PathBuf> {
-    let p = bizflow_dir(tasks_dir, task_id)?.join("bizflow.md");
+    write_export_file(tasks_dir, task_id, "bizflow.md", markdown)
+}
+
+pub fn write_export_file(tasks_dir: &Path, task_id: &str, file_name: &str, content: &str) -> Result<PathBuf> {
+    let clean = Path::new(file_name)
+        .file_name()
+        .map(|s| s.to_string_lossy().to_string())
+        .unwrap_or_default();
+    let allowed_ext = clean.ends_with(".md") || clean.ends_with(".html") || clean.ends_with(".svg");
+    if clean.is_empty() || !allowed_ext {
+        bail!("Ten file export khong hop le (chi ho tro .md, .html, .svg)");
+    }
+    let p = bizflow_dir(tasks_dir, task_id)?.join(&clean);
     if let Some(parent) = p.parent() {
         std::fs::create_dir_all(parent)?;
     }
-    std::fs::write(&p, markdown)?;
+    std::fs::write(&p, content)?;
     Ok(p)
+}
+
+/// Reads an inline verified code snippet (`file#Lx-Ly`) safely within `repo_root`
+/// for the Archify-style Semantic Passport source evidence preview.
+pub fn read_code_snippet(repo_root: &Path, feature_root: &str, reference: &str) -> Result<Value> {
+    let cr = parse_code_ref(reference).ok_or_else(|| anyhow!("Tham chieu code khong hop le"))?;
+    let abs = resolve_code_path(repo_root, feature_root, &cr.path)
+        .ok_or_else(|| anyhow!("Khong tim thay file: {}", cr.path))?;
+    let canon_root = std::fs::canonicalize(repo_root).unwrap_or_else(|_| repo_root.to_path_buf());
+    let canon = std::fs::canonicalize(&abs).unwrap_or_else(|_| abs.clone());
+    if !canon.starts_with(&canon_root) {
+        bail!("File nam ngoai repo");
+    }
+    let raw = std::fs::read_to_string(&canon).map_err(|e| anyhow!("Khong doc duoc file: {e}"))?;
+    let all_lines: Vec<&str> = raw.lines().collect();
+    let total = all_lines.len();
+    let hl_start = cr.start.unwrap_or(1).max(1).min(total.max(1));
+    let hl_end = cr.end.unwrap_or(hl_start).max(hl_start).min(total.max(1));
+    let win_start = hl_start.saturating_sub(3).max(1);
+    let win_end = (hl_end + 3).min(total).min(win_start + 74);
+    let lines: Vec<Value> = if total == 0 {
+        Vec::new()
+    } else {
+        (win_start..=win_end)
+            .map(|no| json!({ "no": no, "text": all_lines[no - 1] }))
+            .collect()
+    };
+    Ok(json!({
+        "ok": true,
+        "ref": reference,
+        "path": cr.path,
+        "absPath": path_str(&canon),
+        "startLine": win_start,
+        "endLine": win_end,
+        "highlightStart": hl_start,
+        "highlightEnd": hl_end,
+        "totalLines": total,
+        "truncated": (hl_end + 3).min(total) > win_end,
+        "lines": lines,
+    }))
 }
 
 /// Opens `path#Lx` in the first available editor CLI (Antigravity → Cursor → VS Code),
@@ -1836,5 +1890,21 @@ mod tests {
         assert_eq!((r.start, r.end), (Some(7), Some(7)));
         assert!(!looks_like_code_ref("ORD4003"));
         assert!(looks_like_code_ref("a/b.ts"));
+    }
+
+    #[test]
+    fn reads_snippet_safely_within_repo() {
+        let tmp = tempdir().unwrap();
+        let repo = tmp.path().join("repo");
+        std::fs::create_dir_all(repo.join("src")).unwrap();
+        std::fs::write(repo.join("src/demo.ts"), "l1\nl2\nl3\nl4\nl5\nl6\n").unwrap();
+        std::fs::write(tmp.path().join("secret.txt"), "nope").unwrap();
+
+        let sn = read_code_snippet(&repo, "", "src/demo.ts#L3-L4").unwrap();
+        assert_eq!(sn["highlightStart"], 3);
+        assert_eq!(sn["highlightEnd"], 4);
+        assert_eq!(sn["lines"].as_array().unwrap().len(), 6);
+
+        assert!(read_code_snippet(&repo, "", "../secret.txt#L1").is_err());
     }
 }
