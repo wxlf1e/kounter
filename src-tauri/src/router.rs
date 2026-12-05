@@ -1421,10 +1421,12 @@ async fn route(
 
         ("POST", "/bizflow-map") | ("POST", "/bizflow-preview-prompt") => {
             let is_preview = sub == "/bizflow-preview-prompt";
-            if crate::bizflow::load(&tasks_dir, &task_id)?.is_none() {
-                let flow = crate::bizflow::reparse(&task, None, false)?;
-                crate::bizflow::save(&tasks_dir, &task_id, &flow)?;
-            }
+            let mut flow = match crate::bizflow::load(&tasks_dir, &task_id)? {
+                Some(f) => f,
+                None => crate::bizflow::reparse(&task, None, false)?,
+            };
+            crate::bizflow::stamp_repo(&mut flow, &task);
+            crate::bizflow::save(&tasks_dir, &task_id, &flow)?;
             let extra = js::or_str(body.get("extraNote"), "");
             let prompt = crate::bizflow::build_map_prompt(&tasks_dir, &task, &extra)?;
             if is_preview {

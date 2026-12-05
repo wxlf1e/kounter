@@ -1453,14 +1453,17 @@ Bạn là Senior Engineer + BA. File skeleton đã được parser tách từ TL
 - Repo (project hiện tại): `{{REPO}}`
 - Thư mục feature gợi ý: `{{FEATURE_ROOT}}`
 
+- Nhánh hiện tại: `{{BRANCH}}` @ `{{COMMIT}}` (Kounter đã điền sẵn vào `feature.repo`)
+
 ## Ràng buộc tuyệt đối
+0. Phiên chạy headless, **mọi tool cần xin quyền sẽ bị từ chối và làm hỏng cả phiên**. Chỉ dùng tool built-in: đọc file, `grep_search`, `find_by_name`, `list_dir` và ghi file. **KHÔNG dùng MCP tool (`call_mcp_tool`, agy-fast…), KHÔNG chạy lệnh shell/terminal, KHÔNG mở browser, KHÔNG gọi subagent.**
 1. **KHÔNG sửa bất kỳ file nào trong repo.** Chỉ được ghi đúng 1 file: `{{FLOW_PATH}}` (JSON UTF-8 hợp lệ, pretty-print 2 space).
 2. **Giữ nguyên mọi `id` có sẵn** (UCx, UCx.n, UCx.E2a, BRx.n, MSGn, Sx). Chỉ được THÊM id mới (vd step code làm thêm: `UC5.X1`, api: `API1..n`, message code-only: `MSG_PRICE_CHANGED`).
 3. Mọi tham chiếu code dạng `đường/dẫn/tương/đối/từ/repo.ts#L120-L160`. **Phải mở file đọc xác nhận dòng trước khi ghi** — Kounter tự kiểm tra, ref sai sẽ bị đánh lỗi đỏ. Không bịa.
 4. Viết tiếng Việt ngắn gọn, mỗi `note` ≤ 200 ký tự.
 
 ## Các bước
-1. Chạy `git branch --show-current` và `git rev-parse --short HEAD` → điền `feature.repo.branch`, `feature.repo.commit`. Xác định `feature.repo.root` (thư mục feature thực tế, tương đối từ repo).
+1. Giữ nguyên `feature.repo.branch` / `feature.repo.commit`. Xác định `feature.repo.root` (thư mục feature thực tế, tương đối từ repo).
 2. Tìm route/guard/menu, page điều phối, store/state, service gọi API, component UI của feature.
 3. Với **mỗi UC / step / alternate / exception**: điền `status`, `code` (string hoặc mảng), `api` (mảng id API), `outcome` (enum/kind trong code nếu có), `note` (lệch so với TLNV). Chỉnh `lane`/`to` cho đúng thực tế (FE hay BE làm). Step BE thuần không có code FE → `status: "BE_ONLY"`.
 4. Với **mỗi rule** (`rules[]`): điền `owner` (`FE` | `BE` | `BOTH`), `impl.status`, `impl.code`, `impl.note`.
@@ -1481,9 +1484,41 @@ Bạn là Senior Engineer + BA. File skeleton đã được parser tách từ TL
 Ghi đè `{{FLOW_PATH}}` bằng JSON đầy đủ (giữ toàn bộ dữ liệu cũ + phần bạn bổ sung). Sau đó trả lời 5–10 dòng tóm tắt: số UC DONE/PARTIAL/MISSING và 3 gap nghiêm trọng nhất.
 {{EXTRA}}"#;
 
+/// Reads `branch` + short `commit` of the repo (Kounter fills them so the agent never needs a shell).
+pub fn repo_git_head(repo: &Path) -> (Option<String>, Option<String>) {
+    let run = |args: &[&str]| -> Option<String> {
+        let mut cmd = std::process::Command::new("git");
+        util::no_window(&mut cmd);
+        let out = cmd.args(args).current_dir(repo).output().ok()?;
+        let s = String::from_utf8_lossy(&out.stdout).trim().to_string();
+        (out.status.success() && !s.is_empty()).then_some(s)
+    };
+    (run(&["rev-parse", "--abbrev-ref", "HEAD"]), run(&["rev-parse", "--short", "HEAD"]))
+}
+
+/// Stamps `feature.repo.{path,branch,commit}` (and `root` when missing) before an AI run.
+pub fn stamp_repo(flow: &mut Value, task: &Value) {
+    let repo = js::trim_str(task.get("repoPath"));
+    let (branch, commit) = repo_git_head(&util::resolve_abs(&repo));
+    let target = js::trim_str(task.get("targetFeatureDir"));
+    let feature = obj_mut(flow).entry("feature").or_insert_with(|| json!({}));
+    let repo_obj = obj_mut(feature).entry("repo").or_insert_with(|| json!({}));
+    let m = obj_mut(repo_obj);
+    m.insert("path".into(), json!(repo));
+    m.insert("branch".into(), json!(branch));
+    m.insert("commit".into(), json!(commit));
+    let has_root = m.get("root").and_then(Value::as_str).map(|s| !s.is_empty()).unwrap_or(false);
+    if !has_root && !target.is_empty() {
+        m.insert("root".into(), json!(target));
+    }
+}
+
 pub fn build_map_prompt(tasks_dir: &Path, task: &Value, extra: &str) -> Result<String> {
     let task_id = task_id_of(task);
     let flow_path = bizflow_path(tasks_dir, &task_id)?;
+    let flow = load(tasks_dir, &task_id)?.unwrap_or(Value::Null);
+    let branch = flow.pointer("/feature/repo/branch").and_then(Value::as_str).unwrap_or("?").to_string();
+    let commit = flow.pointer("/feature/repo/commit").and_then(Value::as_str).unwrap_or("?").to_string();
     let digest = crate::prompts::compile_tlnv_digest(tasks_dir, task)
         .map(|p| path_str(&p))
         .unwrap_or_else(|_| "(không có)".into());
@@ -1505,6 +1540,8 @@ pub fn build_map_prompt(tasks_dir: &Path, task: &Value, extra: &str) -> Result<S
         .replace("{{DIGEST_PATH}}", &digest)
         .replace("{{REPO}}", &js::trim_str(task.get("repoPath")))
         .replace("{{FEATURE_ROOT}}", &feature_root)
+        .replace("{{BRANCH}}", &branch)
+        .replace("{{COMMIT}}", &commit)
         .replace("{{EXTRA}}", &extra_block))
 }
 
