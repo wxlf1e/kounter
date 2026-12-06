@@ -1259,7 +1259,7 @@ fn self_test_generated_ps1(
         node::run_engine_in_sandbox(&s.content, sim_base).map_err(|err| {
             if !plan.multi_segment_files.is_empty() {
                 anyhow::anyhow!(
-                    "Cac commit chon roi rac co phu thuoc ngu canh vao commit trung gian chua duoc chon (hay chon them commit o giua hoac chon dai lien tiep).\nChi tiet: {err}"
+                    "Các commit chọn rời rạc có phụ thuộc ngữ cảnh vào commit trung gian chưa được chọn (hãy chọn thêm commit ở giữa hoặc chọn dải liên tiếp).\nChi tiết: {err}"
                 )
             } else {
                 err
@@ -1271,33 +1271,33 @@ fn self_test_generated_ps1(
     for (rel, key) in &sentinels {
         let raw = lossy(&fs::read(sim_base.join(rel))?);
         if raw.contains("\r\n") {
-            bail!("EOL regression: {rel} became CRLF during self-test!");
+            bail!("Lỗi kiểm thử xuống dòng (EOL): tệp {rel} bị đổi sang CRLF trong quá trình chạy thử.");
         }
         let parsed: Value = serde_json::from_str(&raw)
-            .with_context(|| format!("JSON.parse failed for {rel} after self-test"))?;
+            .with_context(|| format!("Tệp JSON {rel} bị lỗi cú pháp sau khi chạy thử áp bản vá"))?;
         let keep = parsed
             .get(*key)
             .and_then(|v| v.get("keepMe"))
             .and_then(Value::as_str);
         if keep != Some("vdi-colleague-value") {
-            bail!("Safety regression: colleague key missing in {rel}!");
+            bail!("Cảnh báo an toàn: khóa JSON của đồng nghiệp trong {rel} bị mất khi chạy thử.");
         }
     }
 
     // Verify Tier 1A / 1B / 2 outputs match expected target content & deletions actually happened
     for rel in &plan.delete_paths {
         if sim_base.join(rel).exists() {
-            bail!("Deletion verification failed: {rel} still exists after self-test apply!");
+            bail!("Kiểm thử xóa tệp thất bại: {rel} vẫn còn tồn tại sau khi áp dụng.");
         }
     }
     for rel in &plan.tier1a_paths {
         let target_scope = plan.target_scope_overrides.get(rel).unwrap_or(scope);
         let expected = read_target_buffer(repo, target_scope, rel)?
-            .with_context(|| format!("Missing target binary {rel} during self-test"))?;
+            .with_context(|| format!("Không tìm thấy tệp nhị phân đích {rel} khi kiểm thử"))?;
         let actual = fs::read(sim_base.join(rel))
-            .with_context(|| format!("Missing applied binary {rel} in self-test sandbox"))?;
+            .with_context(|| format!("Không thấy tệp nhị phân {rel} sau khi chạy thử trong sandbox"))?;
         if actual != expected {
-            bail!("Binary verification mismatch on {rel} during self-test!");
+            bail!("Nội dung tệp nhị phân {rel} không khớp với bản gốc sau khi chạy thử đóng gói.");
         }
     }
     for rel in plan.tier1b_paths.iter().chain(plan.tier2_paths.iter()) {
@@ -1306,11 +1306,11 @@ fn self_test_generated_ps1(
         }
         let target_scope = plan.target_scope_overrides.get(rel).unwrap_or(scope);
         let expected = read_target_buffer(repo, target_scope, rel)?
-            .with_context(|| format!("Missing target file {rel} during self-test"))?;
+            .with_context(|| format!("Không tìm thấy tệp đích {rel} khi kiểm thử"))?;
         let actual = fs::read(sim_base.join(rel))
-            .with_context(|| format!("Missing applied file {rel} in self-test sandbox"))?;
+            .with_context(|| format!("Không thấy tệp {rel} sau khi chạy thử trong sandbox"))?;
         if normalize_lf(strip_bom(&lossy(&actual))) != normalize_lf(strip_bom(&lossy(&expected))) {
-            bail!("Content verification mismatch on {rel} after self-test apply!");
+            bail!("Nội dung tệp {rel} không khớp sau khi chạy thử áp bản vá (self-test). Có thể do hai đoạn thay đổi giống nhau gần nhau hoặc commit chọn chưa liền mạch.");
         }
     }
 
@@ -1318,7 +1318,7 @@ fn self_test_generated_ps1(
     for s in scripts {
         let out2 = node::run_engine_in_sandbox(&s.content, sim_base)?;
         if !is_zero_change(&out2) {
-            bail!("Idempotency check failed on {}:\n{}", s.file_name, out2);
+            bail!("Kiểm thử chạy lại lần 2 (idempotency) thất bại trên {}:\n{}", s.file_name, out2);
         }
     }
 
@@ -1350,7 +1350,7 @@ fn self_test_generated_ps1(
         let out_cur = node::run_engine_in_sandbox(&s.content, sim_target)?;
         if !is_zero_change(&out_cur) {
             bail!(
-                "Target-state idempotency failed on {}:\n{}",
+                "Kiểm thử trạng thái đích thất bại trên {} (script vẫn sửa file dù mã nguồn đã mới nhất):\n{}",
                 s.file_name,
                 out_cur
             );
@@ -2161,5 +2161,77 @@ mod tests {
         let wt_manifest = decode_ps1_manifest(wt_ps1).unwrap();
         assert!(wt_manifest.contains("wt_new.ts"));
         assert!(!wt_manifest.contains("skip.ts"));
+    }
+
+    #[test]
+    fn adjacent_identical_pure_addition_hunks_both_apply() {
+        let dir = node::TempDir::new("vdi-adjacent-hunks-").unwrap();
+        let repo = dir.path();
+        let run_git = |args: &[&str]| {
+            let out = std::process::Command::new("git")
+                .args(args)
+                .current_dir(repo)
+                .output()
+                .unwrap();
+            assert!(out.status.success(), "git {args:?}: {}", lossy(&out.stderr));
+        };
+        run_git(&["init", "-b", "master"]);
+        run_git(&["config", "user.email", "t@t.local"]);
+        run_git(&["config", "user.name", "Test"]);
+        fs::write(repo.join("package.json"), "{\n  \"name\": \"t\"\n}\n").unwrap();
+        fs::write(repo.join("angular.json"), "{}\n").unwrap();
+        let scss_base = concat!(
+            ".card {\n",
+            "  &__title {\n",
+            "    font-size: 18px;\n",
+            "    color: #1d1d1d;\n",
+            "    margin: 0;\n",
+            "  }\n",
+            "\n",
+            "  &__desc {\n",
+            "    font-size: 14px;\n",
+            "    color: #5e5e5e;\n",
+            "    margin: 0;\n",
+            "  }\n",
+            "}\n",
+        );
+        fs::write(repo.join("addon-package.scss"), scss_base).unwrap();
+        run_git(&["add", "."]);
+        run_git(&["commit", "-m", "base"]);
+
+        run_git(&["checkout", "-b", "feat/addon"]);
+        let scss_target = concat!(
+            ".card {\n",
+            "  &__title {\n",
+            "    font-size: 18px;\n",
+            "    color: #1d1d1d;\n",
+            "    margin: 0;\n",
+            "    overflow-wrap: break-word;\n",
+            "    word-break: break-word;\n",
+            "  }\n",
+            "\n",
+            "  &__desc {\n",
+            "    font-size: 14px;\n",
+            "    color: #5e5e5e;\n",
+            "    margin: 0;\n",
+            "    overflow-wrap: break-word;\n",
+            "    word-break: break-word;\n",
+            "  }\n",
+            "}\n",
+        );
+        fs::write(repo.join("addon-package.scss"), scss_target).unwrap();
+        run_git(&["add", "."]);
+        run_git(&["commit", "-m", "add identical wrap rules to title and desc"]);
+
+        let res = pack_vdi_scripts(
+            repo,
+            &VdiOptions {
+                scope: "branch".into(),
+                base_ref: "master".into(),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        assert_eq!(res["selfTestPassed"], true);
     }
 }

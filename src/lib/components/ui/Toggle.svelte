@@ -40,23 +40,23 @@
     {disabled}
     onclick={toggle}
     class={cx(
-      'relative mt-px inline-flex h-[19px] w-8.5 shrink-0 items-center rounded-full border transition-colors',
+      'relative mt-0.5 inline-flex h-[18px] w-8 shrink-0 items-center rounded-full border transition-colors',
       checked
-        ? 'border-orchid/60 bg-gradient-to-r from-orchid to-accent shadow-[0_0_12px_-2px_var(--accent)]'
-        : 'border-line-strong bg-surface-3',
+        ? 'border-primary-bg bg-primary-bg'
+        : 'border-line bg-surface',
     )}
   >
     <span
       class={cx(
-        'inline-block size-3.5 rounded-full bg-white shadow transition-transform',
-        checked ? 'translate-x-[16px]' : 'translate-x-[2px]',
+        'inline-block size-3 rounded-full transition-transform',
+        checked ? 'translate-x-[15px] bg-primary-fg' : 'translate-x-[2px] bg-muted',
       )}
     ></span>
   </button>
   {#if label || description || children}
     <button type="button" class="min-w-0 cursor-pointer text-left" tabindex="-1" onclick={toggle} {disabled}>
-      {#if label}<span class="block text-[12.5px] leading-[19px] font-medium text-fg">{label}</span>{/if}
-      {#if description}<span class="block text-2xs text-muted">{description}</span>{/if}
+      {#if label}<span class="block text-[12px] leading-[18px] font-medium text-fg-strong">{label}</span>{/if}
+      {#if description}<span class="font-prose block text-[12.5px] text-muted">{description}</span>{/if}
       {@render children?.()}
     </button>
   {/if}

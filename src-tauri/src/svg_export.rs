@@ -79,7 +79,20 @@ static RE_HEIGHT: Lazy<Regex> =
     Lazy::new(|| Regex::new(r#"(?i)\bheight\s*=\s*["']\s*([0-9]+(?:\.[0-9]+)?)(?:px)?\s*["']"#).unwrap());
 static RE_ID_ATTR: Lazy<Regex> =
     Lazy::new(|| Regex::new(r#"\s+\bid\s*=\s*["']([^"']+)["']"#).unwrap());
-static RE_ALREADY_PREFIXED: Lazy<Regex> = Lazy::new(|| Regex::new(r"^s[0-9a-f]{8}_").unwrap());
+static RE_CANONICAL_PREFIXED: Lazy<Regex> = Lazy::new(|| Regex::new(r"^s[0-9a-f]{8}_\d+$").unwrap());
+static RE_ANY_S_PREFIX: Lazy<Regex> = Lazy::new(|| Regex::new(r"^s[0-9a-f]{8}_").unwrap());
+static RE_FLOAT_NUM: Lazy<Regex> = Lazy::new(|| Regex::new(r"-?\d+\.\d+").unwrap());
+static RE_HEX_COLOR: Lazy<Regex> = Lazy::new(|| Regex::new(r"#[0-9A-Fa-f]{3,8}\b").unwrap());
+static RE_WS_RUN: Lazy<Regex> = Lazy::new(|| Regex::new(r"\s+").unwrap());
+static RE_PATH_D_ATTR: Lazy<Regex> =
+    Lazy::new(|| Regex::new(r#"(?i)\bd\s*=\s*["']([^"']+)["']"#).unwrap());
+static RE_RENDER_ELEM: Lazy<Regex> = Lazy::new(|| {
+    Regex::new(r"(?is)<(path|rect|circle|ellipse|line|polygon|polyline|text|image)\b([^>]*)/?>").unwrap()
+});
+static RE_STROKE_ATTR: Lazy<Regex> =
+    Lazy::new(|| Regex::new(r#"(?i)\bstroke\s*=\s*["']([^"']+)["']"#).unwrap());
+static RE_FILL_ATTR: Lazy<Regex> =
+    Lazy::new(|| Regex::new(r#"(?i)\bfill\s*=\s*["']([^"']+)["']"#).unwrap());
 static RE_URL_REF: Lazy<Regex> =
     Lazy::new(|| Regex::new(r#"url\(\s*['"]?#([^)'"]+)['"]?\s*\)"#).unwrap());
 static RE_HREF_REF: Lazy<Regex> =
@@ -204,6 +217,11 @@ fn normalize_color(raw: &str) -> String {
 fn is_non_paint_value(val: &str) -> bool {
     let c = val.trim().to_ascii_lowercase();
     c.is_empty() || c == "none" || c == "transparent" || c == "inherit" || c == "currentcolor"
+}
+
+fn is_invisible_paint_value(val: &str) -> bool {
+    let c = val.trim().to_ascii_lowercase();
+    c.is_empty() || c == "none" || c == "transparent"
 }
 
 /// Apply `currentColor` replacement ONLY outside `<defs>`, `<mask>`, `<clipPath>`, `<filter>`, `<pattern>`, `<style>`.
@@ -384,24 +402,30 @@ pub fn optimize_svg(raw_svg: &str, _seed_name: &str, opts: &SvgExportOptions) ->
         }
     }
 
-    // Collect all referenced IDs (`url(#...)`, `href="#..."`, `xlink:href="#..."`, `<style>` `#id`, `aria-*`).
+    // Collect all referenced IDs in deterministic document appearance order.
     let mut referenced_ids: HashSet<String> = HashSet::new();
+    let mut referenced_order: Vec<String> = Vec::new();
     let mut protected_no_rename: HashSet<String> = HashSet::new();
+    let mut push_ref = |id: String| {
+        if !id.is_empty() && referenced_ids.insert(id.clone()) {
+            referenced_order.push(id);
+        }
+    };
     for cap in RE_URL_REF.captures_iter(&svg) {
         if let Some(id) = cap.get(1) {
-            referenced_ids.insert(id.as_str().trim().to_string());
+            push_ref(id.as_str().trim().to_string());
         }
     }
     for cap in RE_HREF_REF.captures_iter(&svg) {
         if let Some(id) = cap.get(2) {
-            referenced_ids.insert(id.as_str().trim().to_string());
+            push_ref(id.as_str().trim().to_string());
         }
     }
     for cap in RE_ARIA_REF.captures_iter(&svg) {
         if let Some(list) = cap.get(1) {
             for tok in list.as_str().split_whitespace() {
                 if !tok.is_empty() {
-                    referenced_ids.insert(tok.to_string());
+                    push_ref(tok.to_string());
                     protected_no_rename.insert(tok.to_string());
                 }
             }
@@ -411,69 +435,100 @@ pub fn optimize_svg(raw_svg: &str, _seed_name: &str, opts: &SvgExportOptions) ->
         if let Some(body) = cap.get(1) {
             for icap in RE_CSS_ID_SEL.captures_iter(body.as_str()) {
                 if let Some(id) = icap.get(1) {
-                    referenced_ids.insert(id.as_str().to_string());
+                    push_ref(id.as_str().to_string());
                     protected_no_rename.insert(id.as_str().to_string());
                 }
             }
         }
     }
 
-    // Content-only hash prefix so identical SVGs with different layer names produce identical bytes.
-    let prefix = format!("s{}_", short_content_hash(&svg));
-    let mut id_map: HashMap<String, String> = HashMap::new();
-    if opts.prefix_ids {
-        for id in &referenced_ids {
-            if protected_no_rename.contains(id) || id.starts_with(&prefix) || RE_ALREADY_PREFIXED.is_match(id) {
-                continue;
-            }
-            id_map.insert(id.clone(), format!("{prefix}{id}"));
-        }
-    }
-
-    let mut prefixed_id_count = 0usize;
-    if opts.prefix_ids || opts.remove_unused_ids {
+    // Step 1: Strip unreferenced layer IDs BEFORE computing content hash so different Figma layer names
+    // never perturb the hash.
+    if opts.remove_unused_ids {
         svg = RE_ID_ATTR
             .replace_all(&svg, |caps: &Captures| {
                 let id = caps.get(1).map(|m| m.as_str()).unwrap_or("");
                 if referenced_ids.contains(id) {
-                    if let Some(new_id) = id_map.get(id) {
-                        prefixed_id_count += 1;
-                        return format!(" id=\"{new_id}\"");
-                    }
-                    return caps.get(0).unwrap().as_str().to_string();
-                }
-                if opts.remove_unused_ids {
-                    String::new()
-                } else if opts.prefix_ids && !id.starts_with(&prefix) && !RE_ALREADY_PREFIXED.is_match(id) {
-                    prefixed_id_count += 1;
-                    format!(" id=\"{prefix}{id}\"")
-                } else {
                     caps.get(0).unwrap().as_str().to_string()
+                } else {
+                    String::new()
                 }
             })
             .into_owned();
+    }
 
-        if !id_map.is_empty() {
-            svg = RE_URL_REF
+    // Step 2: Canonicalize all non-protected referenced IDs (including Figma's random `clip0_534_15321`
+    // and legacy prefixed `s12345678_clip0_534_15321`) into sequential neutral placeholders `__k0__`, `__k1__`
+    // BEFORE hashing, so identical icons across frames produce 100% byte-identical output and hashes.
+    let mut prefixed_id_count = 0usize;
+    if opts.prefix_ids {
+        let rename_candidates: Vec<String> = referenced_order
+            .iter()
+            .filter(|id| !protected_no_rename.contains(id.as_str()))
+            .cloned()
+            .collect();
+
+        let already_canonical = !rename_candidates.is_empty()
+            && rename_candidates.iter().all(|id| RE_CANONICAL_PREFIXED.is_match(id));
+
+        if !rename_candidates.is_empty() && !already_canonical {
+            let mut placeholder_map: HashMap<String, String> = HashMap::new();
+            for (idx, id) in rename_candidates.iter().enumerate() {
+                placeholder_map.insert(id.clone(), format!("__k{idx}__"));
+            }
+
+            let mut canonical = RE_ID_ATTR
                 .replace_all(&svg, |caps: &Captures| {
+                    let id = caps.get(1).map(|m| m.as_str()).unwrap_or("");
+                    if let Some(ph) = placeholder_map.get(id) {
+                        format!(" id=\"{ph}\"")
+                    } else {
+                        caps.get(0).unwrap().as_str().to_string()
+                    }
+                })
+                .into_owned();
+            canonical = RE_URL_REF
+                .replace_all(&canonical, |caps: &Captures| {
                     let id = caps.get(1).map(|m| m.as_str()).unwrap_or("").trim();
-                    if let Some(new_id) = id_map.get(id) {
-                        format!("url(#{new_id})")
+                    if let Some(ph) = placeholder_map.get(id) {
+                        format!("url(#{ph})")
+                    } else {
+                        caps.get(0).unwrap().as_str().to_string()
+                    }
+                })
+                .into_owned();
+            canonical = RE_HREF_REF
+                .replace_all(&canonical, |caps: &Captures| {
+                    let pre = caps.get(1).map(|m| m.as_str()).unwrap_or("");
+                    let id = caps.get(2).map(|m| m.as_str()).unwrap_or("").trim();
+                    let suf = caps.get(3).map(|m| m.as_str()).unwrap_or("");
+                    if let Some(ph) = placeholder_map.get(id) {
+                        format!("{pre}#{ph}{suf}")
                     } else {
                         caps.get(0).unwrap().as_str().to_string()
                     }
                 })
                 .into_owned();
 
-            svg = RE_HREF_REF
+            let prefix = format!("s{}_", short_content_hash(&canonical));
+            for idx in 0..rename_candidates.len() {
+                let ph = format!("__k{idx}__");
+                let final_id = format!("{prefix}{idx}");
+                canonical = canonical.replace(&ph, &final_id);
+                prefixed_id_count += 1;
+            }
+            svg = canonical;
+        } else if !opts.remove_unused_ids {
+            // Prefix remaining unreferenced IDs only when remove_unused_ids is disabled
+            let prefix = format!("s{}_", short_content_hash(&svg));
+            svg = RE_ID_ATTR
                 .replace_all(&svg, |caps: &Captures| {
-                    let pre = caps.get(1).map(|m| m.as_str()).unwrap_or("");
-                    let id = caps.get(2).map(|m| m.as_str()).unwrap_or("").trim();
-                    let suf = caps.get(3).map(|m| m.as_str()).unwrap_or("");
-                    if let Some(new_id) = id_map.get(id) {
-                        format!("{pre}#{new_id}{suf}")
-                    } else {
+                    let id = caps.get(1).map(|m| m.as_str()).unwrap_or("");
+                    if referenced_ids.contains(id) || RE_ANY_S_PREFIX.is_match(id) {
                         caps.get(0).unwrap().as_str().to_string()
+                    } else {
+                        prefixed_id_count += 1;
+                        format!(" id=\"{prefix}{id}\"")
                     }
                 })
                 .into_owned();
@@ -518,6 +573,330 @@ pub fn optimize_svg(raw_svg: &str, _seed_name: &str, opts: &SvgExportOptions) ->
     }
 }
 
+/// Computes a float-jitter-tolerant, ID-agnostic canonical SHA-256 fingerprint for an SVG.
+/// Collapses identical Figma icons that differ only by random `clip0_XXX_YYY` IDs, layer names,
+/// hex color casing, whitespace, or `±0.0003px` sub-pixel coordinate jitter.
+pub fn canonical_svg_dedup_hash(svg: &str) -> String {
+    let mut s = RE_XML_DECL.replace(svg.trim(), "").into_owned();
+    s = RE_COMMENTS.replace_all(&s, "").into_owned();
+
+    // Canonicalize referenced IDs to neutral `k0`, `k1`, ... and strip unreferenced IDs
+    let mut ref_order: Vec<String> = Vec::new();
+    let mut ref_set: HashSet<String> = HashSet::new();
+    for cap in RE_URL_REF.captures_iter(&s) {
+        if let Some(id) = cap.get(1) {
+            let k = id.as_str().trim().to_string();
+            if !k.is_empty() && ref_set.insert(k.clone()) {
+                ref_order.push(k);
+            }
+        }
+    }
+    for cap in RE_HREF_REF.captures_iter(&s) {
+        if let Some(id) = cap.get(2) {
+            let k = id.as_str().trim().to_string();
+            if !k.is_empty() && ref_set.insert(k.clone()) {
+                ref_order.push(k);
+            }
+        }
+    }
+    let id_map: HashMap<String, String> = ref_order
+        .into_iter()
+        .enumerate()
+        .map(|(i, id)| (id, format!("k{i}")))
+        .collect();
+
+    s = RE_ID_ATTR
+        .replace_all(&s, |caps: &Captures| {
+            let id = caps.get(1).map(|m| m.as_str()).unwrap_or("");
+            match id_map.get(id) {
+                Some(k) => format!(" id=\"{k}\""),
+                None => String::new(),
+            }
+        })
+        .into_owned();
+    if !id_map.is_empty() {
+        s = RE_URL_REF
+            .replace_all(&s, |caps: &Captures| {
+                let id = caps.get(1).map(|m| m.as_str()).unwrap_or("").trim();
+                match id_map.get(id) {
+                    Some(k) => format!("url(#{k})"),
+                    None => caps.get(0).unwrap().as_str().to_string(),
+                }
+            })
+            .into_owned();
+        s = RE_HREF_REF
+            .replace_all(&s, |caps: &Captures| {
+                let pre = caps.get(1).map(|m| m.as_str()).unwrap_or("");
+                let id = caps.get(2).map(|m| m.as_str()).unwrap_or("").trim();
+                let suf = caps.get(3).map(|m| m.as_str()).unwrap_or("");
+                match id_map.get(id) {
+                    Some(k) => format!("{pre}#{k}{suf}"),
+                    None => caps.get(0).unwrap().as_str().to_string(),
+                }
+            })
+            .into_owned();
+    }
+
+    // Normalize hex & named white/black colors
+    s = RE_HEX_COLOR
+        .replace_all(&s, |caps: &Captures| normalize_color(caps.get(0).unwrap().as_str()))
+        .into_owned();
+    s = s
+        .replace("\"white\"", "\"#ffffff\"")
+        .replace("'white'", "\"#ffffff\"")
+        .replace("\"black\"", "\"#000000\"")
+        .replace("'black'", "\"#000000\"");
+
+    // Round floating-point coordinates to 1 decimal place (0.1px tolerance eliminates Figma float jitter)
+    s = RE_FLOAT_NUM
+        .replace_all(&s, |caps: &Captures| {
+            let raw = caps.get(0).unwrap().as_str();
+            let Ok(v) = raw.parse::<f64>() else {
+                return raw.to_string();
+            };
+            let r = (v * 10.0).round() / 10.0;
+            if r.abs() < 1e-9 {
+                "0".to_string()
+            } else if (r - r.round()).abs() < 1e-6 {
+                format!("{}", r.round() as i64)
+            } else {
+                format!("{r:.1}")
+            }
+        })
+        .into_owned();
+
+    let compact = RE_WS_RUN.replace_all(s.trim(), " ");
+    let mut hasher = Sha256::new();
+    hasher.update(compact.as_bytes());
+    hex::encode(hasher.finalize())
+}
+
+/// For strictly monochrome SVGs, returns the canonical shape hash ignoring color so Kounter can
+/// highlight icons that are identical shapes differing only by color (e.g. green vs gray arrows).
+pub fn monochrome_shape_hash(optimized_svg: &str) -> Option<String> {
+    let (cc_svg, applied) = apply_current_color_safely(optimized_svg);
+    if applied {
+        Some(canonical_svg_dedup_hash(&cc_svg))
+    } else {
+        None
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct NonAssetVerdict {
+    pub kind: &'static str,
+    pub reason: &'static str,
+}
+
+fn is_pure_circle_path_d(d: &str) -> bool {
+    let trimmed = d.trim();
+    if !(trimmed.starts_with('M') || trimmed.starts_with('m')) {
+        return false;
+    }
+    if !(trimmed.ends_with('Z') || trimmed.ends_with('z')) {
+        return false;
+    }
+    let mut c_count = 0usize;
+    for ch in trimmed.chars() {
+        if ch.is_ascii_alphabetic() {
+            match ch {
+                'M' | 'm' | 'Z' | 'z' => {}
+                'C' | 'c' => c_count += 1,
+                _ => return false,
+            }
+        }
+    }
+    c_count == 4
+}
+
+fn is_simple_triangle_path_d(d: &str) -> bool {
+    let trimmed = d.trim();
+    if !(trimmed.starts_with('M') || trimmed.starts_with('m')) {
+        return false;
+    }
+    if !(trimmed.ends_with('Z') || trimmed.ends_with('z')) {
+        return false;
+    }
+    let mut line_cmds = 0usize;
+    for ch in trimmed.chars() {
+        if ch.is_ascii_alphabetic() {
+            match ch {
+                'M' | 'm' | 'Z' | 'z' => {}
+                'L' | 'l' | 'H' | 'h' | 'V' | 'v' => line_cmds += 1,
+                _ => return false,
+            }
+        }
+    }
+    (2..=3).contains(&line_cmds)
+}
+
+/// Detects SVGs that are actually UI dividers, pure CSS dots/boxes/carets, dynamic chart curves,
+/// or large HTML text blocks that should be coded in HTML/CSS/Chart rather than exported as static `.svg`.
+pub fn classify_non_asset_svg(
+    optimized_svg: &str,
+    width: Option<f64>,
+    height: Option<f64>,
+) -> Option<NonAssetVerdict> {
+    let (parsed_w, parsed_h, _) = parse_svg_dimensions(optimized_svg);
+    let w = width.or(parsed_w).unwrap_or(0.0);
+    let h = height.or(parsed_h).unwrap_or(0.0);
+    let min_dim = w.min(h);
+    let max_dim = w.max(h);
+
+    // 1. CSS Horizontal / Vertical Divider Line (e.g. 974x1, 974x2, 1x189)
+    if min_dim > 0.0 && min_dim <= 3.5 && max_dim >= 14.0 {
+        return Some(NonAssetVerdict {
+            kind: "css-divider",
+            reason: "Đường kẻ ngang/dọc — nên code bằng CSS border",
+        });
+    }
+
+    let render_only = RE_NON_RENDER_BLOCKS.replace_all(optimized_svg, "");
+    let root_fill_none = RE_SVG_OPEN
+        .find(optimized_svg)
+        .map(|m| RE_ROOT_FILL_NONE.is_match(m.as_str()))
+        .unwrap_or(false);
+
+    let mut path_count = 0usize;
+    let mut rect_count = 0usize;
+    let mut circle_count = 0usize;
+    let mut ellipse_count = 0usize;
+    let mut line_count = 0usize;
+    let mut polygon_count = 0usize;
+    let mut polyline_count = 0usize;
+    let mut text_count = 0usize;
+    let mut image_count = 0usize;
+    let mut stroke_only_paths = 0usize;
+    let mut first_path_d: Option<String> = None;
+
+    for cap in RE_RENDER_ELEM.captures_iter(&render_only) {
+        let tag = cap.get(1).map(|m| m.as_str().to_ascii_lowercase()).unwrap_or_default();
+        let attrs = cap.get(2).map(|m| m.as_str()).unwrap_or("");
+        match tag.as_str() {
+            "path" => {
+                path_count += 1;
+                if first_path_d.is_none() {
+                    if let Some(dc) = RE_PATH_D_ATTR.captures(attrs).and_then(|c| c.get(1)) {
+                        first_path_d = Some(dc.as_str().to_string());
+                    }
+                }
+                let has_stroke = RE_STROKE_ATTR
+                    .captures(attrs)
+                    .and_then(|c| c.get(1))
+                    .map(|m| !is_invisible_paint_value(m.as_str()))
+                    .unwrap_or(false);
+                let fill_val = RE_FILL_ATTR
+                    .captures(attrs)
+                    .and_then(|c| c.get(1))
+                    .map(|m| m.as_str().trim().to_ascii_lowercase());
+                let is_unfilled = match fill_val.as_deref() {
+                    Some(v) => is_invisible_paint_value(v),
+                    None => root_fill_none,
+                };
+                if has_stroke && is_unfilled {
+                    stroke_only_paths += 1;
+                }
+            }
+            "rect" => rect_count += 1,
+            "circle" => circle_count += 1,
+            "ellipse" => ellipse_count += 1,
+            "line" => line_count += 1,
+            "polygon" => polygon_count += 1,
+            "polyline" => polyline_count += 1,
+            "text" => text_count += 1,
+            "image" => image_count += 1,
+            _ => {}
+        }
+    }
+
+    // 2. Pure CSS Rectangle / Box / Line (zero vector paths/circles/artwork)
+    if path_count == 0
+        && circle_count == 0
+        && ellipse_count == 0
+        && polygon_count == 0
+        && polyline_count == 0
+        && text_count == 0
+        && image_count == 0
+        && (rect_count + line_count) >= 1
+    {
+        return Some(NonAssetVerdict {
+            kind: "css-box",
+            reason: "Khung chữ nhật / đường thẳng đơn giản — nên code bằng HTML/CSS",
+        });
+    }
+
+    // 3. Small Pure CSS Circle / Legend Dot (<= 16px)
+    if max_dim > 0.0 && max_dim <= 16.5 && image_count == 0 && text_count == 0 {
+        if (circle_count + ellipse_count) >= 1
+            && path_count == 0
+            && rect_count == 0
+            && polygon_count == 0
+            && polyline_count == 0
+            && line_count == 0
+        {
+            return Some(NonAssetVerdict {
+                kind: "css-dot",
+                reason: "Chấm tròn đơn giản — nên code bằng CSS border-radius: 50%",
+            });
+        }
+        if path_count == 1
+            && rect_count == 0
+            && polygon_count == 0
+            && polyline_count == 0
+            && line_count == 0
+            && first_path_d.as_deref().map(is_pure_circle_path_d).unwrap_or(false)
+        {
+            return Some(NonAssetVerdict {
+                kind: "css-dot",
+                reason: "Chấm tròn đơn giản — nên code bằng CSS border-radius: 50%",
+            });
+        }
+    }
+
+    // 4. Tiny CSS Tooltip Caret Triangle (<= 14px)
+    if max_dim > 0.0
+        && max_dim <= 14.5
+        && (path_count + polygon_count) == 1
+        && rect_count == 0
+        && circle_count == 0
+        && ellipse_count == 0
+        && text_count == 0
+        && image_count == 0
+        && first_path_d.as_deref().map(is_simple_triangle_path_d).unwrap_or(false)
+    {
+        return Some(NonAssetVerdict {
+            kind: "css-caret",
+            reason: "Mũi nhọn / tam giác nhỏ — nên code bằng CSS",
+        });
+    }
+
+    // 5. Wide Dynamic Chart Data Curve (e.g. 974x42, 976x186, 843x217 stroke-only series paths)
+    if max_dim >= 220.0
+        && image_count == 0
+        && text_count == 0
+        && rect_count == 0
+        && polygon_count == 0
+        && path_count >= 1
+        && path_count <= 6
+        && stroke_only_paths == path_count
+    {
+        return Some(NonAssetVerdict {
+            kind: "chart-line",
+            reason: "Đường biểu đồ động — nên vẽ bằng thư viện Chart, không xuất SVG",
+        });
+    }
+
+    // 6. Large UI Text Card accidentally exported as SVG
+    if text_count >= 1 && max_dim >= 160.0 {
+        return Some(NonAssetVerdict {
+            kind: "html-text",
+            reason: "Chứa văn bản kích thước lớn — nên code bằng HTML/CSS",
+        });
+    }
+
+    None
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -547,15 +926,45 @@ mod tests {
         assert_eq!(res.prefixed_id_count, 2);
         assert!(!res.svg.contains(r#"id="clip0_12_34""#));
         assert!(!res.svg.contains(r#"url(#clip0_12_34)"#));
-        assert!(res.svg.contains("_clip0_12_34"));
-        assert!(res.svg.contains("_paint0_linear_12_34"));
-        // Content-hash prefix: identical SVG with different seed_name produces identical output
-        let res_other_name = optimize_svg(input, "ic_different.svg", &SvgExportOptions::default());
-        assert_eq!(res_other_name.svg, res.svg);
+        assert!(res.svg.contains("_0\""));
+        assert!(res.svg.contains("_1\""));
+        // Different Figma node IDs (`clip0_999_888`) produce 100% byte-identical output!
+        let input_other_ids = input
+            .replace("clip0_12_34", "clip0_999_888")
+            .replace("paint0_linear_12_34", "paint0_linear_999_888")
+            .replace("Layer_1", "OtherLayer");
+        let res_other_ids = optimize_svg(&input_other_ids, "ic_different.svg", &SvgExportOptions::default());
+        assert_eq!(res_other_ids.svg, res.svg);
         // Idempotent when re-run
         let res2 = optimize_svg(&res.svg, "ic_star.svg", &SvgExportOptions::default());
         assert_eq!(res2.prefixed_id_count, 0);
         assert_eq!(res2.svg, res.svg);
+    }
+
+    #[test]
+    fn dedup_hash_collapses_float_jitter_and_classifier_catches_html_css_chart_junk() {
+        let a = r##"<svg width="20" height="20" viewBox="0 0 20 20" fill="none" xmlns="http://www.w3.org/2000/svg"><path d="M7.49992 14.1667L5.83325 12.5" stroke="#1D1D1D" stroke-width="1.5"/></svg>"##;
+        let b = r##"<svg width="20" height="20" viewBox="0 0 20 20" fill="none" xmlns="http://www.w3.org/2000/svg"><path d="M7.50016 14.1665L5.8335 12.5" stroke="#1d1d1d" stroke-width="1.5"/></svg>"##;
+        assert_eq!(canonical_svg_dedup_hash(a), canonical_svg_dedup_hash(b));
+
+        // Divider 974x1 -> css-divider
+        let div_svg = r##"<svg width="974" height="1" viewBox="0 0 974 1" fill="none"><path d="M0 0.5H973.811" stroke="#EAEAEA"/></svg>"##;
+        assert_eq!(classify_non_asset_svg(div_svg, Some(974.0), Some(1.0)).map(|v| v.kind), Some("css-divider"));
+
+        // Chart curve 974x42 -> chart-line
+        let chart_svg = r##"<svg width="974" height="42" viewBox="0 0 974 42" fill="none"><path d="M0 40.5C54 40 108 23 162 23" stroke="#1570EF" stroke-width="2"/></svg>"##;
+        assert_eq!(classify_non_asset_svg(chart_svg, Some(974.0), Some(42.0)).map(|v| v.kind), Some("chart-line"));
+
+        // Concentric dot 10x10 -> css-dot
+        let dot_svg = r##"<svg width="10" height="10" viewBox="0 0 10 10" fill="none"><circle cx="5" cy="5" r="5" fill="#1DCADD"/><circle cx="5" cy="5" r="3" fill="#04C4D9"/></svg>"##;
+        assert_eq!(classify_non_asset_svg(dot_svg, Some(10.0), Some(10.0)).map(|v| v.kind), Some("css-dot"));
+
+        // Tooltip caret 8x4 -> css-caret
+        let caret_svg = r##"<svg width="8" height="4" viewBox="0 0 8 4" fill="none"><path d="M4 0L8 4L0 4L4 0Z" fill="white"/></svg>"##;
+        assert_eq!(classify_non_asset_svg(caret_svg, Some(8.0), Some(4.0)).map(|v| v.kind), Some("css-caret"));
+
+        // Real icon 20x20 -> MUST stay None (valid SVG!)
+        assert_eq!(classify_non_asset_svg(a, Some(20.0), Some(20.0)), None);
     }
 
     #[test]
@@ -614,5 +1023,18 @@ mod tests {
         assert!(res.svg.contains(r#"id="KeepMe""#));
         assert_eq!(res.width, Some(32.5));
         assert_eq!(res.height, Some(28.0));
+    }
+
+    #[test]
+    fn chart_line_remains_classified_after_current_color_transform() {
+        let chart = r##"<svg width="974" height="120" viewBox="0 0 974 120" fill="none" xmlns="http://www.w3.org/2000/svg"><path d="M1 100C200 10 400 110 973 20" stroke="#079455" stroke-width="2"/></svg>"##;
+        let opts = SvgExportOptions {
+            current_color: true,
+            ..Default::default()
+        };
+        let res = optimize_svg(chart, "img_chart.svg", &opts);
+        assert!(res.svg.contains(r#"stroke="currentColor""#));
+        let verdict = classify_non_asset_svg(&res.svg, res.width, res.height);
+        assert_eq!(verdict.map(|v| v.kind), Some("chart-line"));
     }
 }

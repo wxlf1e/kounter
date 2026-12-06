@@ -1,9 +1,14 @@
 <script lang="ts">
-  import { CircleAlert, CircleCheck } from '@lucide/svelte';
+  import { CircleCheck } from '@lucide/svelte';
   import type { VdiPackResult } from '../types';
+  import ErrorBanner from './ui/ErrorBanner.svelte';
 
-  let { result, elapsedMs, error }: { result: VdiPackResult | null; elapsedMs: number; error: string | null } =
-    $props();
+  let {
+    result,
+    elapsedMs,
+    error,
+    onretry,
+  }: { result: VdiPackResult | null; elapsedMs: number; error: string | null; onretry?: () => void } = $props();
 
   const c = $derived(result?.counts ?? {});
   const groups = $derived([
@@ -23,47 +28,44 @@
 </script>
 
 {#if error}
-  <div class="flex animate-pop-in gap-2.5 rounded-subcard border border-danger/35 bg-danger-soft p-3.5 text-[12px] text-danger" data-selectable>
-    <CircleAlert size={15} class="mt-px shrink-0" />
-    <div><b>Lỗi đóng gói:</b> {error}</div>
-  </div>
+  <ErrorBanner {error} area="Đóng gói VDI" {onretry} />
 {:else if result}
-  <div class="glass-subcard flex animate-pop-in flex-col gap-3 p-3.5">
-    <div class="flex items-start gap-2.5">
-      <span class="mt-0.5 flex size-6 shrink-0 items-center justify-center rounded-full border border-success/35 bg-success-soft text-success">
-        <CircleCheck size={13} />
+  <div class="flex flex-col gap-2 rounded-md border border-line bg-surface p-3">
+    <div class="flex items-center justify-between gap-2">
+      <span class="inline-flex items-center gap-1.5 text-[12px] font-medium text-fg-strong">
+        <CircleCheck size={13} class="shrink-0 text-success" />
+        Đã đóng gói ({elapsedMs} ms)
       </span>
-      <div class="min-w-0">
-        <p class="text-[12.5px] font-semibold text-fg-strong">Đóng gói xong ({elapsedMs} ms)</p>
-        <p class="mt-0.5 text-2xs text-muted">
-          Self-Test: <span class="font-medium text-success">{result.selfTestPassed ? 'PASS (Atomic · 7-bit ASCII · Idempotent)' : 'N/A'}</span>
-        </p>
-        {#if result.scope?.label}
-          <p class="mt-1 truncate text-2xs text-muted">
-            Phạm vi: <code class="rounded-full border border-line bg-surface px-2 py-0.5 font-mono text-lavender">{result.scope.label}</code>
-          </p>
-        {/if}
-      </div>
+      {#if result.selfTestPassed}
+        <span class="font-mono text-[10.5px] text-success">Self-test PASS</span>
+      {/if}
     </div>
-    <div class="grid grid-cols-5 gap-1.5">
-      {#each stats as s (s.label)}
-        <div class="rounded-[11px] border border-line bg-surface/75 px-2 py-2 text-center">
-          <div class={`text-[16px] font-semibold tabular-nums ${s.tone}`}>{s.value}</div>
-          <div class="truncate text-[10px] text-subtle">{s.label}</div>
-        </div>
+
+    <div class="flex flex-wrap items-center gap-x-3 gap-y-1 text-[11px] text-muted tabular-nums">
+      {#each stats.filter((s) => s.label === 'Tổng' || s.value > 0) as s (s.label)}
+        <span>{s.label}: <strong class="font-medium text-fg-strong">{s.value}</strong></span>
       {/each}
+      {#if result.scope?.label}
+        <code class="truncate font-mono text-[10.5px] text-fg">{result.scope.label}</code>
+      {/if}
     </div>
+
     {#if groups.some((g) => g.files.length > 0)}
-      <div class="max-h-[180px] overflow-auto rounded-[11px] border border-line bg-bg/75 p-2.5" data-selectable>
-        {#each groups as g (g.label)}
-          {#each g.files as f (f)}
-            <div class="flex gap-2 font-mono text-[11px] leading-5">
-              <span class="w-[112px] shrink-0 {g.tone}">{g.label}</span>
-              <span class="min-w-0 truncate text-fg/90" title={f}>{f}</span>
-            </div>
+      <details class="group border-t border-line/70 pt-1.5">
+        <summary class="cursor-pointer list-none text-[11px] text-muted select-none hover:text-fg-strong">
+          Xem danh sách {c.total ?? 0} file đã đóng gói
+        </summary>
+        <div class="mt-1.5 max-h-[150px] overflow-auto rounded-[4px] border border-line bg-bg p-2" data-selectable>
+          {#each groups as g (g.label)}
+            {#each g.files as f (f)}
+              <div class="flex gap-2 font-mono text-[10.5px] leading-5">
+                <span class="w-[96px] shrink-0 text-muted">{g.label}</span>
+                <span class="min-w-0 truncate text-fg" title={f}>{f}</span>
+              </div>
+            {/each}
           {/each}
-        {/each}
-      </div>
+        </div>
+      </details>
     {/if}
   </div>
 {/if}

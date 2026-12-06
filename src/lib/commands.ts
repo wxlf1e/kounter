@@ -1,5 +1,7 @@
 import { api } from './api';
+import { isBranchMismatch } from './gitBranchSync';
 import { chooseBrowserFiles, copyText, JSON_ACCEPT } from './native';
+import { gitStore } from './stores/git.svelte';
 import { tasks } from './stores/tasks.svelte';
 import { toasts } from './stores/toasts.svelte';
 import { ui } from './stores/ui.svelte';
@@ -34,12 +36,19 @@ export function runPlan(): void {
   if (tasks.selected && !tasks.isRunning) void tasks.run('plan');
 }
 
-export function runCode(): void {
-  if (tasks.selected && !tasks.isRunning) void tasks.run('accept-edits');
-}
-
-export function runAudit(): void {
-  if (tasks.selected && !tasks.isRunning) void tasks.auditTlnv();
+export async function runCode(): Promise<void> {
+  const task = tasks.selected;
+  if (!task || tasks.isRunning) return;
+  if (isBranchMismatch(task, gitStore.currentBranch)) {
+    const ok = await ui.confirm({
+      title: 'Đang đứng khác nhánh của Feature',
+      message: `Feature "${task.title}" gắn với nhánh "${task.gitBranch}", nhưng repo hiện đang ở nhánh "${gitStore.currentBranch}". Bạn vẫn muốn Antigravity sửa code trên nhánh "${gitStore.currentBranch}"?`,
+      confirmLabel: `Code trên ${gitStore.currentBranch}`,
+      danger: true,
+    });
+    if (!ok) return;
+  }
+  void tasks.run('accept-edits');
 }
 
 /** Builds & copies complete Figma IR + Assets + Spec prompt ready to paste directly into Antigravity. */

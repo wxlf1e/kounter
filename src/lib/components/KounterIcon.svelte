@@ -1,5 +1,5 @@
 <script lang="ts">
-  export type KounterIconName = 'figma' | 'live' | 'vdi' | 'tlgp' | 'bizflow' | 'antigravity';
+  export type KounterIconName = 'figma' | 'live' | 'bugfix' | 'code' | 'vdi' | 'tlgp' | 'bizflow' | 'antigravity';
 
   interface Props {
     name: KounterIconName;
@@ -56,6 +56,60 @@
     <circle cx="12" cy="12" r="3.2" stroke="currentColor" stroke-width="1.65" />
     <circle cx="12" cy="12" r="1.2" fill="currentColor" />
     <circle cx="18.8" cy="5.6" r="2.1" style={active ? 'fill: #ffffff;' : 'fill: var(--success, #10b981);'} />
+  </svg>
+{:else if name === 'bugfix'}
+  <!-- Custom SVG: Precision Bugfix Target & Code Graph Reticle -->
+  <svg
+    width={size}
+    height={size}
+    viewBox="0 0 24 24"
+    fill="none"
+    xmlns="http://www.w3.org/2000/svg"
+    class={className}
+    aria-hidden="true"
+  >
+    <rect
+      x="7.2"
+      y="7.8"
+      width="9.6"
+      height="11"
+      rx="4.8"
+      fill="currentColor"
+      fill-opacity={active ? '0.24' : '0.1'}
+      stroke="currentColor"
+      stroke-width="1.65"
+    />
+    <path d="M9.4 7.8C9.4 6.1 10.6 5 12 5C13.4 5 14.6 6.1 14.6 7.8" stroke="currentColor" stroke-width="1.55" stroke-linecap="round" />
+    <path d="M12 10.2V18.6" stroke="currentColor" stroke-width="1.45" stroke-linecap="round" />
+    <path d="M4.2 10.6H7.2M16.8 10.6H19.8M3.8 14.4H7.2M16.8 14.4H20.2M5.2 18L7.8 16.8M18.8 18L16.2 16.8" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" />
+    <path d="M9.2 4.8L7.6 3.2M14.8 4.8L16.4 3.2" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" />
+    <circle cx="18.6" cy="5.6" r="2" style={active ? 'fill: #ffffff;' : 'fill: var(--warning, #f59e0b);'} />
+  </svg>
+{:else if name === 'code'}
+  <!-- Custom SVG: Quick Code Workbench Editor Brackets & Cursor -->
+  <svg
+    width={size}
+    height={size}
+    viewBox="0 0 24 24"
+    fill="none"
+    xmlns="http://www.w3.org/2000/svg"
+    class={className}
+    aria-hidden="true"
+  >
+    <rect
+      x="3"
+      y="4"
+      width="18"
+      height="16"
+      rx="3"
+      fill="currentColor"
+      fill-opacity={active ? '0.24' : '0.1'}
+      stroke="currentColor"
+      stroke-width="1.65"
+    />
+    <path d="M8.8 9.2L6.2 12L8.8 14.8" stroke="currentColor" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round" />
+    <path d="M15.2 9.2L17.8 12L15.2 14.8" stroke="currentColor" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round" />
+    <path d="M13 8.4L11 15.6" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" />
   </svg>
 {:else if name === 'vdi'}
   <!-- Custom SVG: Universal Non-Destructive Shield Cube -->

@@ -73,16 +73,16 @@
     aria-label="Thông báo"
     aria-expanded={ui.notificationsOpen}
     class={cx(
-      'relative flex size-8 items-center justify-center rounded-full border transition-colors duration-150',
+      'relative flex size-7 items-center justify-center rounded-md border transition-colors',
       ui.notificationsOpen
-        ? 'border-accent/50 bg-accent-soft text-fg-strong shadow-[0_0_16px_-4px_var(--glass-glow)]'
-        : 'border-line bg-surface-2/80 text-muted hover:border-line-strong hover:bg-surface-3/70 hover:text-fg-strong',
+        ? 'border-line-strong bg-surface-2 text-fg-strong'
+        : 'border-transparent text-muted hover:bg-surface-2 hover:text-fg-strong',
     )}
   >
-    <Bell size={14} strokeWidth={1.85} />
+    <Bell size={13} strokeWidth={1.85} />
     {#if notifications.unreadCount > 0}
       <span
-        class="absolute -top-0.5 -right-0.5 flex h-4 min-w-4 items-center justify-center rounded-full bg-accent px-1 text-[9.5px] font-bold text-white shadow-[0_0_12px_var(--glass-glow)] tabular-nums"
+        class="absolute -top-0.5 -right-0.5 flex h-3.5 min-w-3.5 items-center justify-center rounded-full bg-fg-strong px-1 text-[9px] font-bold text-bg tabular-nums"
       >
         {notifications.unreadCount > 9 ? '9+' : notifications.unreadCount}
       </span>
@@ -97,11 +97,11 @@
       tabindex="-1"
       class="glass-popover absolute top-full right-0 z-50 mt-2.5 flex w-[360px] max-w-[90vw] animate-pop-in flex-col overflow-hidden focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent/60"
     >
-      <header class="flex items-center justify-between border-b border-line px-4 py-3">
+      <header class="flex items-center justify-between border-b border-line px-4 py-2.5">
         <div class="flex items-center gap-2">
-          <span class="text-[13px] font-semibold tracking-tight text-fg-strong">Thông báo</span>
+          <span class="font-title text-[14px] text-fg-strong">Thông báo</span>
           {#if notifications.unreadCount > 0}
-            <span class="rounded-full bg-accent-soft px-2 py-0.5 text-[10.5px] font-semibold text-orchid tabular-nums">
+            <span class="rounded-[4px] border border-line bg-bg px-1.5 py-0.5 text-[10px] text-fg-strong tabular-nums">
               {notifications.unreadCount} mới
             </span>
           {/if}

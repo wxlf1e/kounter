@@ -30,10 +30,15 @@ pub struct RunOptions {
     /// Auxiliary runs (`audit-tlnv`, `git-review`, `tlgp-run`) set this to `false` so they do
     /// not clobber the main feature coding conversation.
     pub persist_conversation: bool,
+    /// When `true` and `followup_prompt` is non-empty on a fresh session, send a concise
+    /// direct-chat prompt instead of compiling the full Figma-to-Code + TLNV mega-prompt.
+    pub direct_chat: bool,
     pub custom_prompt: Option<String>,
     pub followup_prompt: String,
     pub screen_ids: Option<Value>,
     pub extra_add_dirs: Vec<String>,
+    /// Optional multimodal images (`[{ mimeType, base64 }]`) sent natively via ACP `session/prompt`.
+    pub images: Vec<crate::acp::PromptImage>,
     pub on_close: Option<OnClose>,
 }
 
@@ -46,10 +51,12 @@ impl Default for RunOptions {
             auto_approve: None,
             reset_conversation: false,
             persist_conversation: true,
+            direct_chat: false,
             custom_prompt: None,
             followup_prompt: String::new(),
             screen_ids: None,
             extra_add_dirs: Vec::new(),
+            images: Vec::new(),
             on_close: None,
         }
     }
@@ -63,6 +70,36 @@ impl RunOptions {
             .get("persistConversation")
             .map(|x| js::truthy(Some(x)))
             .unwrap_or(true);
+        let images = v
+            .get("images")
+            .and_then(Value::as_array)
+            .map(|arr| {
+                arr.iter()
+                    .filter_map(|item| {
+                        let base64 = item
+                            .get("base64")
+                            .or_else(|| item.get("data"))
+                            .and_then(Value::as_str)
+                            .unwrap_or("")
+                            .trim();
+                        if base64.is_empty() {
+                            return None;
+                        }
+                        let mime = item
+                            .get("mimeType")
+                            .or_else(|| item.get("mime"))
+                            .and_then(Value::as_str)
+                            .unwrap_or("image/png")
+                            .trim();
+                        Some(crate::acp::PromptImage {
+                            mime_type: if mime.is_empty() { "image/png".into() } else { mime.into() },
+                            base64_data: base64.into(),
+                        })
+                    })
+                    .take(8)
+                    .collect::<Vec<_>>()
+            })
+            .unwrap_or_default();
         RunOptions {
             mode: v.get("mode").cloned(),
             model: v.get("model").cloned(),
@@ -70,6 +107,7 @@ impl RunOptions {
             auto_approve: v.get("autoApprove").cloned(),
             reset_conversation: js::truthy(v.get("resetConversation")),
             persist_conversation,
+            direct_chat: js::truthy(v.get("directChat")),
             custom_prompt: if js::truthy(custom) { custom.map(js::to_string) } else { None },
             followup_prompt: js::or_str(v.get("followupPrompt"), ""),
             screen_ids: v.get("screenIds").cloned(),
@@ -78,6 +116,7 @@ impl RunOptions {
                 .and_then(Value::as_array)
                 .map(|a| a.iter().filter(|x| js::truthy(Some(x))).map(js::to_string).collect())
                 .unwrap_or_default(),
+            images,
             on_close: None,
         }
     }
@@ -903,8 +942,41 @@ impl RunCtx {
         }
         let success = self.run.get("status").and_then(Value::as_str) == Some("SUCCESS");
 
+        let run_id_for_ckpt = self.run_id.clone();
+        let pre_tree_opt = self
+            .run
+            .pointer("/checkpoint/preTree")
+            .and_then(Value::as_str)
+            .map(str::to_string);
+        let rp_for_ckpt = js::trim_str(fallback_task.get("repoPath"));
+        if let Some(pre_tree) = pre_tree_opt {
+            if !rp_for_ckpt.is_empty() && Path::new(&rp_for_ckpt).is_dir() {
+                let tid_c = self.task_id.clone();
+                if let Ok(Ok(post_val)) = tokio::task::spawn_blocking(move || {
+                    crate::checkpoint::capture_post_prompt_checkpoint(
+                        Path::new(&rp_for_ckpt),
+                        &tid_c,
+                        &run_id_for_ckpt,
+                        &pre_tree,
+                    )
+                })
+                .await
+                {
+                    if let (Some(dst), Some(src)) = (
+                        self.run.get_mut("checkpoint").and_then(Value::as_object_mut),
+                        post_val.as_object(),
+                    ) {
+                        for (k, v) in src {
+                            dst.insert(k.clone(), v.clone());
+                        }
+                    }
+                }
+            }
+        }
+
         let state = self.state.clone();
-        let guard = state.task_lock.lock().await;
+        let task_mu = state.task_lock_for(&self.task_id);
+        let guard = task_mu.lock().await;
         let mut task = match read_task(&state.tasks_dir, &self.task_id) {
             Ok(Some(t)) => t,
             // Task deleted during the run: nothing to persist.
@@ -965,6 +1037,25 @@ impl RunCtx {
     }
 }
 
+/// Lightweight prompt for direct chat & cross-feature Q&A turns on a fresh conversation,
+/// avoiding dumping the full Figma-to-Code + TLNV spec when the user just wants to chat.
+fn build_direct_chat_prompt(task: &Value, mode_s: &str, followup: &str) -> String {
+    let title = js::or_str(task.get("title"), "Feature");
+    let repo = js::trim_str(task.get("repoPath"));
+    let is_plan = mode_s == "plan";
+    let mode_reminder = if is_plan {
+        "<mode_reminder mode=\"plan\">\nDo NOT edit any source file in this turn — analyze, explain, or propose a plan for user approval. Respond concisely in Vietnamese.\n</mode_reminder>"
+    } else {
+        "<mode_reminder mode=\"code\">\nInspect the relevant files in the workspace before editing. After any code edit, verify type-check/build when appropriate. Respond concisely in Vietnamese.\n</mode_reminder>"
+    };
+    let mut header = format!("<kounter_context feature=\"{title}\"");
+    if !repo.is_empty() {
+        header.push_str(&format!(" repo=\"{repo}\""));
+    }
+    header.push_str(" />");
+    [header.as_str(), "", followup.trim(), "", mode_reminder].join("\n")
+}
+
 /// Port of `startAgyRun(task, options)`. Mutates + saves `task`, spawns `agy` and returns `{ runId }`.
 /// Caller should hold `state.task_lock`.
 pub fn start_agy_run(state: &Arc<AppState>, task: &mut Value, opts: RunOptions) -> Result<Value> {
@@ -1011,6 +1102,15 @@ pub fn start_agy_run(state: &Arc<AppState>, task: &mut Value, opts: RunOptions) 
 
     let prompt = match &opts.custom_prompt {
         Some(p) => p.clone(),
+        None if opts.direct_chat && !opts.followup_prompt.trim().is_empty() => {
+            if !reset && js::truthy(task.get("conversationId")) {
+                let mut prompt_task = task.clone();
+                obj_mut(&mut prompt_task).insert("mode".into(), mode.clone());
+                crate::prompts::build_agent_prompt(&tasks_dir, &prompt_task, &opts.followup_prompt, opts.screen_ids.as_ref())?
+            } else {
+                build_direct_chat_prompt(task, &js::to_string(&mode), &opts.followup_prompt)
+            }
+        }
         None => {
             // Pass effective mode in a lightweight overlay if task.mode wasn't overwritten.
             let mut prompt_task = task.clone();
@@ -1041,19 +1141,32 @@ pub fn start_agy_run(state: &Arc<AppState>, task: &mut Value, opts: RunOptions) 
             (fp, fb)
         });
 
-    let args = build_provider_args(
-        &provider,
-        &repo_path,
-        &tdir,
-        &extra_dirs,
-        &mode_s,
-        model.as_ref(),
-        effort.as_ref(),
-        conversation_id.as_ref(),
-        auto_approve.as_ref(),
-        &settings.custom_agent_args,
-        &prompt,
-    );
+    let use_acp = provider == "agy" && crate::acp::effective_agy_transport(&settings.agy_transport) == "acp";
+
+    let mut args = if use_acp {
+        Vec::new()
+    } else {
+        build_provider_args(
+            &provider,
+            &repo_path,
+            &tdir,
+            &extra_dirs,
+            &mode_s,
+            model.as_ref(),
+            effort.as_ref(),
+            conversation_id.as_ref(),
+            auto_approve.as_ref(),
+            &settings.custom_agent_args,
+            &prompt,
+        )
+    };
+    if !use_acp && provider == "agy" && settings.agy_sandbox {
+        args.push("--sandbox".into());
+    }
+    if !use_acp && provider == "agy" && !settings.agy_agent.trim().is_empty() {
+        args.push("--agent".into());
+        args.push(settings.agy_agent.trim().to_string());
+    }
 
     let run_id = format!("run-{}", js::base36(js::now_ms()));
     let user_message = if !opts.followup_prompt.trim().is_empty() {
@@ -1074,9 +1187,17 @@ pub fn start_agy_run(state: &Arc<AppState>, task: &mut Value, opts: RunOptions) 
     } else {
         format!("Dựng giao diện & code chuẩn 100% Figma cho Feature \"{}\"", js::or_str(task.get("title"), "Feature"))
     };
+    let transport_label = if use_acp { "acp" } else { "headless" };
+    let pre_checkpoint = crate::checkpoint::capture_pre_prompt_checkpoint(
+        Path::new(&repo_path),
+        &task_id,
+        &run_id,
+    )
+    .unwrap_or(Value::Null);
     let run_record = json!({
         "runId": run_id,
         "agentProvider": provider,
+        "transport": transport_label,
         "mode": mode,
         "startedAt": util::now_iso(),
         "status": "running",
@@ -1085,17 +1206,63 @@ pub fn start_agy_run(state: &Arc<AppState>, task: &mut Value, opts: RunOptions) 
         "promptPreview": js::slice_utf16(&prompt, 800),
         "responseText": "",
         "events": [],
+        "checkpoint": pre_checkpoint,
     });
 
     obj_mut(task).insert("status".into(), json!("running"));
     let mut runs: Vec<Value> = task.get("runs").and_then(Value::as_array).cloned().unwrap_or_default();
     if runs.len() > 9 {
-        runs.drain(..runs.len() - 9);
+        let drained = runs.len() - 9;
+        runs.drain(..drained);
+        if let Some(start_idx) = task.get("chatSessionStartIdx").and_then(Value::as_u64) {
+            let next_idx = (start_idx as usize).saturating_sub(drained);
+            obj_mut(task).insert("chatSessionStartIdx".into(), json!(next_idx));
+        }
+    }
+    if reset && opts.persist_conversation {
+        obj_mut(task).insert("chatSessionStartIdx".into(), json!(runs.len()));
     }
     runs.push(run_record.clone());
     obj_mut(task).insert("runs".into(), Value::Array(runs));
     write_task(&tasks_dir, task)?;
     state.broadcast("task-updated", task.clone());
+
+    if use_acp {
+        let mut add_dirs = vec![tdir.clone()];
+        add_dirs.extend(extra_dirs);
+        let saved_cid = conversation_id
+            .as_ref()
+            .filter(|v| js::truthy(Some(v)))
+            .map(js::to_string);
+        let model_opt = model.as_ref().filter(|v| js::truthy(Some(v))).map(js::to_string);
+        let effort_opt = effort.as_ref().filter(|v| js::truthy(Some(v))).map(js::to_string);
+        let acp_req = crate::acp::AcpTurnRequest {
+            state: state.clone(),
+            task_id: task_id.clone(),
+            run_id: run_id.clone(),
+            repo_path: repo_path.clone(),
+            mode: mode_s,
+            model: model_opt,
+            effort: effort_opt,
+            reset_conversation: reset,
+            saved_conversation_id: saved_cid,
+            persist_conversation: opts.persist_conversation,
+            prompt,
+            images: opts.images,
+            run_record,
+            fallback_task: task.clone(),
+            on_close: opts.on_close,
+        };
+        state.acp_manager.dispatch_turn(
+            &agent_bin,
+            add_dirs,
+            js::truthy(auto_approve.as_ref()),
+            settings.agy_sandbox,
+            settings.agy_agent.clone(),
+            acp_req,
+        )?;
+        return Ok(json!({ "runId": run_id, "agentProvider": provider, "transport": "acp" }));
+    }
 
     let mut ctx = RunCtx {
         state: state.clone(),
@@ -1498,5 +1665,27 @@ mod tests {
     fn signal_names() {
         assert_eq!(signal_name(15), "SIGTERM");
         assert_eq!(signal_name(9), "SIGKILL");
+    }
+
+    #[test]
+    fn direct_chat_options_and_prompt() {
+        let opts = RunOptions::from_value(&json!({
+            "mode": "plan",
+            "followupPrompt": "Giải thích luồng diff git",
+            "directChat": true,
+            "resetConversation": true
+        }));
+        assert!(opts.direct_chat);
+        assert!(opts.reset_conversation);
+        let task = json!({ "title": "VDI Pack", "repoPath": "/tmp/demo-repo" });
+        let plan_prompt = build_direct_chat_prompt(&task, "plan", "Giải thích luồng diff git");
+        assert!(plan_prompt.contains("VDI Pack"));
+        assert!(plan_prompt.contains("Giải thích luồng diff git"));
+        assert!(plan_prompt.contains("mode=\"plan\""));
+        assert!(!plan_prompt.contains("THIET KE FIGMA"));
+
+        let code_prompt = build_direct_chat_prompt(&task, "accept-edits", "Sửa bug nút lưu");
+        assert!(code_prompt.contains("mode=\"code\""));
+        assert!(code_prompt.contains("Sửa bug nút lưu"));
     }
 }

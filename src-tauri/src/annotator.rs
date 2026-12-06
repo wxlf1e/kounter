@@ -251,7 +251,8 @@ pub async fn launch_annotator_fast(state: Arc<AppState>, task: Value, options: &
                     m.remove(&task_id);
                 }
             }
-            let _guard = state.task_lock.lock().await;
+            let task_mu = state.task_lock_for(&task_id);
+            let _guard = task_mu.lock().await;
             if let Ok(Some(mut latest)) = read_task(&state.tasks_dir, &task_id) {
                 if latest.get("tlgpAnnotatorUrl").and_then(Value::as_str) == Some(url.as_str()) {
                     obj_mut(&mut latest).insert("tlgpAnnotatorUrl".into(), json!(""));
@@ -301,7 +302,8 @@ pub async fn launch_annotator_fast(state: Arc<AppState>, task: Value, options: &
         bail!("Annotator thoat som: {tail}");
     }
 
-    let _guard = state.task_lock.lock().await;
+    let task_mu = state.task_lock_for(&task_id);
+    let _guard = task_mu.lock().await;
     let mut saved = read_task(&tasks_dir, &task_id)?.unwrap_or(task);
     obj_mut(&mut saved).insert("tlgpAnnotatorUrl".into(), json!(url));
     write_task(&tasks_dir, &mut saved)?;

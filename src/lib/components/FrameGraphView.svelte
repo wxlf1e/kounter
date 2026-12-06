@@ -1,24 +1,25 @@
 <script lang="ts">
-  import type { Snippet } from 'svelte';
   import {
-    AlertCircle,
+    AlertTriangle,
+    Box,
     Check,
-    Component,
     EyeOff,
     ImageOff,
     Layers,
     Maximize2,
+    Minus,
     Monitor,
     Network,
     Pencil,
+    Plus,
     RotateCcw,
     Share2,
     Smartphone,
+    Wand,
     X,
     Zap,
-    ZoomIn,
-    ZoomOut,
   } from '@lucide/svelte';
+  import { tick } from 'svelte';
   import { taskFileUrl } from '../api';
   import {
     effectiveFrameRole,
@@ -28,18 +29,20 @@
   } from '../frameTree';
   import type { Screen } from '../types';
   import { cx, screenSize } from '../utils';
+  import Button from './ui/Button.svelte';
+  import Select, { type SelectOption } from './ui/Select.svelte';
 
   interface Props {
     taskId: string;
     taskTitle: string;
     screens: Screen[];
     selectedFrameId: string | null;
+    clustering?: boolean;
     onselect: (frameId: string) => void;
     onzoom: (frameId: string) => void;
     onrenameScreen: (oldScreenName: string, newScreenName: string) => void;
-    inspector?: Snippet;
-    showInspector?: boolean;
-    oncloseInspector?: () => void;
+    onclearScreenGroup?: (screenName: string) => void;
+    onautocluster?: () => void;
   }
 
   let {
@@ -47,12 +50,12 @@
     taskTitle,
     screens,
     selectedFrameId,
+    clustering = false,
     onselect,
     onzoom,
     onrenameScreen,
-    inspector,
-    showInspector = false,
-    oncloseInspector,
+    onclearScreenGroup,
+    onautocluster,
   }: Props = $props();
 
   type GraphCategory = 'screen' | 'shared' | 'unassigned' | 'reference';
@@ -97,30 +100,31 @@
     highlighted: boolean;
   }
 
-  const COL0_X = 36;
-  const ROOT_W = 250;
-  const ROOT_H = 128;
+  const COL0_X = 32;
+  const ROOT_W = 228;
+  const ROOT_H = 114;
 
-  const COL1_X = 358;
-  const GROUP_W = 290;
-  const GROUP_H = 104;
+  const COL1_X = 320;
+  const GROUP_W = 276;
+  const GROUP_H = 94;
 
-  const COL2_X = 732;
-  const CHILD_W = 368;
-  const COL3_X = 1172;
-  const SUB_W = 332;
-  const STATE_NODE_H = 86;
-  const COMP_NODE_H = 104;
+  const COL2_X = 668;
+  const CHILD_W = 340;
+  const COL3_X = 1072;
+  const SUB_W = 312;
+  const STATE_NODE_H = 80;
+  const COMP_NODE_H = 96;
 
-  const CHILD_GAP = 14;
-  const SUB_GAP = 12;
-  const GROUP_GAP = 34;
-  const TOP_PAD = 36;
-  const BOTTOM_PAD = 56;
-  const RIGHT_PAD = 56;
+  const CHILD_GAP = 12;
+  const SUB_GAP = 10;
+  const GROUP_GAP = 28;
+  const TOP_PAD = 32;
+  const BOTTOM_PAD = 48;
+  const RIGHT_PAD = 48;
 
-  let graphFilter = $state<string>('all'); // 'all' | `screen:${key}` | 'shared' | 'unassigned' | 'reference'
-  let zoom = $state<number>(0.92);
+  let graphFilter = $state<string>('all');
+  let zoom = $state<number>(0.9);
+  let hasAutoFit = $state(false);
   let viewportEl = $state<HTMLDivElement | null>(null);
   let dragging = $state(false);
   let dragStartX = 0;
@@ -212,14 +216,54 @@
     };
   });
 
+  const filterOptions = $derived.by<SelectOption[]>(() => {
+    const opts: SelectOption[] = [{ value: 'all', label: `Tất cả (${screens.length} frame)` }];
+    groupedRaw.named.forEach((g, idx) => {
+      opts.push({
+        value: `screen:${g.key}`,
+        label: `Màn ${idx + 1}: ${g.screenName}`,
+        hint: `${g.stateFrames.length + g.componentFrames.length} frame`,
+      });
+    });
+    if (groupedRaw.sharedFrames.length > 0) {
+      opts.push({
+        value: 'shared',
+        label: 'Component dùng chung',
+        hint: `${groupedRaw.sharedFrames.length} frame`,
+      });
+    }
+    if (groupedRaw.unassignedFrames.length > 0) {
+      opts.push({
+        value: 'unassigned',
+        label: 'Chưa đặt tên màn hình',
+        hint: `${groupedRaw.unassignedFrames.length} frame`,
+      });
+    }
+    if (groupedRaw.referenceFrames.length > 0) {
+      opts.push({
+        value: 'reference',
+        label: 'Chỉ tham khảo',
+        hint: `${groupedRaw.referenceFrames.length} frame`,
+      });
+    }
+    return opts;
+  });
+
+  // Reset invalid filter if screens change
+  $effect(() => {
+    if (graphFilter !== 'all' && !filterOptions.some((o) => o.value === graphFilter)) {
+      graphFilter = 'all';
+    }
+  });
+
   function bezierPath(x1: number, y1: number, x2: number, y2: number): string {
-    const dx = Math.max(48, (x2 - x1) * 0.52);
+    const dx = Math.max(40, (x2 - x1) * 0.5);
     return `M ${x1} ${y1} C ${x1 + dx} ${y1}, ${x2 - dx} ${y2}, ${x2} ${y2}`;
   }
 
   function childHeightFor(frame: Screen, kind: ChildKind): number {
     if (kind === 'component' || kind === 'shared') {
-      return frame.displayCondition?.trim() ? COMP_NODE_H : STATE_NODE_H + 8;
+      return frame.displayCondition?.trim() ? COMP_NODE_H : STATE_NODE_H + 6;
     }
     return STATE_NODE_H;
   }
@@ -390,7 +434,7 @@
       addGroupBlock({
         key: 'reference',
         category: 'reference',
-        label: 'Chỉ tham khảo (bỏ qua code)',
+        label: 'Chỉ tham khảo',
         routeHint: '',
         primaryFrame: groupedRaw.referenceFrames[0] ?? null,
         stateCount: groupedRaw.referenceFrames.length,
@@ -399,10 +443,9 @@
       });
     }
 
-    const totalH = Math.max(460, curY - GROUP_GAP + BOTTOM_PAD);
+    const totalH = Math.max(420, curY - GROUP_GAP + BOTTOM_PAD);
     const totalW = hasSubNodes ? COL3_X + SUB_W + RIGHT_PAD : COL2_X + CHILD_W + RIGHT_PAD;
 
-    // Position Feature Root Hub nicely aligned near upper-middle of groups
     let rootY = TOP_PAD;
     if (groups.length > 0) {
       const firstMid = groups[0].y + groups[0].h / 2;
@@ -462,7 +505,6 @@
           highlighted: chSelected,
         });
 
-        // COL 2 -> COL 3 edges (Component -> Nested Component Sub-States)
         const chOutX = ch.x + ch.w;
         const chOutY = ch.y + ch.h / 2;
         for (const sub of ch.subNodes) {
@@ -499,40 +541,36 @@
     }).length,
   );
 
+  // LearnHarness CSS-variable edge colors (100% theme-aware across all 11 light & dark themes)
   function edgeStrokeColor(tone: LayoutEdge['tone'], highlighted: boolean): string {
-    if (tone === 'screen') return highlighted ? '#a78bfa' : 'rgba(139, 92, 246, 0.58)';
-    if (tone === 'state') return highlighted ? '#f472b6' : 'rgba(232, 121, 249, 0.52)';
-    if (tone === 'component') return highlighted ? '#818cf8' : 'rgba(99, 102, 241, 0.58)';
-    if (tone === 'responsive') return highlighted ? '#fbbf24' : 'rgba(245, 158, 11, 0.58)';
-    if (tone === 'shared') return highlighted ? '#34d399' : 'rgba(16, 185, 129, 0.58)';
-    if (tone === 'unassigned') return highlighted ? '#fbbf24' : 'rgba(245, 158, 11, 0.48)';
-    return highlighted ? '#94a3b8' : 'rgba(148, 163, 184, 0.35)';
+    if (highlighted) return 'var(--fg-strong)';
+    if (tone === 'shared') return 'var(--success)';
+    if (tone === 'unassigned' || tone === 'responsive') return 'var(--warning)';
+    if (tone === 'reference') return 'var(--line)';
+    return 'var(--line-strong)';
   }
 
-  function childAccentCls(kind: ChildKind, selected: boolean): string {
+  function childCardCls(kind: ChildKind, selected: boolean): string {
     if (selected) {
-      return 'border-accent bg-accent-soft/85 shadow-[0_0_0_2px_var(--accent),0_12px_32px_rgba(99,102,241,0.28)]';
-    }
-    if (kind === 'component') {
-      return 'border-indigo/50 bg-[#12162a]/92 hover:border-indigo shadow-[0_8px_24px_rgba(0,0,0,0.34)]';
+      return 'border-fg-strong bg-surface-2';
     }
     if (kind === 'shared') {
-      return 'border-success/50 bg-[#0d1e1b]/92 hover:border-success shadow-[0_8px_24px_rgba(0,0,0,0.34)]';
+      return 'border-success/45 bg-surface hover:border-success';
     }
-    if (kind === 'responsive' || kind === 'unassigned') {
-      return 'border-warning/45 bg-[#1e1810]/92 hover:border-warning shadow-[0_8px_24px_rgba(0,0,0,0.34)]';
+    if (kind === 'unassigned' || kind === 'responsive') {
+      return 'border-warning/45 bg-surface hover:border-warning';
     }
     if (kind === 'reference') {
-      return 'border-line bg-surface-2/80 opacity-75 hover:opacity-100';
+      return 'border-line bg-surface/65 opacity-75 hover:opacity-100';
     }
-    return 'border-fuchsia/40 bg-[#181224]/92 hover:border-fuchsia/80 shadow-[0_8px_24px_rgba(0,0,0,0.34)]';
+    return 'border-line bg-surface hover:border-line-strong hover:bg-surface-2/40';
   }
 
-  function groupHeaderCls(category: GraphCategory): string {
-    if (category === 'shared') return 'border-success/55 bg-gradient-to-br from-[#0e2620] to-[#0c1518]';
-    if (category === 'unassigned') return 'border-dashed border-warning/60 bg-gradient-to-br from-[#271d0f] to-[#141114]';
-    if (category === 'reference') return 'border-line bg-surface-2/85 opacity-80';
-    return 'border-accent/60 bg-gradient-to-br from-[#1d1638] to-[#111528] shadow-[0_10px_30px_rgba(99,102,241,0.18)]';
+  function groupCardCls(category: GraphCategory): string {
+    if (category === 'shared') return 'border-success/50 bg-surface';
+    if (category === 'unassigned') return 'border-dashed border-warning/60 bg-surface';
+    if (category === 'reference') return 'border-line bg-surface/65 opacity-80';
+    return 'border-line-strong bg-surface';
   }
 
   function zoomFit(): void {
@@ -541,12 +579,19 @@
       return;
     }
     const availW = Math.max(320, viewportEl.clientWidth - 28);
-    const fit = Math.min(1.05, Math.max(0.55, availW / graphLayout.totalW));
+    const fit = Math.min(1, Math.max(0.55, availW / graphLayout.totalW));
     zoom = Math.round(fit * 100) / 100;
   }
 
+  $effect(() => {
+    if (!hasAutoFit && viewportEl && graphLayout.totalW > 0) {
+      hasAutoFit = true;
+      void tick().then(() => zoomFit());
+    }
+  });
+
   function stepZoom(delta: number): void {
-    zoom = Math.min(1.4, Math.max(0.5, Math.round((zoom + delta) * 100) / 100));
+    zoom = Math.min(1.4, Math.max(0.45, Math.round((zoom + delta) * 100) / 100));
   }
 
   function onCanvasWheel(e: WheelEvent): void {
@@ -592,88 +637,53 @@
 
 <svelte:window onmousemove={onWindowMouseMove} onmouseup={onWindowMouseUp} />
 
-<div class="flex min-h-0 flex-1 flex-col overflow-hidden">
-  <!-- Graph Toolbar: Filter pills + Legend + Zoom Controls -->
-  <div class="flex shrink-0 flex-wrap items-center justify-between gap-2 border-b border-line/80 bg-surface-2/40 px-4 py-2">
-    <div class="flex flex-wrap items-center gap-1">
-      <button
-        type="button"
-        onclick={() => (graphFilter = 'all')}
-        class={cx(
-          'rounded-full border px-2.5 py-0.5 text-[11px] font-medium transition-colors',
-          graphFilter === 'all' ? 'glass-seg-active' : 'border-line bg-surface text-muted hover:text-fg-strong',
-        )}
-      >
-        Tất cả ({screens.length})
-      </button>
+<div class="flex min-h-0 flex-1 flex-col overflow-hidden bg-bg">
+  <!-- Single 1-Line LearnHarness Graph Toolbar -->
+  <div class="flex h-10 shrink-0 items-center justify-between gap-2 border-b border-line bg-surface/35 px-3.5">
+    <div class="flex min-w-0 flex-1 items-center gap-2">
+      <Select
+        inputSize="sm"
+        class="min-w-[160px] max-w-[260px]"
+        minMenuWidth={240}
+        ariaLabel="Lọc sơ đồ theo màn hình"
+        options={filterOptions}
+        value={graphFilter}
+        onvaluechange={(val) => (graphFilter = val)}
+      />
 
-      {#each groupedRaw.named as g, idx (g.key)}
-        {@const fk = `screen:${g.key}`}
-        <button
-          type="button"
-          onclick={() => (graphFilter = fk)}
-          class={cx(
-            'max-w-[200px] truncate rounded-full border px-2.5 py-0.5 text-[11px] font-medium transition-colors',
-            graphFilter === fk ? 'glass-seg-active' : 'border-line bg-surface text-muted hover:text-fg-strong',
-          )}
-          title={g.screenName}
-        >
-          Màn {idx + 1}: {g.screenName} ({g.stateFrames.length + g.componentFrames.length})
-        </button>
-      {/each}
-
-      {#if groupedRaw.sharedFrames.length > 0}
-        <button
-          type="button"
-          onclick={() => (graphFilter = 'shared')}
-          class={cx(
-            'rounded-full border px-2.5 py-0.5 text-[11px] font-medium transition-colors',
-            graphFilter === 'shared'
-              ? 'border-success bg-success-soft text-success'
-              : 'border-success/35 bg-success-soft/40 text-success hover:border-success',
-          )}
-        >
-          ♻️ Dùng chung ({groupedRaw.sharedFrames.length})
-        </button>
-      {/if}
-
-      {#if groupedRaw.unassignedFrames.length > 0}
-        <button
-          type="button"
-          onclick={() => (graphFilter = 'unassigned')}
-          class={cx(
-            'rounded-full border px-2.5 py-0.5 text-[11px] font-medium transition-colors',
-            graphFilter === 'unassigned'
-              ? 'border-warning bg-warning-soft text-warning'
-              : 'border-warning/40 bg-warning-soft/45 text-warning hover:border-warning',
-          )}
-        >
-          ⚠️ Chưa đặt tên màn ({groupedRaw.unassignedFrames.length})
-        </button>
+      {#if onautocluster && screens.length >= 2}
+        <Button size="xs" variant="soft" icon={Wand} loading={clustering} onclick={onautocluster}>
+          Tự gom nhóm
+        </Button>
       {/if}
     </div>
 
-    <div class="flex items-center gap-2">
-      <!-- Legend -->
-      <div class="hidden items-center gap-2.5 text-[10.5px] text-muted xl:flex">
-        <span class="inline-flex items-center gap-1"><span class="size-2 rounded-full bg-accent"></span>Màn hình</span>
-        <span class="inline-flex items-center gap-1"><span class="size-2 rounded-full bg-fuchsia"></span>Trạng thái</span>
-        <span class="inline-flex items-center gap-1"><span class="size-2 rounded-full bg-indigo"></span>Component</span>
-        <span class="inline-flex items-center gap-1"><span class="size-2 rounded-full bg-success"></span>Dùng chung</span>
+    <div class="flex shrink-0 items-center gap-3">
+      <!-- Subtle Architectural Legend -->
+      <div class="hidden items-center gap-3 text-[10.5px] text-muted xl:flex">
+        <span class="inline-flex items-center gap-1.5">
+          <span class="size-2 rounded-[2px] border border-line-strong bg-surface-2"></span>Màn / Trạng thái
+        </span>
+        <span class="inline-flex items-center gap-1.5">
+          <span class="size-2 rounded-[2px] bg-success"></span>Dùng chung
+        </span>
+        <span class="inline-flex items-center gap-1.5">
+          <span class="size-2 rounded-[2px] bg-warning"></span>Chưa đặt tên
+        </span>
       </div>
 
-      <!-- Zoom controls -->
-      <div class="inline-flex items-center rounded-full border border-line bg-surface px-1 py-0.5">
+      <!-- Flat Zoom Controls -->
+      <div class="inline-flex items-center rounded-[5px] border border-line bg-bg p-0.5">
         <button
           type="button"
           onclick={() => stepZoom(-0.1)}
           title="Thu nhỏ sơ đồ"
           aria-label="Thu nhỏ sơ đồ"
-          class="flex size-6 items-center justify-center rounded-full text-muted hover:bg-surface-2 hover:text-fg-strong"
+          class="flex size-6 items-center justify-center rounded-[4px] text-muted transition-colors hover:bg-surface-2 hover:text-fg-strong"
         >
-          <ZoomOut size={12.5} aria-hidden="true" />
+          <Minus size={12} aria-hidden="true" />
         </button>
-        <span class="min-w-[40px] text-center font-mono text-[10.5px] font-medium text-fg-strong">
+        <span class="min-w-[38px] text-center font-mono text-[10.5px] font-medium tabular-nums text-fg-strong">
           {Math.round(zoom * 100)}%
         </span>
         <button
@@ -681,15 +691,16 @@
           onclick={() => stepZoom(0.1)}
           title="Phóng to sơ đồ"
           aria-label="Phóng to sơ đồ"
-          class="flex size-6 items-center justify-center rounded-full text-muted hover:bg-surface-2 hover:text-fg-strong"
+          class="flex size-6 items-center justify-center rounded-[4px] text-muted transition-colors hover:bg-surface-2 hover:text-fg-strong"
         >
-          <ZoomIn size={12.5} aria-hidden="true" />
+          <Plus size={12} aria-hidden="true" />
         </button>
+        <span class="mx-0.5 h-3.5 w-px bg-line"></span>
         <button
           type="button"
           onclick={zoomFit}
-          title="Vừa chiều ngang màn hình"
-          class="ml-0.5 inline-flex h-6 items-center gap-1 rounded-full px-2 text-[10.5px] font-medium text-muted hover:bg-surface-2 hover:text-fg-strong"
+          title="Vừa chiều ngang khung xem"
+          class="inline-flex h-6 items-center gap-1 rounded-[4px] px-1.5 text-[10.5px] font-medium text-muted transition-colors hover:bg-surface-2 hover:text-fg-strong"
         >
           <RotateCcw size={10.5} aria-hidden="true" /> Fit
         </button>
@@ -697,8 +708,12 @@
     </div>
   </div>
 
-  <!-- Main Graph Canvas + Optional Slide-Over Live Editor -->
-  <div class="relative flex min-h-0 flex-1 overflow-hidden">
+  <!-- Main Graph Canvas -->
+  {#if screens.length === 0}
+    <div class="flex flex-1 items-center justify-center p-8 text-[12.5px] text-muted">
+      Chưa có màn hình Figma nào để hiển thị sơ đồ.
+    </div>
+  {:else}
     <!-- svelte-ignore a11y_no_noninteractive_element_interactions -->
     <div
       bind:this={viewportEl}
@@ -711,7 +726,6 @@
         dragging ? 'cursor-grabbing select-none' : 'cursor-grab',
       )}
     >
-      <!-- Scaled canvas wrapper -->
       <div
         class="relative"
         style={`width: ${Math.round(graphLayout.totalW * zoom)}px; height: ${Math.round(graphLayout.totalH * zoom)}px;`}
@@ -733,94 +747,112 @@
                 d={edge.d}
                 fill="none"
                 {stroke}
-                stroke-width={edge.highlighted ? 2.8 : 1.9}
-                stroke-dasharray={edge.dashed ? '6 5' : undefined}
+                stroke-width={edge.highlighted ? 2.2 : 1.4}
+                stroke-dasharray={edge.dashed ? '5 4' : undefined}
                 stroke-linecap="round"
               />
-              <circle cx={edge.x1} cy={edge.y1} r={edge.highlighted ? 4 : 3} fill={stroke} />
-              <circle cx={edge.x2} cy={edge.y2} r={edge.highlighted ? 4.5 : 3.2} fill={stroke} />
+              <circle cx={edge.x1} cy={edge.y1} r={edge.highlighted ? 3.5 : 2.5} fill={stroke} />
+              <circle cx={edge.x2} cy={edge.y2} r={edge.highlighted ? 3.5 : 2.5} fill={stroke} />
             {/each}
           </svg>
 
-          <!-- COL 0: Feature Root Hub -->
+          <!-- COL 0: Feature Root Hub (Flat LearnHarness Architectural Card) -->
           <div
             data-graph-node="true"
             style={`left: ${COL0_X}px; top: ${graphLayout.rootY}px; width: ${ROOT_W}px; height: ${ROOT_H}px;`}
-            class="absolute flex flex-col justify-between rounded-[16px] border border-accent/65 bg-gradient-to-br from-[#231942] via-[#171330] to-[#0f1322] p-3.5 shadow-[0_14px_38px_rgba(99,102,241,0.28)]"
+            class="absolute flex flex-col justify-between rounded-[8px] border border-fg-strong bg-surface p-3"
           >
-            <div class="flex items-center gap-2">
-              <span class="flex size-7 shrink-0 items-center justify-center rounded-full border border-accent/50 bg-accent-soft text-orchid">
-                <Network size={14} aria-hidden="true" />
+            <div class="flex items-center justify-between gap-2">
+              <span class="inline-flex items-center gap-1.5 font-mono text-[10.5px] font-medium text-muted">
+                <Network size={12} class="text-fg-strong" aria-hidden="true" />
+                Feature
               </span>
-              <span class="text-[10px] font-semibold tracking-wider text-lavender uppercase">Feature Root</span>
+              <span class="font-mono text-[10px] tabular-nums text-muted">{screens.length} frame</span>
             </div>
-            <p class="line-clamp-2 text-[13.5px] font-bold tracking-tight text-white" title={taskTitle}>
+
+            <p class="font-title line-clamp-2 text-[14px] leading-snug font-semibold text-fg-strong" title={taskTitle}>
               {taskTitle}
             </p>
-            <div class="flex flex-wrap items-center gap-1.5 text-[10px]">
-              <span class="rounded-full border border-accent/45 bg-accent-soft px-2 py-0.5 font-semibold text-lavender">
-                {groupedRaw.named.length} Màn
+
+            <div class="flex flex-wrap items-center gap-1.5 font-mono text-[10px] text-muted">
+              <span class="rounded-[4px] border border-line bg-bg px-1.5 py-0.5 text-fg">
+                {groupedRaw.named.length} màn
               </span>
-              <span class="rounded-full border border-fuchsia/40 bg-fuchsia-soft/75 px-2 py-0.5 font-semibold text-fuchsia">
-                {totalStateCount} Trạng thái
+              <span class="rounded-[4px] border border-line bg-bg px-1.5 py-0.5">
+                {totalStateCount} trạng thái
               </span>
-              <span class="rounded-full border border-indigo/45 bg-indigo-soft/80 px-2 py-0.5 font-semibold text-indigo">
-                {totalCompCount} Comp
-              </span>
+              {#if totalCompCount > 0}
+                <span class="rounded-[4px] border border-line bg-bg px-1.5 py-0.5">
+                  {totalCompCount} comp
+                </span>
+              {/if}
             </div>
           </div>
 
-          <!-- COL 1 & COL 2: Screen Groups + State / Component Child Nodes -->
+          <!-- COL 1 & COL 2: Screen Groups + Frame Child Nodes -->
           {#each graphLayout.groups as grp, gIdx (grp.key)}
             {@const primaryThumb = grp.primaryFrame?.hasReferencePng
               ? taskFileUrl(taskId, `screens/${grp.primaryFrame.id}/reference.png`, grp.primaryFrame.updatedAt)
               : ''}
 
-            <!-- COL 1: Logical Screen / Category Hub Node -->
+            <!-- COL 1: Logical Screen / Category Node -->
             <div
               data-graph-node="true"
               style={`left: ${grp.x}px; top: ${grp.y}px; width: ${grp.w}px; height: ${grp.h}px;`}
               class={cx(
-                'absolute flex items-center gap-2.5 rounded-[15px] border p-2.5 transition-colors',
-                groupHeaderCls(grp.category),
+                'group absolute flex items-center gap-2.5 rounded-[8px] border p-2.5 transition-colors',
+                groupCardCls(grp.category),
               )}
             >
-              <div class="flex h-[78px] w-[72px] shrink-0 items-center justify-center overflow-hidden rounded-[9px] border border-white/10 bg-[#080a10] p-1">
+              <div class="flex h-[70px] w-[66px] shrink-0 items-center justify-center overflow-hidden rounded-[4px] border border-line bg-bg p-1">
                 {#if primaryThumb}
-                  <img src={primaryThumb} alt={grp.label} loading="lazy" class="max-h-full max-w-full rounded object-contain" />
+                  <img src={primaryThumb} alt={grp.label} loading="lazy" class="max-h-full max-w-full object-contain" />
                 {:else if grp.category === 'shared'}
-                  <Share2 size={20} class="text-success" aria-hidden="true" />
+                  <Share2 size={18} class="text-success" aria-hidden="true" />
                 {:else if grp.category === 'unassigned'}
-                  <AlertCircle size={20} class="text-warning" aria-hidden="true" />
+                  <AlertTriangle size={18} class="text-warning" aria-hidden="true" />
                 {:else if grp.category === 'reference'}
-                  <EyeOff size={20} class="text-subtle" aria-hidden="true" />
+                  <EyeOff size={18} class="text-muted" aria-hidden="true" />
                 {:else}
-                  <Monitor size={20} class="text-orchid" aria-hidden="true" />
+                  <Monitor size={18} class="text-muted" aria-hidden="true" />
                 {/if}
               </div>
 
               <div class="flex min-w-0 flex-1 flex-col gap-1">
                 <div class="flex items-center justify-between gap-1">
                   {#if grp.category === 'screen'}
-                    <span class="text-[9.5px] font-semibold tracking-wide text-lavender uppercase">
+                    <span class="font-mono text-[10px] font-medium text-muted">
                       Màn hình {gIdx + 1}
                     </span>
                     {#if renamingKey !== grp.key}
-                      <button
-                        type="button"
-                        onclick={() => startRename(grp)}
-                        title="Đổi tên màn hình này cho tất cả frame trực thuộc"
-                        class="inline-flex items-center gap-0.5 rounded-full border border-white/15 bg-white/5 px-1.5 py-0.5 text-[9.5px] text-lavender transition-colors hover:border-accent hover:bg-accent hover:text-white"
-                      >
-                        <Pencil size={9.5} aria-hidden="true" /> Đổi tên
-                      </button>
+                      <div class="flex items-center gap-1">
+                        <button
+                          type="button"
+                          onclick={() => startRename(grp)}
+                          title="Đổi tên màn hình cho tất cả frame trực thuộc"
+                          class="inline-flex items-center gap-1 rounded-[4px] border border-line bg-bg px-1.5 py-0.5 text-[9.5px] text-muted transition-colors hover:border-line-strong hover:text-fg-strong"
+                        >
+                          <Pencil size={9.5} aria-hidden="true" /> Đổi tên
+                        </button>
+                        {#if onclearScreenGroup}
+                          <button
+                            type="button"
+                            onclick={() => onclearScreenGroup(grp.label)}
+                            title="Gỡ tên nhóm màn hình này khỏi các frame trực thuộc"
+                            aria-label={`Gỡ nhóm màn hình ${grp.label}`}
+                            class="flex size-5 items-center justify-center rounded-[4px] border border-line bg-bg text-muted transition-colors hover:border-danger/50 hover:text-danger"
+                          >
+                            <X size={9.5} aria-hidden="true" />
+                          </button>
+                        {/if}
+                      </div>
                     {/if}
                   {:else if grp.category === 'shared'}
-                    <span class="text-[9.5px] font-semibold tracking-wide text-success uppercase">♻️ Toàn Feature</span>
+                    <span class="font-mono text-[10px] font-medium text-success">Dùng chung</span>
                   {:else if grp.category === 'unassigned'}
-                    <span class="text-[9.5px] font-semibold tracking-wide text-warning uppercase">⚠️ Cần đặt tên màn</span>
+                    <span class="font-mono text-[10px] font-medium text-warning">Chưa đặt tên</span>
                   {:else}
-                    <span class="text-[9.5px] font-semibold tracking-wide text-subtle uppercase">🙈 Không code</span>
+                    <span class="font-mono text-[10px] text-muted">Tham khảo</span>
                   {/if}
                 </div>
 
@@ -839,41 +871,35 @@
                     <button
                       type="button"
                       onclick={() => commitRename(grp.label)}
-                      class="flex size-6 items-center justify-center rounded-md bg-accent text-white"
+                      class="flex size-6 items-center justify-center rounded-[4px] bg-fg-strong text-bg"
                       aria-label="Lưu tên màn hình"
                     >
                       <Check size={11} aria-hidden="true" />
                     </button>
                   </div>
                 {:else}
-                  <p class="truncate text-[12.5px] font-bold text-white" title={grp.label}>
+                  <p class="font-prose truncate text-[13px] font-semibold text-fg-strong" title={grp.label}>
                     {grp.label}
                   </p>
                 {/if}
 
-                <div class="flex flex-wrap items-center gap-1 text-[9.5px]">
+                <div class="flex flex-wrap items-center gap-1.5 font-mono text-[10px] text-muted">
                   {#if grp.category === 'screen'}
-                    <span class="rounded-full bg-fuchsia/18 px-1.5 py-0.2 font-medium text-fuchsia">
-                      {grp.stateCount} trạng thái
-                    </span>
+                    <span>{grp.stateCount} trạng thái</span>
                     {#if grp.componentCount > 0}
-                      <span class="rounded-full bg-indigo/20 px-1.5 py-0.2 font-medium text-indigo">
-                        {grp.componentCount} comp
-                      </span>
+                      <span>· {grp.componentCount} comp</span>
                     {/if}
                     {#if grp.routeHint}
-                      <span class="max-w-[100px] truncate font-mono text-subtle" title={grp.routeHint}>
-                        {grp.routeHint}
-                      </span>
+                      <span class="max-w-[110px] truncate text-fg" title={grp.routeHint}>· {grp.routeHint}</span>
                     {/if}
                   {:else}
-                    <span class="text-muted">{grp.children.length} frame</span>
+                    <span>{grp.children.length} frame</span>
                   {/if}
                 </div>
               </div>
             </div>
 
-            <!-- COL 2 & COL 3: Frame / State / Component Nodes + Nested Component Sub-States -->
+            <!-- COL 2 & COL 3: Child Frame Nodes -->
             {#each grp.children as node (node.frame.id)}
               {@render graphFrameNode(node)}
               {#each node.subNodes as sub (sub.frame.id)}
@@ -908,13 +934,13 @@
         }}
         style={`left: ${node.x}px; top: ${node.y}px; width: ${node.w}px; height: ${node.h}px;`}
         class={cx(
-          'group absolute flex cursor-pointer items-center gap-2.5 rounded-[13px] border p-2 text-left transition-all',
-          childAccentCls(node.kind, isSel),
+          'group absolute flex cursor-pointer items-center gap-2.5 rounded-[6px] border p-2 text-left transition-colors',
+          childCardCls(node.kind, isSel),
         )}
       >
-        <div class="relative flex h-full w-[86px] shrink-0 items-center justify-center overflow-hidden rounded-[8px] border border-white/10 bg-[#07090f] p-1">
+        <div class="relative flex h-full w-[78px] shrink-0 items-center justify-center overflow-hidden rounded-[4px] border border-line bg-bg p-1">
           {#if thumb}
-            <img src={thumb} alt={node.title} loading="lazy" class="max-h-full max-w-full rounded object-contain" />
+            <img src={thumb} alt={node.title} loading="lazy" class="max-h-full max-w-full object-contain" />
             <button
               type="button"
               aria-label={`Phóng to: ${node.title}`}
@@ -922,108 +948,87 @@
                 e.stopPropagation();
                 onzoom(node.frame.id);
               }}
-              title="Xem ảnh toàn màn hình"
-              class="absolute right-1 bottom-1 flex size-5.5 items-center justify-center rounded-full border border-white/25 bg-black/80 text-white opacity-85 transition-colors hover:bg-accent group-hover:opacity-100"
+              title="Phóng to vừa màn hình"
+              class="absolute right-1 bottom-1 flex size-5 items-center justify-center rounded-[4px] border border-line bg-bg/95 text-fg-strong opacity-0 transition-opacity group-hover:opacity-100 focus-visible:opacity-100"
             >
-              <Maximize2 size={10} aria-hidden="true" />
+              <Maximize2 size={9.5} aria-hidden="true" />
             </button>
           {:else}
-            <ImageOff size={15} class="text-subtle opacity-60" aria-hidden="true" />
+            <ImageOff size={14} class="text-muted opacity-60" aria-hidden="true" />
           {/if}
         </div>
 
         <div class="flex min-w-0 flex-1 flex-col gap-1">
           <div class="flex items-center gap-1.5">
             {#if node.kind === 'component' || node.kind === 'shared'}
-              <span class="inline-flex shrink-0 items-center gap-0.5 rounded-full border border-indigo/45 bg-indigo-soft px-1.5 py-0.2 text-[9px] font-semibold text-indigo">
-                <Component size={9} aria-hidden="true" /> Component
+              <span class={cx(
+                'inline-flex shrink-0 items-center gap-0.5 rounded-[4px] border px-1.5 py-0.2 font-mono text-[9px] font-medium',
+                node.kind === 'shared'
+                  ? 'border-success/40 bg-success-soft text-success'
+                  : 'border-line-strong bg-surface-2 text-fg-strong',
+              )}>
+                <Box size={9} aria-hidden="true" /> Comp
               </span>
             {:else if node.kind === 'responsive'}
-              <span class="inline-flex shrink-0 items-center gap-0.5 rounded-full border border-warning/45 bg-warning-soft px-1.5 py-0.2 text-[9px] font-semibold text-warning">
-                <Smartphone size={9} aria-hidden="true" /> Responsive
+              <span class="inline-flex shrink-0 items-center gap-0.5 rounded-[4px] border border-warning/40 bg-warning-soft px-1.5 py-0.2 font-mono text-[9px] font-medium text-warning">
+                <Smartphone size={9} aria-hidden="true" /> Resp
               </span>
             {:else if node.kind === 'unassigned'}
-              <span class="inline-flex shrink-0 items-center gap-0.5 rounded-full border border-warning/45 bg-warning-soft px-1.5 py-0.2 text-[9px] font-semibold text-warning">
-                Chưa gán màn
+              <span class="inline-flex shrink-0 items-center gap-0.5 rounded-[4px] border border-warning/40 bg-warning-soft px-1.5 py-0.2 font-mono text-[9px] font-medium text-warning">
+                Chưa gán
               </span>
             {:else if node.kind === 'reference'}
-              <span class="inline-flex shrink-0 items-center gap-0.5 rounded-full border border-line bg-surface-2 px-1.5 py-0.2 text-[9px] text-subtle">
+              <span class="inline-flex shrink-0 items-center rounded-[4px] border border-line bg-bg px-1.5 py-0.2 font-mono text-[9px] text-muted">
                 Tham khảo
               </span>
             {:else}
-              <span class="inline-flex shrink-0 items-center gap-0.5 rounded-full border border-fuchsia/40 bg-fuchsia-soft/80 px-1.5 py-0.2 text-[9px] font-semibold text-fuchsia">
+              <span class="inline-flex shrink-0 items-center gap-0.5 rounded-[4px] border border-line bg-bg px-1.5 py-0.2 font-mono text-[9px] text-muted">
                 <Layers size={9} aria-hidden="true" /> Trạng thái
               </span>
             {/if}
 
             {#if node.frame.stateLabel?.trim()}
-              <span class="truncate rounded-full bg-white/8 px-1.5 py-0.2 text-[9px] font-medium text-fg-strong">
+              <span class="truncate font-mono text-[9.5px] font-medium text-fg">
                 {node.frame.stateLabel}
               </span>
             {:else if node.kind !== 'reference'}
-              <span class="truncate text-[9px] text-warning/90 italic">Chưa đặt trạng thái</span>
+              <span class="truncate text-[9.5px] text-muted italic">Chưa có trạng thái</span>
             {/if}
 
             {#if protoCount > 0}
-              <span class="ml-auto shrink-0 rounded-full border border-accent/35 bg-accent-soft/70 px-1.5 py-0.2 font-mono text-[8.5px] text-lavender" title={`Có ${protoCount} liên kết Prototype từ Figma`}>
-                ⚡{protoCount}
+              <span class="ml-auto inline-flex shrink-0 items-center gap-0.5 font-mono text-[9px] text-muted" title={`Có ${protoCount} liên kết Prototype từ Figma`}>
+                <Zap size={9} aria-hidden="true" />{protoCount}
               </span>
             {/if}
           </div>
 
-          <p class="truncate text-[11.5px] font-semibold text-fg-strong" title={node.title}>
+          <p class="font-prose truncate text-[12px] font-semibold text-fg-strong" title={node.title}>
             {node.title}
           </p>
 
           {#if (node.kind === 'component' || node.kind === 'shared') && node.frame.displayCondition?.trim()}
-            <p
-              class="flex items-center gap-1 truncate text-[10px] font-medium text-indigo"
-              title={`Hiển thị khi: ${node.frame.displayCondition}`}
-            >
-              <Zap size={10} class="shrink-0" aria-hidden="true" />
-              <span class="truncate">Khi: {node.frame.displayCondition}</span>
+            <p class="truncate text-[10px] text-fg" title={`Hiển thị khi: ${node.frame.displayCondition}`}>
+              Khi: {node.frame.displayCondition}
             </p>
           {:else if node.frame.notes?.trim()}
             <p class="truncate text-[10px] text-muted" title={node.frame.notes}>
-              📝 {node.frame.notes}
+              {node.frame.notes}
             </p>
           {:else}
-            <p class="truncate font-mono text-[9.5px] text-subtle" title={node.subtitle}>
+            <p class="truncate font-mono text-[9.5px] text-muted" title={node.subtitle}>
               {node.subtitle}
             </p>
           {/if}
         </div>
       </div>
     {/snippet}
-
-    <!-- Optional Slide-Over Live Editor when user clicks a node on the Graph -->
-    {#if showInspector && inspector}
-      <aside class="flex w-[375px] shrink-0 flex-col border-l border-line bg-surface/96 shadow-2xl">
-        <div class="flex shrink-0 items-center justify-between gap-2 border-b border-line/80 px-3.5 py-2.5">
-          <span class="text-[11.5px] font-semibold text-fg-strong">Chỉnh trực tiếp trên Graph</span>
-          {#if oncloseInspector}
-            <button
-              type="button"
-              onclick={oncloseInspector}
-              aria-label="Đóng bảng chỉnh"
-              class="flex size-6 items-center justify-center rounded-full text-subtle hover:bg-surface-2 hover:text-fg-strong"
-            >
-              <X size={13} aria-hidden="true" />
-            </button>
-          {/if}
-        </div>
-        <div class="flex min-h-0 flex-1 flex-col gap-3 overflow-y-auto p-3.5">
-          {@render inspector()}
-        </div>
-      </aside>
-    {/if}
-  </div>
+  {/if}
 </div>
 
 <style>
   .frame-graph-canvas {
-    background-color: #070a12;
-    background-image: radial-gradient(rgba(148, 163, 184, 0.16) 1px, transparent 1px);
-    background-size: 22px 22px;
+    background-color: var(--bg);
+    background-image: radial-gradient(color-mix(in srgb, var(--line) 55%, transparent) 1px, transparent 1px);
+    background-size: 24px 24px;
   }
 </style>

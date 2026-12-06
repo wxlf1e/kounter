@@ -1,6 +1,6 @@
 <script lang="ts">
   import { AlertTriangle, FileJson, FolderOpen, Plus, RefreshCw } from '@lucide/svelte';
-  import { onMount } from 'svelte';
+  import { onMount, type Component } from 'svelte';
   import { api, getAppInfo, isTauri, subscribeStudioEvents } from './lib/api';
   import { importNewBundle } from './lib/commands';
   import AntigravityDrawer from './lib/components/AntigravityDrawer.svelte';
@@ -17,14 +17,42 @@
   import Lightbox from './lib/components/ui/Lightbox.svelte';
   import ToastStack from './lib/components/ui/ToastStack.svelte';
   import { dragdrop } from './lib/stores/dragdrop.svelte';
+  import { agent } from './lib/stores/agent.svelte';
+  import { gitStore } from './lib/stores/git.svelte';
   import { notifications } from './lib/stores/notifications.svelte';
   import { tasks } from './lib/stores/tasks.svelte';
+  import { terminalStore } from './lib/stores/terminal.svelte';
   import { ui } from './lib/stores/ui.svelte';
   import type { EnvCheckResponse, TabId } from './lib/types';
 
-  const TAB_KEYS: TabId[] = ['inputs', 'live', 'vdi', 'tlgp', 'bizflow'];
+  const TAB_KEYS: TabId[] = ['bugfix', 'bizflow', 'vdi', 'inputs', 'live', 'tlgp'];
+
+  let TerminalPaneComp = $state<Component<{ repoPath?: string }> | null>(null);
+  let loadingTerminalPane = false;
+
+  // Lazy-load xterm.js + FitAddon + CSS only on the first time the user opens Terminal (Ctrl+`).
+  $effect(() => {
+    if (!ui.terminalOpen || TerminalPaneComp || loadingTerminalPane) return;
+    loadingTerminalPane = true;
+    void import('./lib/components/workbench/TerminalPane.svelte')
+      .then((mod) => {
+        TerminalPaneComp = mod.default;
+      })
+      .finally(() => {
+        loadingTerminalPane = false;
+      });
+  });
 
   ui.applyTheme();
+
+  // Keep global always-on Git Guard synchronized whenever active Feature or repo path changes
+  $effect(() => {
+    const repo = tasks.selected?.repoPath || ui.appInfo.defaultRepoPath || tasks.defaultRepoPath;
+    const tid = tasks.selectedId ?? '';
+    if (repo || tid) {
+      void gitStore.refresh(repo, tid, true);
+    }
+  });
 
   async function refreshAppInfo(): Promise<void> {
     try {
@@ -72,6 +100,19 @@
           ui.lastGitRepo = ev.data.repoPath ?? '';
           ui.lastGitAt = ev.data.ts ?? '';
           ui.gitTick += 1;
+          void gitStore.refresh(ev.data.repoPath || undefined, undefined, true);
+          return;
+        }
+        if (ev.event === 'branch-switched') {
+          gitStore.handleBranchSwitched(ev.data);
+          return;
+        }
+        if (ev.event === 'terminal-data') {
+          terminalStore.handleData(ev.data.termId, ev.data.dataB64);
+          return;
+        }
+        if (ev.event === 'terminal-exit') {
+          terminalStore.handleExit(ev.data.termId);
           return;
         }
         tasks.handleEvent(ev);
@@ -84,8 +125,9 @@
     void dragdrop.init().then((fn) => (disposeDrop = fn));
     void refreshAppInfo();
     void runInitialEnvCheck();
+    void agent.loadCapabilities();
     void tasks.load();
-    const timer = setInterval(refreshAppInfo, 15000);
+    const timer = setInterval(refreshAppInfo, 60000);
     return () => {
       unsubscribe();
       disposeDrop?.();
@@ -97,7 +139,7 @@
     return (
       ui.paletteOpen ||
       ui.settingsOpen ||
-      ui.agentDrawerOpen ||
+      (ui.agentDrawerOpen && !ui.agentDocked) ||
       ui.lightboxSrc !== null ||
       ui.confirmRequest !== null
     );
@@ -106,10 +148,26 @@
   function isEditableTarget(target: EventTarget | null): boolean {
     if (!(target instanceof HTMLElement)) return false;
     const tag = target.tagName;
-    return tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT' || target.isContentEditable;
+    return (
+      tag === 'INPUT' ||
+      tag === 'TEXTAREA' ||
+      tag === 'SELECT' ||
+      target.isContentEditable ||
+      Boolean(target.closest('.cm-editor, .xterm'))
+    );
   }
 
   function onKeydown(e: KeyboardEvent): void {
+    // Ctrl+` (or Cmd+`) toggles integrated bottom Terminal globally
+    if ((e.ctrlKey || e.metaKey) && !e.altKey && (e.key === '`' || e.code === 'Backquote')) {
+      e.preventDefault();
+      ui.toggleTerminal();
+      return;
+    }
+    // Never hijack Ctrl+<key> readline sequences while typing inside the embedded PTY terminal
+    if (e.ctrlKey && !e.metaKey && e.target instanceof HTMLElement && e.target.closest('.xterm')) {
+      return;
+    }
     if (e.key === '/' && !e.metaKey && !e.ctrlKey && !e.altKey && !anyDialogOpen() && !isEditableTarget(e.target)) {
       e.preventDefault();
       ui.paletteOpen = true;
@@ -154,114 +212,107 @@
 
 <svelte:window onkeydown={onKeydown} />
 
-<!-- Floating Dark Fintech Claymorphism Translucent Desktop Shell -->
-<div class="glass-shell relative flex h-full overflow-hidden text-fg">
-  <!-- GPU-friendly theme-reactive ambient corner refraction orbs (hidden in Lite mode) -->
-  {#if !ui.glassLite}
-    <div aria-hidden="true" class="pointer-events-none fixed inset-0 overflow-hidden">
-      <div class="ambient-orb absolute -top-28 left-[8%] h-[420px] w-[540px] rounded-full blur-[120px]"></div>
-      <div class="ambient-orb-slow absolute right-[4%] bottom-[-110px] h-[380px] w-[500px] rounded-full blur-[130px]"></div>
-    </div>
-  {/if}
+<!-- LearnHarness-inspired Flush Full-Bleed Editorial Shell -->
+<div class="flex h-full w-full overflow-hidden bg-bg text-fg">
+  <Sidebar />
 
-  <div class="relative z-10 flex h-full min-w-0 flex-1 gap-2.5 overflow-hidden p-2.5">
-    <Sidebar />
+  <div class="flex min-w-0 flex-1 flex-col overflow-hidden bg-bg">
+    <Header task={tasks.selected} />
 
-    <div class="flex min-w-0 flex-1 flex-col gap-2.5 overflow-hidden">
-      <Header task={tasks.selected} />
-
-      {#if tasks.selected}
-        <Workspace task={tasks.selected} />
-      {:else if tasks.loadError}
-        <div class="flex min-h-0 flex-1 items-center justify-center overflow-y-auto p-4">
-          <div role="alert" class="clay-card flex w-full max-w-lg animate-pop-in flex-col items-center gap-4 px-7 py-8 text-center">
-            <span class="flex size-12 items-center justify-center rounded-full border border-danger/40 bg-danger-soft text-danger">
-              <AlertTriangle size={22} aria-hidden="true" />
-            </span>
-            <div>
-              <h1 class="text-[18px] font-semibold tracking-tight text-fg-strong">
-                Không thể tải danh sách Feature
-              </h1>
-              <p class="mt-1.5 text-[12.5px] leading-relaxed text-muted">
-                {tasks.loadError}
-              </p>
-            </div>
-            <div class="flex flex-wrap items-center justify-center gap-2">
-              <Button variant="primary" icon={RefreshCw} loading={tasks.loading} onclick={() => void tasks.load()}>
-                Thử lại
-              </Button>
-              <Button variant="secondary" icon={FolderOpen} onclick={() => (ui.settingsOpen = true)}>
-                Kiểm tra Cài đặt
-              </Button>
-            </div>
-          </div>
-        </div>
-      {:else}
-        <div class="flex min-h-0 flex-1 items-center justify-center overflow-y-auto p-4">
-          <div class="clay-card-hero flex w-full max-w-2xl animate-pop-in flex-col items-center gap-6 px-8 py-10 text-center">
-            <KounterLogo size={68} glow />
-            <div class="max-w-lg">
-              <div class="mb-2.5 inline-flex items-center gap-1.5 rounded-full border border-accent/40 bg-accent-soft px-3.5 py-1 text-[11px] font-semibold text-lavender">
-                <KounterIcon name="antigravity" size={13} active />
-                Antigravity Companion · Claymorphism Fintech Studio
+    <div class="flex min-h-0 flex-1 overflow-hidden">
+      <!-- Center Workbench Column: Active View + Collapsible Bottom PTY Terminal -->
+      <div class="flex min-w-0 flex-1 flex-col overflow-hidden">
+        {#if tasks.selected}
+          <Workspace task={tasks.selected} />
+        {:else if tasks.loadError}
+          <div class="flex min-h-0 flex-1 items-center justify-center overflow-y-auto p-6">
+            <div role="alert" class="flex w-full max-w-md flex-col items-center gap-4 rounded-card border border-line bg-surface px-7 py-8 text-center">
+              <span class="flex size-10 items-center justify-center rounded-md border border-danger/40 bg-danger-soft text-danger">
+                <AlertTriangle size={18} aria-hidden="true" />
+              </span>
+              <div>
+                <h1 class="font-title text-[19px] text-fg-strong">Không thể tải danh sách Feature</h1>
+                <p class="font-prose mt-1.5 text-[13.5px] text-muted">{tasks.loadError}</p>
               </div>
-              <h1 class="text-[24px] font-semibold tracking-tight text-fg-strong">
-                {tasks.loading ? 'Đang khởi tạo Kounter…' : 'Làm mọi thứ tinh gọn & trực quan với Kounter'}
-              </h1>
-              <p class="mt-2 text-[13px] leading-relaxed text-muted">
-                Antigravity là bộ não điều phối chính — Kounter tăng tốc 3 trụ cột cốt lõi bằng hiệu năng Rust native, nền xuyên thấu &amp; Custom Theme.
-              </p>
-            </div>
-
-            <div class="grid w-full grid-cols-1 gap-3.5 text-left sm:grid-cols-3">
-              <div class="clay-kpi flex flex-col gap-2 p-4">
-                <span class="glass-orb-active flex size-9 items-center justify-center rounded-full">
-                  <KounterIcon name="figma" size={17} active />
-                </span>
-                <p class="text-[12.5px] font-semibold text-fg-strong">1. Figma → Code 100%</p>
-                <p class="text-[11px] leading-relaxed text-muted">
-                  Nhận Frame, IR, Variant &amp; SVG từ plugin rồi đóng gói Context chuẩn cho Antigravity.
-                </p>
-              </div>
-              <div class="clay-kpi flex flex-col gap-2 p-4">
-                <span class="flex size-9 items-center justify-center rounded-full border border-accent/35 bg-accent-soft text-orchid">
-                  <KounterIcon name="vdi" size={17} active />
-                </span>
-                <p class="text-[12.5px] font-semibold text-fg-strong">2. Đóng gói VDI</p>
-                <p class="text-[11px] leading-relaxed text-muted">
-                  Sinh <code class="font-mono text-lavender">vdi-apply.ps1</code> 4-Tier Non-Destructive, cắt tự động ≤ 145KB, bảo toàn code đồng nghiệp.
-                </p>
-              </div>
-              <div class="clay-kpi flex flex-col gap-2 p-4">
-                <span class="flex size-9 items-center justify-center rounded-full border border-info/35 bg-info-soft text-info">
-                  <KounterIcon name="tlgp" size={17} active />
-                </span>
-                <p class="text-[12.5px] font-semibold text-fg-strong">3. Viết tài liệu TLGP</p>
-                <p class="text-[11px] leading-relaxed text-muted">
-                  Đánh số ảnh ≤ 20 đơn vị, xuất Word <code class="font-mono text-lavender">.docx</code> và đẩy thẳng Google Docs an toàn đa người dùng.
-                </p>
-              </div>
-            </div>
-
-            <div class="flex flex-wrap items-center justify-center gap-2.5 pt-1">
-              <Button variant="primary" icon={Plus} onclick={() => tasks.create()}>Tạo Feature mới</Button>
-              <Button variant="secondary" icon={FileJson} onclick={importNewBundle}>Import màn Figma (.json)</Button>
-              {#if !ui.appInfo.defaultRepoPath}
-                <Button variant="soft" icon={FolderOpen} onclick={() => (ui.settingsOpen = true)}>
-                  Chọn Repo mặc định
+              <div class="flex flex-wrap items-center justify-center gap-2">
+                <Button variant="primary" icon={RefreshCw} loading={tasks.loading} onclick={() => void tasks.load()}>
+                  Thử lại
                 </Button>
-              {/if}
+                <Button variant="secondary" icon={FolderOpen} onclick={() => (ui.settingsOpen = true)}>
+                  Kiểm tra Cài đặt
+                </Button>
+              </div>
             </div>
           </div>
-        </div>
-      {/if}
+        {:else}
+          <div class="flex min-h-0 flex-1 items-center justify-center overflow-y-auto p-6">
+            <div class="flex w-full max-w-2xl flex-col items-center gap-7 text-center">
+              <div class="flex flex-col items-center gap-3">
+                <KounterLogo size={38} class="text-fg-strong" />
+                <h1 class="font-title text-[26px] leading-tight text-fg-strong">
+                  {tasks.loading ? 'Đang khởi tạo Kounter…' : 'Kounter Workspace'}
+                </h1>
+                <p class="font-prose max-w-lg text-[15px] text-muted">
+                  Không gian làm việc phẳng, tối giản cho Fix Bug, Hiểu nghiệp vụ và Đóng gói VDI — kèm bộ công cụ Figma &amp; TLGP khi làm feature mới.
+                </p>
+              </div>
 
-      <StatusBar />
+              <div class="flex flex-wrap items-center justify-center gap-2">
+                <Button variant="primary" icon={Plus} onclick={() => tasks.create()}>Tạo Feature mới</Button>
+                <Button variant="outline" icon={FileJson} onclick={importNewBundle}>Import Figma (.json)</Button>
+                {#if !ui.appInfo.defaultRepoPath}
+                  <Button variant="outline" icon={FolderOpen} onclick={() => (ui.settingsOpen = true)}>
+                    Chọn Repo mặc định
+                  </Button>
+                {/if}
+              </div>
+
+              <div class="grid w-full grid-cols-1 gap-3 text-left sm:grid-cols-3">
+                <div class="flex flex-col gap-2 rounded-card border border-line bg-surface p-4">
+                  <div class="flex items-center gap-2 text-fg-strong">
+                    <KounterIcon name="bugfix" size={15} />
+                    <span class="text-[12px] font-semibold">Fix Bug</span>
+                  </div>
+                  <p class="font-prose text-[13.5px] leading-relaxed text-muted">
+                    Soi lỗi FE/BE từ JSON Network, sửa tập trung theo luồng và tạo sẵn câu trả lời tester.
+                  </p>
+                </div>
+                <div class="flex flex-col gap-2 rounded-card border border-line bg-surface p-4">
+                  <div class="flex items-center gap-2 text-fg-strong">
+                    <KounterIcon name="bizflow" size={15} />
+                    <span class="text-[12px] font-semibold">Hiểu nghiệp vụ</span>
+                  </div>
+                  <p class="font-prose text-[13.5px] leading-relaxed text-muted">
+                    Tóm tắt TLNV thành sổ tay màn hình/API, tra cứu nhanh và vẽ sơ đồ trực quan.
+                  </p>
+                </div>
+                <div class="flex flex-col gap-2 rounded-card border border-line bg-surface p-4">
+                  <div class="flex items-center gap-2 text-fg-strong">
+                    <KounterIcon name="vdi" size={15} />
+                    <span class="text-[12px] font-semibold">Đóng gói VDI</span>
+                  </div>
+                  <p class="font-prose text-[13.5px] leading-relaxed text-muted">
+                    Cây commit SVG tự nhớ mốc theo nhánh, giữ ảnh nguyên gốc 100% SHA-256 và băng chuyền copy ≤ 145 KB.
+                  </p>
+                </div>
+              </div>
+            </div>
+          </div>
+        {/if}
+
+        {#if ui.terminalOpen && TerminalPaneComp}
+          <TerminalPaneComp repoPath={tasks.selected?.repoPath || ui.appInfo.defaultRepoPath || ''} />
+        {/if}
+      </div>
+
+      <!-- Resizable Right Docked Split Chat (auto-pops to overlay/fullscreen when undocked) -->
+      <AntigravityDrawer task={tasks.selected} docked />
     </div>
+
+    <StatusBar />
   </div>
 </div>
 
-<AntigravityDrawer task={tasks.selected} />
 <CommandPalette />
 <SettingsDialog />
 <ConfirmDialog />

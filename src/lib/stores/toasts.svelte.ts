@@ -1,9 +1,13 @@
+import { humanizeError } from '../errorTranslate';
 import type { Tone } from '../utils';
 import { notifications, type NotificationCategory } from './notifications.svelte';
 
 export interface Toast {
   id: number;
   message: string;
+  hint?: string;
+  rawError?: string;
+  area?: string;
   tone: Tone;
 }
 
@@ -16,10 +20,13 @@ class ToastStore {
     message: string,
     tone: Tone = 'neutral',
     timeoutMs = 3400,
-    opts?: { category?: NotificationCategory; title?: string; silentLog?: boolean },
+    opts?: { category?: NotificationCategory; title?: string; silentLog?: boolean; hint?: string; rawError?: string },
   ): void {
     const id = nextId++;
-    this.items = [...this.items.slice(-4), { id, message, tone }];
+    this.items = [
+      ...this.items.slice(-4),
+      { id, message, hint: opts?.hint, rawError: opts?.rawError, area: opts?.title, tone },
+    ];
     if (!opts?.silentLog) {
       notifications.push({ message, tone, category: opts?.category, title: opts?.title });
     }
@@ -31,7 +38,16 @@ class ToastStore {
   }
 
   error(message: string, opts?: { category?: NotificationCategory; title?: string }): void {
-    this.show(message, 'danger', 5400, opts);
+    const friendly = humanizeError(message);
+    const display =
+      friendly.message && friendly.message !== friendly.title
+        ? `${friendly.title}: ${friendly.message}`
+        : friendly.title;
+    this.show(display, 'danger', 8000, {
+      ...opts,
+      hint: friendly.hint,
+      rawError: friendly.raw || message,
+    });
   }
 
   dismiss(id: number): void {

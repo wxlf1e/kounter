@@ -19,7 +19,10 @@ interface ApiResult {
 interface ApiOptions {
   method?: string;
   body?: unknown;
+  signal?: AbortSignal;
 }
+
+const inflightGets = new Map<string, Promise<unknown>>();
 
 function errorFrom(status: number, data: unknown): Error | null {
   const obj = (data && typeof data === 'object' ? data : {}) as { ok?: boolean; error?: string };
@@ -31,31 +34,56 @@ function errorFrom(status: number, data: unknown): Error | null {
 
 /**
  * Calls the single backend router. In Tauri: `invoke('api_request')`; in a browser: fetch the
- * :4789 bridge. Throws `Error(data.error)` when `status >= 400 || data.ok === false`.
+ * :4789 bridge. Supports AbortSignal and deduplicates identical concurrent GET requests.
  */
 export async function api<T = any>(url: string, opts: ApiOptions = {}): Promise<T> {
   const method = (opts.method || 'GET').toUpperCase();
   const body = opts.body ?? {};
-  let result: ApiResult;
-  if (isTauri) {
-    result = await invoke<ApiResult>('api_request', { method, url, body });
-  } else {
-    const res = await fetch(`${BRIDGE_ORIGIN}${url}`, {
-      method,
-      headers: { 'Content-Type': 'application/json' },
-      body: method === 'GET' || method === 'HEAD' ? undefined : JSON.stringify(body),
-    });
-    let data: unknown = {};
-    try {
-      data = await res.json();
-    } catch {
-      data = { ok: res.ok };
-    }
-    result = { status: res.status, data };
+  const signal = opts.signal;
+
+  if (signal?.aborted) {
+    throw new DOMException('Request aborted', 'AbortError');
   }
-  const err = errorFrom(result.status, result.data);
-  if (err) throw err;
-  return result.data as T;
+
+  const canDedupe = method === 'GET' && !signal;
+  if (canDedupe) {
+    const existing = inflightGets.get(url);
+    if (existing) return existing as Promise<T>;
+  }
+
+  const run = async (): Promise<T> => {
+    let result: ApiResult;
+    if (isTauri) {
+      result = await invoke<ApiResult>('api_request', { method, url, body });
+      if (signal?.aborted) {
+        throw new DOMException('Request aborted', 'AbortError');
+      }
+    } else {
+      const res = await fetch(`${BRIDGE_ORIGIN}${url}`, {
+        method,
+        headers: { 'Content-Type': 'application/json' },
+        body: method === 'GET' || method === 'HEAD' ? undefined : JSON.stringify(body),
+        signal,
+      });
+      let data: unknown = {};
+      try {
+        data = await res.json();
+      } catch {
+        data = { ok: res.ok };
+      }
+      result = { status: res.status, data };
+    }
+    const err = errorFrom(result.status, result.data);
+    if (err) throw err;
+    return result.data as T;
+  };
+
+  if (!canDedupe) return run();
+  const p = run().finally(() => {
+    inflightGets.delete(url);
+  });
+  inflightGets.set(url, p);
+  return p;
 }
 
 function encodeRel(rel: string): string {
@@ -124,11 +152,16 @@ export function subscribeStudioEvents(
     'task-deleted',
     'agy-event',
     'agy-done',
+    'agy-permission',
+    'agy-permission-resolved',
     'studio-focus',
     'gdocs-auth',
     'bridge-status',
     'settings-updated',
     'git-updated',
+    'branch-switched',
+    'terminal-data',
+    'terminal-exit',
   ];
   for (const name of names) {
     es.addEventListener(name, (e) => {
@@ -142,12 +175,17 @@ export function subscribeStudioEvents(
   return () => es.close();
 }
 
-/** `app_info` command (Tauri) or a lightweight probe of the bridge (browser). */
+/** `app_info` command (Tauri) or a lightweight `/api/health` probe of the bridge (browser). */
 export async function getAppInfo(): Promise<AppInfo> {
   if (isTauri) return invoke<AppInfo>('app_info');
   try {
-    const data = await api<{ defaultRepoPath?: string }>('/api/tasks');
-    return { bridgePort: 4789, bridgeOnline: true, defaultRepoPath: data.defaultRepoPath, version: 'browser' };
+    const data = await api<{ defaultRepoPath?: string; version?: string }>('/api/health');
+    return {
+      bridgePort: 4789,
+      bridgeOnline: true,
+      defaultRepoPath: data.defaultRepoPath,
+      version: data.version || 'browser',
+    };
   } catch {
     return { bridgePort: 4789, bridgeOnline: false, version: 'browser' };
   }

@@ -18,15 +18,15 @@
 
 <span
   class={cx(
-    'inline-flex h-6.5 max-w-full items-center gap-1.5 rounded-full border border-accent/25 bg-accent-soft pr-1.5 pl-3 text-2xs font-medium text-fg',
-    !onremove && 'pr-3',
+    'inline-flex h-6 max-w-full items-center gap-1.5 rounded-[4px] border border-line bg-bg pr-1.5 pl-2.5 text-[11px] font-medium text-fg',
+    !onremove && 'pr-2.5',
     mono && 'font-mono',
     klass,
   )}
   {title}
 >
   {#if onclick}
-    <button type="button" class="truncate hover:text-orchid" {onclick}>{@render children()}</button>
+    <button type="button" class="truncate hover:text-fg-strong hover:underline" {onclick}>{@render children()}</button>
   {:else}
     <span class="truncate">{@render children()}</span>
   {/if}
@@ -35,7 +35,7 @@
       type="button"
       aria-label={removeLabel}
       title={removeLabel}
-      class="shrink-0 rounded-full p-0.5 text-muted hover:bg-surface-3 hover:text-danger"
+      class="shrink-0 rounded-[3px] p-0.5 text-muted hover:bg-surface-2 hover:text-danger"
       onclick={onremove}
     >
       <X size={11} />

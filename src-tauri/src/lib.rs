@@ -8,16 +8,24 @@
 //!   are published on `AppState::events` and forwarded to the webview as `studio-event`.
 //! - Task files (reference.png, assets, ...) are served via the `studio-file://` URI scheme.
 
+pub mod acp;
 pub mod agy;
+pub mod agy_ext;
 pub mod annotator;
 pub mod asset_export;
 pub mod bizflow;
 pub mod bridge;
+pub mod bugfix;
+pub mod bugfix_graph;
+pub mod bugfix_triage;
+pub mod checkpoint;
 pub mod cluster;
+pub mod component_inspector;
 pub mod figma;
 pub mod git;
 pub mod live_parity;
 pub mod prompts;
+pub mod repo_index;
 pub mod repo_scan;
 pub mod router;
 pub mod state;
@@ -28,6 +36,7 @@ pub mod tlgp_embedded;
 pub mod tlgp_gdocs;
 pub mod util;
 pub mod vdi;
+pub mod workbench;
 
 use std::collections::HashMap;
 use std::sync::Arc;
@@ -137,21 +146,22 @@ pub fn run() {
         .plugin(tauri_plugin_opener::init())
         .register_asynchronous_uri_scheme_protocol("studio-file", |ctx, request, responder| {
             let app = ctx.app_handle().clone();
-            std::thread::spawn(move || {
+            let raw = request.uri().path().trim_start_matches('/').to_string();
+            tauri::async_runtime::spawn(async move {
                 let state = app.state::<Arc<AppState>>();
                 // URL shape: studio-file://localhost/<taskId>/<rel...>
-                let raw = request.uri().path().trim_start_matches('/').to_string();
                 let decoded = urlencoding::decode(&raw).map(|c| c.into_owned()).unwrap_or(raw);
                 let mut parts = decoded.splitn(2, '/');
                 let task_id = parts.next().unwrap_or_default().to_string();
                 let rel = parts.next().unwrap_or_default().to_string();
                 let resp = match tasks::resolve_task_file_path(&state, &task_id, &rel) {
-                    Some(full) => match std::fs::read(&full) {
+                    Some(full) => match tokio::fs::read(&full).await {
                         Ok(bytes) => {
                             let mime = mime_guess::from_path(&full).first_or_octet_stream();
                             Response::builder()
                                 .status(StatusCode::OK)
                                 .header("Content-Type", mime.essence_str())
+                                .header("Cache-Control", "public, max-age=31536000, immutable")
                                 .header("Access-Control-Allow-Origin", "*")
                                 .body(bytes)
                                 .unwrap()
@@ -179,10 +189,15 @@ pub fn run() {
                 .unwrap_or_else(|_| util::guess_default_repo());
             let port: u16 = std::env::var("PORT").ok().and_then(|p| p.parse().ok()).unwrap_or(4789);
 
-            let state = Arc::new(AppState::new(tasks_dir, default_repo, port));
+            let state = Arc::new(AppState::new(tasks_dir, default_repo.clone(), port));
             app.manage(state.clone());
+            // Pre-warm Arke-style repo file index asynchronously so the first search is <1ms.
+            let prewarm_repo = state.effective_default_repo();
+            if prewarm_repo.is_dir() {
+                state.repo_index.prewarm(prewarm_repo);
+            }
 
-            // Forward studio events to the webview.
+            // Forward control-plane studio events to the webview.
             let handle = app.handle().clone();
             let mut rx = state.events.subscribe();
             tauri::async_runtime::spawn(async move {
@@ -197,6 +212,21 @@ pub fn run() {
                 }
             });
 
+            // Forward high-throughput PTY terminal chunks on a separate task so they never starve control events.
+            let term_handle = app.handle().clone();
+            let mut term_rx = state.terminal_events.subscribe();
+            tauri::async_runtime::spawn(async move {
+                loop {
+                    match term_rx.recv().await {
+                        Ok((event, data)) => {
+                            let _ = term_handle.emit("studio-event", json!({ "event": event, "data": data }));
+                        }
+                        Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) => continue,
+                        Err(_) => break,
+                    }
+                }
+            });
+
             // Figma plugin HTTP bridge (localhost:4789).
             let bridge_state = state.clone();
             tauri::async_runtime::spawn(async move {
@@ -204,27 +234,22 @@ pub fn run() {
             });
 
             // Realtime Git watcher: detects IDE commits, checkouts, pushes, and working-tree
-            // changes with sub-second latency (~30µs fs stat per tick) and broadcasts `git-updated`.
+            // changes with sub-second latency (~30µs fs stat per tick) and broadcasts `git-updated` / `branch-switched`.
             let git_state = state.clone();
             tauri::async_runtime::spawn(async move {
                 let mut last_meta_fp: HashMap<String, String> = HashMap::new();
                 let mut last_full_fp: HashMap<String, String> = HashMap::new();
+                let mut last_head_ref: HashMap<String, String> = HashMap::new();
                 let mut tick: u64 = 0;
                 loop {
-                    tokio::time::sleep(std::time::Duration::from_millis(850)).await;
+                    tokio::time::sleep(std::time::Duration::from_millis(1500)).await;
                     tick = tick.wrapping_add(1);
                     let check_wt = tick % 3 == 0;
                     let repos = git_state.watched_repo_paths();
                     for repo in repos {
                         let repo_clone = repo.clone();
                         let Ok((meta_fp, full_fp)) = tokio::task::spawn_blocking(move || {
-                            let m = git::compute_repo_git_fingerprint(&repo_clone, false);
-                            let f = if check_wt {
-                                git::compute_repo_git_fingerprint(&repo_clone, true)
-                            } else {
-                                String::new()
-                            };
-                            (m, f)
+                            git::compute_repo_git_fingerprints(&repo_clone, check_wt)
                         })
                         .await
                         else {
@@ -233,27 +258,72 @@ pub fn run() {
                         if meta_fp.is_empty() {
                             continue;
                         }
-                        let mut changed = false;
+                        // First segment of `meta_fp` is raw `.git/HEAD` content (e.g. `ref: refs/heads/feat/x`).
+                        let cur_head_line = meta_fp.split('|').next().unwrap_or("").to_string();
+                        let cur_branch = cur_head_line
+                            .strip_prefix("ref: refs/heads/")
+                            .map(str::to_string)
+                            .unwrap_or_else(|| cur_head_line.chars().take(8).collect());
+                        let mut branch_changed_from: Option<String> = None;
+                        match last_head_ref.get(&repo) {
+                            Some(prev_b) if prev_b != &cur_branch && !cur_branch.is_empty() => {
+                                branch_changed_from = Some(prev_b.clone());
+                                last_head_ref.insert(repo.clone(), cur_branch.clone());
+                            }
+                            None if !cur_branch.is_empty() => {
+                                last_head_ref.insert(repo.clone(), cur_branch.clone());
+                            }
+                            _ => {}
+                        }
+
+                        let mut meta_changed = false;
                         match last_meta_fp.get(&repo) {
-                            Some(prev) if prev != &meta_fp => changed = true,
+                            Some(prev) if prev != &meta_fp => meta_changed = true,
                             None => {
                                 last_meta_fp.insert(repo.clone(), meta_fp.clone());
                             }
                             _ => {}
                         }
+                        let mut wt_changed = false;
                         if check_wt && !full_fp.is_empty() {
                             match last_full_fp.get(&repo) {
-                                Some(prev) if prev != &full_fp => changed = true,
+                                Some(prev) if prev != &full_fp => wt_changed = true,
                                 None => {
                                     last_full_fp.insert(repo.clone(), full_fp.clone());
                                 }
                                 _ => {}
                             }
                         }
-                        if changed {
+
+                        if meta_changed || wt_changed || branch_changed_from.is_some() {
                             last_meta_fp.insert(repo.clone(), meta_fp.clone());
                             if !full_fp.is_empty() {
                                 last_full_fp.insert(repo.clone(), full_fp.clone());
+                            } else if meta_changed {
+                                // Prevent redundant second `git-updated` on the next `check_wt` tick.
+                                last_full_fp.remove(&repo);
+                            }
+                            git_state.repo_index.invalidate(std::path::Path::new(&repo));
+                            if let Some(from_branch) = branch_changed_from {
+                                git_state.close_acp_sessions_for_repo(&repo);
+                                let repo_for_sha = repo.clone();
+                                let head_sha = tokio::task::spawn_blocking(move || {
+                                    git::exec_capture("git", &["rev-parse", "--short", "HEAD"], std::path::Path::new(&repo_for_sha))
+                                        .map(|s| s.trim().to_string())
+                                        .unwrap_or_default()
+                                })
+                                .await
+                                .unwrap_or_default();
+                                git_state.broadcast(
+                                    "branch-switched",
+                                    json!({
+                                        "repoPath": repo,
+                                        "fromBranch": from_branch,
+                                        "toBranch": cur_branch,
+                                        "headSha": head_sha,
+                                        "ts": util::now_iso(),
+                                    }),
+                                );
                             }
                             git_state.broadcast(
                                 "git-updated",

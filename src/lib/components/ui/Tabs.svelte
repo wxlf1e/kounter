@@ -38,7 +38,7 @@
   aria-label={ariaLabel}
   class={cx(
     'flex items-center',
-    variant === 'underline' ? 'gap-1' : 'gap-1 rounded-full border border-line bg-surface-2/80 p-1',
+    variant === 'underline' ? 'gap-1' : 'gap-0.5 rounded-md border border-line bg-bg p-0.5',
     klass,
   )}
 >
@@ -54,27 +54,27 @@
       onclick={() => onchange(item.id)}
       onkeydown={(e) => onKey(e, idx)}
       class={cx(
-        'relative inline-flex shrink-0 items-center gap-1.5 font-medium whitespace-nowrap transition-colors duration-150',
+        'relative inline-flex shrink-0 items-center gap-1.5 font-medium whitespace-nowrap transition-colors duration-100',
         variant === 'underline'
-          ? cx('h-9 rounded-full px-3 text-[12.5px]', active ? 'text-fg-strong' : 'text-muted hover:text-fg')
+          ? cx('h-8 rounded-md px-2.5 text-[12px]', active ? 'text-fg-strong' : 'text-muted hover:text-fg-strong')
           : cx(
-              'h-6.5 rounded-full px-3 text-2xs',
+              'h-6 rounded-[4px] px-2.5 text-[11px]',
               active
-                ? 'border border-accent/45 bg-accent-soft text-fg-strong shadow-[0_0_12px_-4px_var(--glass-glow)]'
-                : 'border border-transparent text-muted hover:text-fg',
+                ? 'bg-surface-2 text-fg-strong'
+                : 'text-muted hover:text-fg-strong',
             ),
       )}
     >
       {#if item.icon}
         {@const Icon = item.icon}
-        <Icon size={variant === 'underline' ? 14 : 12} class={active ? 'text-orchid' : ''} />
+        <Icon size={variant === 'underline' ? 13 : 11} class="opacity-85" />
       {/if}
       {item.label}
       {#if item.badge !== undefined && item.badge !== ''}
-        <span class="rounded-full bg-accent-soft px-1.5 text-[10px] leading-4 text-lavender tabular-nums">{item.badge}</span>
+        <span class="rounded-[3px] border border-line bg-bg px-1 text-[10px] leading-4 text-muted tabular-nums">{item.badge}</span>
       {/if}
       {#if active && variant === 'underline'}
-        <span class="absolute inset-x-3 -bottom-px h-0.5 rounded-full bg-gradient-to-r from-orchid to-accent"></span>
+        <span class="absolute inset-x-2 -bottom-px h-px bg-fg-strong"></span>
       {/if}
     </button>
   {/each}

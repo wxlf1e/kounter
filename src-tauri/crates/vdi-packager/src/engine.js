@@ -146,6 +146,10 @@ function isHunkAlreadyApplied(lines, h, useTrim) {
     return true;
   }
   if (rem.length === 0 && add.length > 0) {
+    // If the exact unpatched [pre, post] slot is still intact, this hunk has NOT been applied yet.
+    if (pre.length > 0 && post.length > 0 && findSubarrayAll(lines, [...pre, ...post], useTrim).length > 0) {
+      return false;
+    }
     const preAnchorOk = pre.filter((l) => l.trim()).length >= 2;
     const postAnchorOk = post.filter((l) => l.trim()).length >= 2;
     if (preAnchorOk && findSubarrayAll(lines, [...pre, ...add], useTrim).length > 0) {
@@ -163,17 +167,16 @@ function isHunkAlreadyApplied(lines, h, useTrim) {
       return true;
     }
     const hasDistinctiveAdd = add.some((l) => l.trim().length >= 10);
-    if (hasDistinctiveAdd) {
-      const preHits = preAnchorOk ? findSubarrayAll(lines, pre, useTrim) : [];
+    if (hasDistinctiveAdd && preAnchorOk && postAnchorOk) {
+      const preHits = findSubarrayAll(lines, pre, useTrim);
+      const postHits = findSubarrayAll(lines, post, useTrim);
       for (const pIdx of preHits) {
-        const winStart = pIdx + pre.length;
-        const winEnd = Math.min(lines.length, winStart + add.length + 25);
-        if (findSubarrayAll(lines.slice(winStart, winEnd), add, useTrim).length > 0) return true;
-      }
-      const postHits = postAnchorOk ? findSubarrayAll(lines, post, useTrim) : [];
-      for (const qIdx of postHits) {
-        const winStart = Math.max(0, qIdx - add.length - 25);
-        if (findSubarrayAll(lines.slice(winStart, qIdx), add, useTrim).length > 0) return true;
+        const spanStart = pIdx + pre.length;
+        for (const qIdx of postHits) {
+          if (qIdx >= spanStart + add.length && qIdx - spanStart <= add.length + 25) {
+            if (findSubarrayAll(lines.slice(spanStart, qIdx), add, useTrim).length > 0) return true;
+          }
+        }
       }
     }
   }

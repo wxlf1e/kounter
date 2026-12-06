@@ -781,10 +781,6 @@ class DocBlockBuilder:
         self.bold_spans.append((ls, ls + u16len(label) + 1))
         self._emit(f"{value}\n")
 
-    def add_bold_line(self, text: str) -> None:
-        s, e = self.add_line(text)
-        self.bold_spans.append((s, e - 1))
-
     def add_placeholder(self, text: str) -> None:
         s, e = self.add_line(text)
         self.italic_muted_spans.append((s, e - 1))
@@ -845,20 +841,6 @@ def collect_dfs_components(spec: dict[str, Any]) -> tuple[list[dict[str, Any]], 
     sub_components = [nodes_map[cid] for cid in dfs_order if cid in nodes_map]
     screen_node = nodes_map.get(root_id)
     return sub_components, screen_node, nodes_map
-
-
-def resolve_node_location(node: dict[str, Any], spec: dict[str, Any]) -> str:
-    """Resolve `Vị trí màn hình` with exact parity to `doc_builder.py`."""
-    loc = str(node.get("screenLocation") or "").strip()
-    if loc:
-        return loc
-    top_loc = str(spec.get("screenLocation") or "").strip()
-    if top_loc:
-        return top_loc
-    screen_id = str(spec.get("rootId") or "root")
-    nodes = {str(n.get("id")): n for n in spec.get("nodes") or [] if isinstance(n, dict)}
-    lbl = strip_leading_numbering(str((nodes.get(screen_id) or {}).get("label") or ""))
-    return format_prefixed_title(lbl, "Màn hình")
 
 
 def resolve_images(node: dict[str, Any], spec_dir: Path) -> list[str]:

@@ -17,8 +17,9 @@ export type InlineToken =
 export type MdBlock =
   | { kind: 'heading'; level: 1 | 2 | 3 | 4; tokens: InlineToken[] }
   | { kind: 'paragraph'; tokens: InlineToken[] }
-  | { kind: 'code'; lang: string; code: string }
+  | { kind: 'code'; lang: string; code: string; incomplete?: boolean }
   | { kind: 'quote'; lines: InlineToken[][] }
+  | { kind: 'callout'; alertKind: string; lines: InlineToken[][] }
   | { kind: 'hr' }
   | { kind: 'list'; items: { ordered: boolean; marker?: string; tokens: InlineToken[]; indent: number }[] }
   | { kind: 'table'; headers: InlineToken[][]; rows: InlineToken[][][] };
@@ -145,17 +146,19 @@ export function parseMarkdown(source: string): MdBlock[] {
       const fenceLen = fenceMatch[1].length;
       const lang = fenceMatch[2] || '';
       const codeLines: string[] = [];
+      let closed = false;
       i++;
       while (i < lines.length) {
         const cur = lines[i].trim();
         if (cur.startsWith(fenceChar.repeat(fenceLen)) && cur.replaceAll(fenceChar, '').trim() === '') {
+          closed = true;
           i++;
           break;
         }
         codeLines.push(lines[i]);
         i++;
       }
-      blocks.push({ kind: 'code', lang, code: codeLines.join('\n') });
+      blocks.push({ kind: 'code', lang, code: codeLines.join('\n'), incomplete: !closed });
       continue;
     }
 
@@ -175,15 +178,38 @@ export function parseMarkdown(source: string): MdBlock[] {
       continue;
     }
 
-    // 4. Blockquote
+    // 4. Blockquote & LearnHarness Key-Idea Callout (> [!IMPORTANT], > [!NOTE], ...)
     if (trimmed.startsWith('>')) {
-      const qLines: InlineToken[][] = [];
+      const rawQuoteLines: string[] = [];
       while (i < lines.length && lines[i].trim().startsWith('>')) {
         const content = lines[i].trim().replace(/^>\s?/, '');
-        if (content) qLines.push(parseInline(content));
+        rawQuoteLines.push(content);
         i++;
       }
-      if (qLines.length > 0) blocks.push({ kind: 'quote', lines: qLines });
+      const firstNonEmptyIdx = rawQuoteLines.findIndex((l) => l.trim().length > 0);
+      const alertMatch =
+        firstNonEmptyIdx >= 0
+          ? /^\[!(note|tip|important|warning|caution)\]\s*(.*)$/i.exec(rawQuoteLines[firstNonEmptyIdx].trim())
+          : null;
+      if (alertMatch) {
+        const alertKind = alertMatch[1].toLowerCase();
+        const trailing = alertMatch[2].trim();
+        const bodyLines: InlineToken[][] = [];
+        if (trailing) bodyLines.push(parseInline(trailing));
+        for (let qi = firstNonEmptyIdx + 1; qi < rawQuoteLines.length; qi++) {
+          const c = rawQuoteLines[qi].trim();
+          if (c) bodyLines.push(parseInline(c));
+        }
+        if (bodyLines.length > 0) {
+          blocks.push({ kind: 'callout', alertKind, lines: bodyLines });
+        }
+      } else {
+        const qLines = rawQuoteLines
+          .map((c) => c.trim())
+          .filter((c) => c.length > 0)
+          .map((c) => parseInline(c));
+        if (qLines.length > 0) blocks.push({ kind: 'quote', lines: qLines });
+      }
       continue;
     }
 

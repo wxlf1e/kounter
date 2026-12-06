@@ -161,6 +161,7 @@ async fn file_handler(
                 Response::builder()
                     .status(StatusCode::OK)
                     .header(header::CONTENT_TYPE, mime.essence_str())
+                    .header(header::CACHE_CONTROL, "public, max-age=31536000, immutable")
                     .body(Body::from(bytes))
                     .unwrap()
             }
@@ -172,19 +173,45 @@ async fn file_handler(
 
 async fn sse_handler(State(state): State<Arc<AppState>>) -> Response {
     let mut rx = state.events.subscribe();
+    let mut term_rx = state.terminal_events.subscribe();
     let stream = async_stream(move |tx| async move {
         let _ = tx.send(Ok::<_, Infallible>(Bytes::from("event: connected\ndata: {}\n\n"))).await;
+        let mut ping = tokio::time::interval(std::time::Duration::from_secs(25));
+        ping.tick().await;
         loop {
-            match rx.recv().await {
-                Ok((event, data)) => {
-                    let data_str = serde_json::to_string(&data).unwrap_or_else(|_| "null".into());
-                    let chunk = format!("event: {event}\ndata: {data_str}\n\n");
-                    if tx.send(Ok(Bytes::from(chunk))).await.is_err() {
+            tokio::select! {
+                _ = tx.closed() => break,
+                _ = ping.tick() => {
+                    if tx.send(Ok(Bytes::from(": keep-alive\n\n"))).await.is_err() {
                         break;
                     }
                 }
-                Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) => continue,
-                Err(_) => break,
+                ev = rx.recv() => {
+                    match ev {
+                        Ok((event, data)) => {
+                            let data_str = serde_json::to_string(&data).unwrap_or_else(|_| "null".into());
+                            let chunk = format!("event: {event}\ndata: {data_str}\n\n");
+                            if tx.send(Ok(Bytes::from(chunk))).await.is_err() {
+                                break;
+                            }
+                        }
+                        Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) => continue,
+                        Err(_) => break,
+                    }
+                }
+                tev = term_rx.recv() => {
+                    match tev {
+                        Ok((event, data)) => {
+                            let data_str = serde_json::to_string(&data).unwrap_or_else(|_| "null".into());
+                            let chunk = format!("event: {event}\ndata: {data_str}\n\n");
+                            if tx.send(Ok(Bytes::from(chunk))).await.is_err() {
+                                break;
+                            }
+                        }
+                        Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) => continue,
+                        Err(_) => break,
+                    }
+                }
             }
         }
     });

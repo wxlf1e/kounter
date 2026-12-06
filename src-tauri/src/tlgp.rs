@@ -113,11 +113,6 @@ pub fn materialize_tlgp_toolkit(dir: &Path) -> Result<PathBuf> {
     Ok(auto_py)
 }
 
-/// Materializes `tlgp_auto_generate.py` (along with its sibling helpers) into `dir`.
-pub fn materialize_auto_generate_script(dir: &Path) -> Result<PathBuf> {
-    materialize_tlgp_toolkit(dir)
-}
-
 /// Port of `getTlgpSkillStatus` (blocking: spawns python).
 pub fn get_tlgp_skill_status() -> Value {
     let python_bin = resolve_docx_python();

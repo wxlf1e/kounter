@@ -48,6 +48,60 @@ export async function copyText(text: string): Promise<void> {
   await navigator.clipboard.writeText(text);
 }
 
+/** Copies an HTMLCanvasElement as PNG to clipboard (Tauri native RGBA clipboard with browser download fallback). */
+export async function copyCanvasPng(
+  canvas: HTMLCanvasElement,
+  fallbackFilename = 'so-do-nghiep-vu.png',
+): Promise<'clipboard' | 'downloaded'> {
+  if (isTauri) {
+    const ctx = canvas.getContext('2d');
+    if (ctx) {
+      let tauriImg: { close: () => Promise<void> } | null = null;
+      try {
+        const [{ Image }, { writeImage }] = await Promise.all([
+          import('@tauri-apps/api/image'),
+          import('@tauri-apps/plugin-clipboard-manager'),
+        ]);
+        const imgData = ctx.getImageData(0, 0, canvas.width, canvas.height);
+        const created = await Image.new(new Uint8Array(imgData.data.buffer), canvas.width, canvas.height);
+        tauriImg = created;
+        await writeImage(created);
+        return 'clipboard';
+      } catch {
+        // Fall through to PNG download fallback if native image clipboard is unavailable
+      } finally {
+        if (tauriImg) {
+          await tauriImg.close().catch(() => {});
+        }
+      }
+    }
+  }
+
+  const blob = await new Promise<Blob | null>((resolve) => canvas.toBlob(resolve, 'image/png'));
+  if (!blob) {
+    throw new Error('Không tạo được ảnh PNG từ sơ đồ.');
+  }
+
+  if (!isTauri && typeof navigator !== 'undefined' && navigator.clipboard && typeof ClipboardItem !== 'undefined') {
+    try {
+      await navigator.clipboard.write([new ClipboardItem({ 'image/png': blob })]);
+      return 'clipboard';
+    } catch {
+      // Fall through to PNG download fallback
+    }
+  }
+
+  const url = URL.createObjectURL(blob);
+  const link = document.createElement('a');
+  link.href = url;
+  link.download = fallbackFilename;
+  document.body.appendChild(link);
+  link.click();
+  link.remove();
+  setTimeout(() => URL.revokeObjectURL(url), 1000);
+  return 'downloaded';
+}
+
 export async function openExternal(url: string): Promise<void> {
   if (isTauri) {
     const { openUrl } = await import('@tauri-apps/plugin-opener');

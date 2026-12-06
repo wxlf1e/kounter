@@ -93,23 +93,6 @@ export function roleLabelVi(role: FrameRole): string {
   }
 }
 
-export function roleBadgeCls(role: FrameRole): string {
-  switch (role) {
-    case 'screen':
-      return 'border-accent/45 bg-accent-soft text-lavender';
-    case 'component':
-      return 'border-indigo/45 bg-indigo-soft text-indigo';
-    case 'shared-component':
-      return 'border-success/45 bg-success-soft text-success';
-    case 'state':
-      return 'border-fuchsia/40 bg-fuchsia-soft text-fuchsia';
-    case 'responsive':
-      return 'border-warning/45 bg-warning-soft text-warning';
-    case 'reference':
-      return 'border-line bg-surface-2 text-subtle';
-  }
-}
-
 /**
  * Organizes flat Figma frames into the canonical 3-level Frontend tree:
  * - Feature -> Screens -> (States, Responsives, Components -> Component States/Responsives)

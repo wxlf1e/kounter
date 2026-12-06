@@ -41,6 +41,7 @@
   import Button from './ui/Button.svelte';
   import Dialog from './ui/Dialog.svelte';
   import Input from './ui/Input.svelte';
+  import Select, { type SelectOption } from './ui/Select.svelte';
 
   interface Props {
     open: boolean;
@@ -845,10 +846,10 @@
   <!-- ULTRA-MINIMAL HEADER: STATUS + 2 SCAN BUTTONS + OPTIONAL IMAGE TOGGLE + OVERFLOW MENU -->
   <header class="flex shrink-0 flex-wrap items-center justify-between gap-2.5 border-b border-line px-5 py-3">
     <div class="flex min-w-0 items-center gap-2.5">
-      <span class="glass-orb-active flex size-8 shrink-0 items-center justify-center rounded-full">
-        <Columns2 size={15} aria-hidden="true" />
+      <span class="flex size-7.5 shrink-0 items-center justify-center rounded-md border border-line bg-bg text-fg-strong">
+        <Columns2 size={14} aria-hidden="true" />
       </span>
-      <h3 class="truncate text-[14px] font-semibold tracking-tight text-fg-strong">Soi Live CSS</h3>
+      <h3 class="font-title truncate text-[15px] text-fg-strong">Soi Live CSS</h3>
       <button
         type="button"
         onclick={() => {
@@ -993,11 +994,18 @@
       <div class="flex flex-wrap items-center justify-between gap-2 text-[11px]">
         <div class="flex min-w-0 flex-1 items-center gap-2">
           {#if (chromeStatus?.tabs?.length ?? 0) > 0}
-            <select bind:value={selectedTabId} aria-label="Chọn tab Chrome" class="ctl h-6.5 max-w-sm flex-1 px-2 text-[11px]">
-              {#each chromeStatus?.tabs ?? [] as t (t.id)}
-                <option value={t.id}>{t.title || 'Tab'} — {t.url}</option>
-              {/each}
-            </select>
+            <Select
+              inputSize="xs"
+              class="max-w-sm flex-1"
+              minMenuWidth={280}
+              ariaLabel="Chọn tab Chrome"
+              bind:value={selectedTabId}
+              options={(chromeStatus?.tabs ?? []).map<SelectOption>((t) => ({
+                value: t.id,
+                label: t.title || 'Tab',
+                hint: t.url,
+              }))}
+            />
           {:else}
             <span class="text-subtle">Tự động bắt tab localhost đang mở trên Chrome</span>
           {/if}
@@ -1033,21 +1041,25 @@
     <div class="flex shrink-0 flex-wrap items-center justify-between gap-2 border-b border-line bg-surface/55 px-5 py-2">
       <div class="flex min-w-0 items-center gap-2">
         <span class="text-[11px] font-medium text-muted">Đang soi:</span>
-        <select
+        <Select
+          inputSize="sm"
+          class="max-w-[340px]"
+          minMenuWidth={260}
+          ariaLabel="Chọn màn hình hoặc cả cụm đang xem"
           value={viewMode === 'cluster' ? CLUSTER_KEY : activeScreen?.id ?? ''}
-          onchange={(e) => handleScopeSelect(e.currentTarget.value)}
-          aria-label="Chọn màn hình hoặc cả cụm đang xem"
-          class="ctl h-7 max-w-[340px] px-2.5 text-[12px] font-semibold text-fg-strong"
-        >
-          {#if capturedScreenCount > 1 || auditByKey[CLUSTER_KEY]?.available}
-            <option value={CLUSTER_KEY}>
-              ⚡ Cả cụm ({auditByKey[CLUSTER_KEY]?.screenCount ?? capturedScreenCount} màn đã soi — đã khử trùng)
-            </option>
-          {/if}
-          {#each selectorOptions as opt (opt.id)}
-            <option value={opt.id}>{opt.label}</option>
-          {/each}
-        </select>
+          onvaluechange={(val) => handleScopeSelect(val)}
+          options={[
+            ...(capturedScreenCount > 1 || auditByKey[CLUSTER_KEY]?.available
+              ? [
+                  {
+                    value: CLUSTER_KEY,
+                    label: `Cả cụm (${auditByKey[CLUSTER_KEY]?.screenCount ?? capturedScreenCount} màn đã soi — đã khử trùng)`,
+                  },
+                ]
+              : []),
+            ...selectorOptions.map<SelectOption>((opt) => ({ value: opt.id, label: opt.label })),
+          ]}
+        />
 
         {#if autoMatchedBadge && viewMode === 'screen'}
           <span class="rounded-full border border-accent/40 bg-accent-soft px-2 py-0.5 text-[10px] font-medium text-lavender">

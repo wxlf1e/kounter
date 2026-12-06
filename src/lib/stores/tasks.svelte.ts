@@ -1,7 +1,6 @@
 import { api } from '../api';
 import { readFileAsBase64 } from '../native';
 import type {
-  AnnotatorResponse,
   BundleResponse,
   DocCategory,
   RunMode,
@@ -92,7 +91,7 @@ class TasksStore {
       const data = await api<TaskResponse>('/api/tasks', { method: 'POST', body: { title } });
       this.upsert(data.task);
       this.select(data.task.id);
-      ui.setTab('inputs');
+      ui.setTab('bugfix');
     });
   }
 
@@ -182,9 +181,16 @@ class TasksStore {
     });
     if (!ok) return;
     await this.guard(async () => {
+      const prevIdx = task.screens.findIndex((s) => s.id === screen.id);
       const data = await api<TaskResponse>(`/api/tasks/${task.id}/screens/${screen.id}`, { method: 'DELETE' });
       this.upsert(data.task);
-      this.selectedScreenId = data.task.screens?.[0]?.id ?? null;
+      const remaining = data.task.screens ?? [];
+      if (remaining.length === 0) {
+        this.selectedScreenId = null;
+      } else {
+        const nextIdx = Math.min(Math.max(0, prevIdx), remaining.length - 1);
+        this.selectedScreenId = remaining[nextIdx].id;
+      }
     });
   }
 
@@ -193,7 +199,7 @@ class TasksStore {
     if (files.length === 0) return;
     await this.guard(async () => {
       let activeTaskId = targetTaskId;
-      let lastScreenId: string | null = null;
+      let firstScreenId: string | null = null;
       for (const file of files) {
         const bundle: unknown = JSON.parse(await file.text());
         const endpoint = activeTaskId
@@ -201,11 +207,13 @@ class TasksStore {
           : '/api/figma-bundle';
         const data = await api<BundleResponse>(endpoint, { method: 'POST', body: bundle });
         activeTaskId = data.taskId;
-        lastScreenId = data.screenId;
+        if (!firstScreenId) firstScreenId = data.screenId;
         this.upsert(data.task);
       }
       if (activeTaskId) {
-        this.select(activeTaskId, lastScreenId);
+        const latest = this.tasks.find((t) => t.id === activeTaskId);
+        const startId = targetTaskId ? (firstScreenId ?? latest?.screens?.[0]?.id ?? null) : (latest?.screens?.[0]?.id ?? firstScreenId);
+        this.select(activeTaskId, startId);
         ui.setTab('inputs');
       }
       toasts.success(`Đã import ${files.length} màn hình`);
@@ -268,16 +276,28 @@ class TasksStore {
     return { effort: task.effort || 'high', model: (task.model || '').trim(), autoApprove: !!task.autoApprove };
   }
 
-  async run(mode: RunMode, followupPrompt = ''): Promise<boolean> {
+  async run(
+    mode: RunMode,
+    followupPrompt = '',
+    images?: { mimeType: string; base64: string }[],
+    opts?: { directChat?: boolean; resetConversation?: boolean },
+  ): Promise<boolean> {
     const task = this.selected;
     if (!task) return false;
-    const resetConversation = agent.consumeReset(task.id);
+    const resetConversation = Boolean(opts?.resetConversation) || agent.consumeReset(task.id);
     agent.set(task.id, `${STARTING_TEXT}\n\n`, true);
     ui.openAgentDrawer();
     const ok = await this.guard(() =>
       api(`/api/tasks/${task.id}/run`, {
         method: 'POST',
-        body: { mode, ...this.runOptions(task), followupPrompt, resetConversation },
+        body: {
+          mode,
+          ...this.runOptions(task),
+          followupPrompt,
+          resetConversation,
+          ...(opts?.directChat ? { directChat: true } : {}),
+          ...(images && images.length > 0 ? { images } : {}),
+        },
       }),
     );
     if (!ok) {
@@ -287,30 +307,42 @@ class TasksStore {
     return true;
   }
 
-  async followUp(text: string, mode?: RunMode): Promise<boolean> {
+  async followUp(
+    text: string,
+    mode?: RunMode,
+    images?: { mimeType: string; base64: string }[],
+    directChat = true,
+  ): Promise<boolean> {
     const task = this.selected;
-    if (!task || !text.trim()) return false;
-    return this.run(mode || task.mode || 'accept-edits', text.trim());
+    if (!task || (!text.trim() && (!images || images.length === 0))) return false;
+    return this.run(mode || task.mode || 'accept-edits', text.trim(), images, { directChat });
   }
 
-  async auditTlnv(): Promise<void> {
-    const task = this.selected;
-    if (!task) return;
-    agent.set(task.id, 'Đang chạy đối chiếu tài liệu nghiệp vụ vs Code qua Antigravity...\n\n', true);
-    ui.openAgentDrawer();
-    const ok = await this.guard(() =>
-      api(`/api/tasks/${task.id}/audit-tlnv`, { method: 'POST', body: this.runOptions(task) }),
-    );
-    if (!ok) agent.clear(task.id);
-  }
-
-  async runBizflowMap(extraNote = ''): Promise<boolean> {
+  async runBizflowSummarize(): Promise<boolean> {
     const task = this.selected;
     if (!task) return false;
-    agent.set(task.id, 'Đang chạy AI map Sơ đồ nghiệp vụ (TLNV ↔ code, API, mã lỗi, gap)...\n\n', true);
+    agent.set(task.id, 'Đang đọc TLNV để tóm tắt nghiệp vụ và soi lỗ hổng tài liệu...\n\n', true);
     ui.openAgentDrawer();
     const ok = await this.guard(() =>
-      api(`/api/tasks/${task.id}/bizflow-map`, { method: 'POST', body: { ...this.runOptions(task), extraNote } }),
+      api(`/api/tasks/${task.id}/bizflow/summarize`, { method: 'POST', body: this.runOptions(task) }),
+    );
+    if (!ok) {
+      agent.clear(task.id);
+      return false;
+    }
+    return true;
+  }
+
+  async runBizflowMapCode(scopeDir = ''): Promise<boolean> {
+    const task = this.selected;
+    if (!task) return false;
+    agent.set(task.id, 'Đang quét Code FE để ghép API, trường dữ liệu và đối chiếu TLNV...\n\n', true);
+    ui.openAgentDrawer();
+    const ok = await this.guard(() =>
+      api(`/api/tasks/${task.id}/bizflow/map-code`, {
+        method: 'POST',
+        body: { ...this.runOptions(task), scopeDir },
+      }),
     );
     if (!ok) {
       agent.clear(task.id);
@@ -359,11 +391,17 @@ class TasksStore {
   async resetConversation(): Promise<void> {
     const task = this.selected;
     if (!task) return;
+    agent.clear(task.id);
+    agent.clearSessionMeta(task.id);
     agent.markReset(task.id);
-    if (task.conversationId) {
-      await this.savePatch({ conversationId: null }, task.id);
+    try {
+      await api(`/api/tasks/${task.id}/acp-close`, { method: 'POST' });
+    } catch {
+      // ignore if no warm ACP session exists
     }
-    toasts.show('Lần chạy kế tiếp sẽ mở phiên hội thoại mới');
+    const nextStart = (task.runs ?? []).length;
+    await this.savePatch({ conversationId: null, chatSessionStartIdx: nextStart }, task.id);
+    toasts.success('Đã mở đoạn chat mới', { category: 'antigravity' });
   }
 
   async runTlgp(
@@ -390,21 +428,6 @@ class TasksStore {
     if (!ok) agent.clear(task.id);
   }
 
-  async launchAnnotator(screenId: string, imagePath: string): Promise<void> {
-    const task = this.selected;
-    if (!task) return;
-    await this.guard(async () => {
-      const res = await api<AnnotatorResponse>(`/api/tasks/${task.id}/tlgp-annotator`, {
-        method: 'POST',
-        body: { screenId, imagePath },
-      });
-      if (res.task) this.upsert(res.task);
-      toasts.success(
-        res.alreadyRunning ? `Annotator đang chạy sẵn (${res.url})` : `Đã mở TLGP Annotator (${res.url})`,
-      );
-    });
-  }
-
   async openPath(absPath: string, reveal: boolean): Promise<void> {
     const task = this.selected;
     if (!task) return;
@@ -416,8 +439,17 @@ class TasksStore {
     switch (ev.event) {
       case 'figma-received': {
         const { task, screen } = ev.data;
+        const sameTask = this.selectedId === task.id;
+        const currentStillExists =
+          sameTask &&
+          Boolean(this.selectedScreenId) &&
+          (task.screens ?? []).some((s) => s.id === this.selectedScreenId);
         this.upsert(task);
-        this.select(task.id, screen?.id ?? null);
+        if (currentStillExists) {
+          this.select(task.id, this.selectedScreenId);
+        } else {
+          this.select(task.id, task.screens?.[0]?.id ?? screen?.id ?? null);
+        }
         ui.setTab('inputs');
         toasts.success(`Đã nhận màn hình "${screen?.name ?? 'Figma'}" từ Figma`);
         return;
@@ -437,6 +469,18 @@ class TasksStore {
       }
       case 'agy-event':
         agent.append(ev.data.taskId, ev.data.payload);
+        return;
+      case 'agy-permission': {
+        agent.setPermission(ev.data);
+        ui.openAgentDrawer();
+        toasts.show(`Antigravity cần duyệt quyền: ${ev.data.toolTitle}`, 'info', 6000, {
+          category: 'antigravity',
+          title: 'Duyệt quyền công cụ (ACP)',
+        });
+        return;
+      }
+      case 'agy-permission-resolved':
+        agent.clearPermission(ev.data.taskId, ev.data.requestId);
         return;
       case 'agy-done': {
         agent.clear(ev.data.taskId);

@@ -28,7 +28,7 @@
 {#if open}
   <div
     class={cx(
-      'fixed inset-0 z-[60] flex animate-fade-in justify-center bg-overlay backdrop-blur-[5px]',
+      'fixed inset-0 z-[60] flex animate-fade-in justify-center bg-overlay',
       position === 'top' ? 'items-start pt-[12vh]' : 'items-center',
     )}
   >
@@ -40,7 +40,7 @@
       aria-modal="true"
       aria-label={label}
       tabindex="-1"
-      class={cx('glass-popover relative animate-pop-in focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent/60', klass)}
+      class={cx('glass-popover relative animate-pop-in', klass)}
     >
       {@render children()}
     </div>

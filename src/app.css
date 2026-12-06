@@ -3,176 +3,147 @@
 @custom-variant dark (&:where(.dark, .dark *));
 
 /* ============================================================================
- * KOUNTER — DARK FINTECH CLAYMORPHISM + TRANSLUCENT GLASS + CUSTOM THEME ENGINE
- * Default Theme: Fintech Cobalt Blue (#3B82F6) · Corner Gradient Glow Cards
- * Soft 3D Claymorphism double inner/outer bevels · Low-opacity see-through shell
+ * KOUNTER — LEARNHARNESS EDITORIAL DESIGN SYSTEM
+ * Palette: Default #141414 canvas, #1c1c1c surface, #2a2a2a hover, #434343 edge
+ * Fonts:   JetBrains Mono (UI chrome/code) · Source Sans 3 (prose/titles) · CMU Serif (brand)
+ * Rhythm:  4px grid · 4/8/12px radii · Flat matte 1px hairlines · Zero clay/glow/blur
  * ============================================================================ */
 
-:root {
-  --bg-alpha: 0.72;
-  --surface-alpha: 0.86;
-  --chrome-alpha: 0.84;
-  --sidebar-alpha: 0.86;
-
-  /* Light Soft Clay Porcelain Tokens */
-  --bg: rgba(236, 241, 250, var(--bg-alpha));
-  --bg-solid: #ecf1fa;
-  --bg-canvas: radial-gradient(960px 580px at 4% -6%, color-mix(in srgb, var(--accent) 18%, transparent), transparent 56%),
-    radial-gradient(840px 520px at 96% 8%, color-mix(in srgb, var(--accent-2) 15%, transparent), transparent 54%),
-    radial-gradient(720px 500px at 50% 108%, color-mix(in srgb, var(--accent) 10%, transparent), transparent 60%),
-    rgba(236, 241, 250, var(--bg-alpha));
-  --chrome: rgba(248, 250, 255, var(--chrome-alpha));
-  --sidebar: rgba(244, 247, 254, var(--sidebar-alpha));
-  --surface: rgba(255, 255, 255, var(--surface-alpha));
-  --surface-2: rgba(235, 241, 252, 0.84);
-  --surface-3: rgba(224, 232, 248, 0.92);
-  --line: rgba(15, 23, 42, 0.095);
-  --line-strong: rgba(15, 23, 42, 0.17);
-  --clay-border: rgba(255, 255, 255, 0.88);
-  --glass-rim: rgba(255, 255, 255, 0.95);
-  --glass-glow: rgba(37, 99, 235, 0.28);
-
-  --fg: #1e293b;
-  --fg-strong: #090d16;
-  --fg-muted: #475569;
-  --fg-subtle: #59677b;
-
-  /* Default Dynamic Accent (Fintech Cobalt Blue — overridden live by Custom Theme Engine) */
-  --accent-rgb: 37, 99, 235;
-  --accent: #1d4ed8;
-  --accent-2: #0284c7;
-  --accent-hover: #2563eb;
-  --accent-deep: #1e40af;
-  --accent-btn-top: #2563eb;
-  --accent-btn-bottom: #1d4ed8;
-  --accent-soft: rgba(37, 99, 235, 0.11);
-  --orchid: #1d4ed8;
-  --orchid-soft: rgba(37, 99, 235, 0.11);
-  --lavender: #1e40af;
-  --indigo: #4f46e5;
-  --indigo-soft: rgba(79, 70, 229, 0.11);
-  --fuchsia: #0284c7;
-  --fuchsia-soft: rgba(2, 132, 199, 0.11);
-
-  --success: #15803d;
-  --success-soft: rgba(21, 128, 61, 0.11);
-  --warning: #b45309;
-  --warning-soft: rgba(180, 83, 9, 0.12);
-  --danger: #dc2626;
-  --danger-soft: rgba(220, 38, 38, 0.11);
-  --info: #0284c7;
-  --info-soft: rgba(2, 132, 199, 0.11);
-
-  /* Shared Motion Tokens (Clay soft-spring enter, brisk exit) */
-  --dur-fast: 115ms;
-  --dur-enter: 220ms;
-  --dur-exit: 140ms;
-  --ease-enter: cubic-bezier(0.34, 1.32, 0.64, 1);
-  --ease-exit: cubic-bezier(0.4, 0, 1, 1);
-
-  --overlay: rgba(8, 13, 28, 0.44);
-  --clay-shadow:
-    0 18px 34px -14px rgba(15, 23, 42, 0.15),
-    0 6px 14px -6px rgba(15, 23, 42, 0.08),
-    inset 0 2px 3px rgba(255, 255, 255, 0.96),
-    inset 2px 0 3px rgba(255, 255, 255, 0.65),
-    inset 0 -4px 10px rgba(148, 163, 184, 0.24);
-  --clay-shadow-hover:
-    0 22px 42px -14px rgba(15, 23, 42, 0.19),
-    0 0 0 1px color-mix(in srgb, var(--accent) 26%, transparent),
-    inset 0 2px 3px rgba(255, 255, 255, 0.98),
-    inset 0 -4px 10px rgba(148, 163, 184, 0.22);
-  --clay-well-shadow:
-    inset 0 2px 6px rgba(15, 23, 42, 0.09),
-    inset 0 -1px 1px rgba(255, 255, 255, 0.85);
-  --shadow-pop:
-    0 26px 60px -14px rgba(15, 23, 42, 0.25),
-    inset 0 2px 2px rgba(255, 255, 255, 0.96),
-    inset 0 -4px 10px rgba(148, 163, 184, 0.2);
-  --shadow-card: var(--clay-shadow);
-  --glass-blur: 20px;
-  --scrollbar: rgba(71, 85, 105, 0.26);
-  color-scheme: light;
+/* Bundled offline LearnHarness typography (Latin + Latin-ext + Vietnamese) */
+@font-face {
+  font-family: 'lh-cmu';
+  src: url('/fonts/cmunbx.ttf') format('truetype');
+  font-weight: 700;
+  font-style: normal;
+  font-display: swap;
 }
 
+@font-face {
+  font-family: 'JetBrains Mono';
+  font-style: normal;
+  font-weight: 100 800;
+  font-display: swap;
+  src: url('/fonts/jetbrains-mono-vietnamese.woff2') format('woff2');
+  unicode-range: U+0102-0103, U+0110-0111, U+0128-0129, U+0168-0169, U+01A0-01A1, U+01AF-01B0, U+0300-0301, U+0303-0304, U+0308-0309, U+0323, U+0329, U+1EA0-1EF9, U+20AB;
+}
+@font-face {
+  font-family: 'JetBrains Mono';
+  font-style: normal;
+  font-weight: 100 800;
+  font-display: swap;
+  src: url('/fonts/jetbrains-mono-latin-ext.woff2') format('woff2');
+  unicode-range: U+0100-02BA, U+02BD-02C5, U+02C7-02CC, U+02CE-02D7, U+02DD-02FF, U+0304, U+0308, U+0329, U+1D00-1DBF, U+1E00-1E9F, U+1EF2-1EFF, U+2020, U+20A0-20AB, U+20AD-20C4, U+2113, U+2C60-2C7F, U+A720-A7FF;
+}
+@font-face {
+  font-family: 'JetBrains Mono';
+  font-style: normal;
+  font-weight: 100 800;
+  font-display: swap;
+  src: url('/fonts/jetbrains-mono-latin.woff2') format('woff2');
+  unicode-range: U+0000-00FF, U+0131, U+0152-0153, U+02BB-02BC, U+02C6, U+02DA, U+02DC, U+0304, U+0308, U+0329, U+2000-206F, U+20AC, U+2122, U+2191, U+2193, U+2212, U+2215, U+FEFF, U+FFFD;
+}
+
+@font-face {
+  font-family: 'Source Sans 3';
+  font-style: normal;
+  font-weight: 200 900;
+  font-display: swap;
+  src: url('/fonts/source-sans-3-vietnamese.woff2') format('woff2');
+  unicode-range: U+0102-0103, U+0110-0111, U+0128-0129, U+0168-0169, U+01A0-01A1, U+01AF-01B0, U+0300-0301, U+0303-0304, U+0308-0309, U+0323, U+0329, U+1EA0-1EF9, U+20AB;
+}
+@font-face {
+  font-family: 'Source Sans 3';
+  font-style: normal;
+  font-weight: 200 900;
+  font-display: swap;
+  src: url('/fonts/source-sans-3-latin-ext.woff2') format('woff2');
+  unicode-range: U+0100-02BA, U+02BD-02C5, U+02C7-02CC, U+02CE-02D7, U+02DD-02FF, U+0304, U+0308, U+0329, U+1D00-1DBF, U+1E00-1E9F, U+1EF2-1EFF, U+2020, U+20A0-20AB, U+20AD-20C4, U+2113, U+2C60-2C7F, U+A720-A7FF;
+}
+@font-face {
+  font-family: 'Source Sans 3';
+  font-style: normal;
+  font-weight: 200 900;
+  font-display: swap;
+  src: url('/fonts/source-sans-3-latin.woff2') format('woff2');
+  unicode-range: U+0000-00FF, U+0131, U+0152-0153, U+02BB-02BC, U+02C6, U+02DA, U+02DC, U+0304, U+0308, U+0329, U+2000-206F, U+20AC, U+2122, U+2191, U+2193, U+2212, U+2215, U+FEFF, U+FFFD;
+}
+
+:root,
 .dark {
-  /* Dark Fintech Midnight Translucent Shell */
-  --bg: rgba(7, 11, 22, var(--bg-alpha));
-  --bg-solid: #070b16;
-  --bg-canvas: radial-gradient(960px 580px at 8% -8%, color-mix(in srgb, var(--accent) 22%, transparent), transparent 56%),
-    radial-gradient(820px 540px at 94% 6%, color-mix(in srgb, var(--accent-2) 14%, transparent), transparent 54%),
-    radial-gradient(740px 480px at 50% 108%, color-mix(in srgb, var(--accent) 13%, transparent), transparent 60%),
-    rgba(6, 10, 20, var(--bg-alpha));
-  --chrome: rgba(12, 18, 34, var(--chrome-alpha));
-  --sidebar: rgba(11, 16, 31, var(--sidebar-alpha));
-  --surface: rgba(16, 23, 42, var(--surface-alpha));
-  --surface-2: rgba(23, 33, 58, 0.72);
-  --surface-3: rgba(32, 46, 78, 0.84);
-  --line: rgba(148, 179, 255, 0.125);
-  --line-strong: rgba(148, 179, 255, 0.24);
-  --clay-border: rgba(148, 186, 255, 0.16);
-  --glass-rim: rgba(219, 234, 254, 0.18);
-  --glass-glow: rgba(59, 130, 246, 0.44);
+  color-scheme: dark;
+  --font-ui: 'JetBrains Mono', ui-monospace, SFMono-Regular, Menlo, monospace;
+  --font-mono: 'JetBrains Mono', ui-monospace, SFMono-Regular, Menlo, monospace;
+  --font-prose: 'Source Sans 3', -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif;
+  --font-brand: 'lh-cmu', Georgia, 'Times New Roman', serif;
+  --font-title: var(--font-prose);
 
-  --fg: #e2e8f0;
-  --fg-strong: #f8fafc;
-  --fg-muted: #94a3b8;
-  --fg-subtle: #8b9bb4;
+  --bg: #141414;
+  --bg-solid: #141414;
+  --bg-canvas: #141414;
+  --chrome: #141414;
+  --sidebar: #141414;
+  --surface: #1c1c1c;
+  --surface-2: #2a2a2a;
+  --surface-3: #343434;
+  --line: #434343;
+  --line-strong: #5b5b5b;
+  --clay-border: #434343;
+  --glass-rim: transparent;
+  --glass-glow: transparent;
 
-  /* Default Dark Fintech Cobalt Blue Accent */
-  --accent-rgb: 59, 130, 246;
-  --accent: #3b82f6;
-  --accent-2: #38bdf8;
-  --accent-hover: #60a5fa;
-  --accent-deep: #1d4ed8;
-  --accent-btn-top: #2563eb;
-  --accent-btn-bottom: #1d4ed8;
-  --accent-soft: rgba(59, 130, 246, 0.16);
-  --orchid: #60a5fa;
-  --orchid-soft: rgba(59, 130, 246, 0.16);
-  --lavender: #93c5fd;
-  --indigo: #818cf8;
-  --indigo-soft: rgba(129, 140, 248, 0.15);
-  --fuchsia: #38bdf8;
-  --fuchsia-soft: rgba(56, 189, 248, 0.15);
+  --fg: #e6e6e6;
+  --fg-strong: #e6e6e6;
+  --fg-muted: #8d8d8d;
+  --fg-subtle: #8d8d8d;
+
+  --primary-bg: #e6e6e6;
+  --primary-fg: #141414;
+
+  --accent-rgb: 141, 141, 141;
+  --accent: #8d8d8d;
+  --accent-2: #e6e6e6;
+  --accent-hover: #a6a6a6;
+  --accent-deep: #707070;
+  --accent-soft: rgba(141, 141, 141, 0.16);
+  --orchid: #8d8d8d;
+  --orchid-soft: rgba(141, 141, 141, 0.16);
+  --lavender: #e6e6e6;
+  --indigo: #e6e6e6;
+  --indigo-soft: rgba(230, 230, 230, 0.12);
+  --fuchsia: #e6e6e6;
+  --fuchsia-soft: rgba(230, 230, 230, 0.12);
+
+  --lh-ink-strong: #e6e6e6;
+  --lh-ink-italic: #e6e6e6;
+  --lh-ink-code: #e6e6e6;
 
   --success: #22c55e;
   --success-soft: rgba(34, 197, 94, 0.14);
-  --warning: #fbbf24;
-  --warning-soft: rgba(251, 191, 36, 0.15);
-  --danger: #f43f5e;
-  --danger-soft: rgba(244, 63, 94, 0.15);
-  --info: #38bdf8;
-  --info-soft: rgba(56, 189, 248, 0.15);
+  --warning: #f59e0b;
+  --warning-soft: rgba(245, 158, 11, 0.14);
+  --danger: #ef4444;
+  --danger-soft: rgba(239, 68, 68, 0.14);
+  --info: #8d8d8d;
+  --info-soft: rgba(141, 141, 141, 0.14);
 
-  --overlay: rgba(2, 6, 18, 0.72);
-  --clay-shadow:
-    0 20px 40px -16px rgba(2, 6, 23, 0.84),
-    0 8px 18px -10px rgba(2, 6, 23, 0.65),
-    inset 0 2px 3px rgba(219, 234, 254, 0.14),
-    inset 2px 0 3px rgba(219, 234, 254, 0.05),
-    inset 0 -5px 12px rgba(2, 6, 23, 0.62);
-  --clay-shadow-hover:
-    0 24px 48px -16px rgba(2, 6, 23, 0.9),
-    0 0 28px -12px var(--glass-glow),
-    inset 0 2px 3px rgba(219, 234, 254, 0.19),
-    inset 0 -5px 12px rgba(2, 6, 23, 0.66);
-  --clay-well-shadow:
-    inset 0 3px 8px rgba(2, 6, 23, 0.62),
-    inset 0 -1px 1px rgba(148, 186, 255, 0.12);
-  --shadow-pop:
-    0 30px 70px -14px rgba(2, 6, 23, 0.9),
-    0 0 0 1px rgba(148, 186, 255, 0.16),
-    inset 0 2px 3px rgba(219, 234, 254, 0.15),
-    inset 0 -5px 14px rgba(2, 6, 23, 0.68);
-  --shadow-card: var(--clay-shadow);
-  --glass-blur: 20px;
-  --scrollbar: rgba(148, 163, 184, 0.25);
-  color-scheme: dark;
+  --dur-fast: 100ms;
+  --dur-enter: 160ms;
+  --dur-exit: 120ms;
+  --ease-enter: cubic-bezier(0.16, 1, 0.3, 1);
+  --ease-exit: cubic-bezier(0.4, 0, 1, 1);
+
+  --overlay: rgba(0, 0, 0, 0.62);
+  --shadow-pop: 0 12px 32px rgba(0, 0, 0, 0.45);
+  --shadow-card: none;
+  --scrollbar: #434343;
 }
 
-.glass-lite {
-  --glass-blur: 0px;
+.light {
+  color-scheme: light;
+}
+
+.lh-serif-titles {
+  --font-title: Georgia, 'Times New Roman', 'lh-cmu', serif;
 }
 
 @theme inline {
@@ -189,6 +160,8 @@
   --color-fg-strong: var(--fg-strong);
   --color-muted: var(--fg-muted);
   --color-subtle: var(--fg-subtle);
+  --color-primary-bg: var(--primary-bg);
+  --color-primary-fg: var(--primary-fg);
   --color-accent: var(--accent);
   --color-accent-hover: var(--accent-hover);
   --color-accent-deep: var(--accent-deep);
@@ -214,27 +187,29 @@
 }
 
 @theme {
-  --font-sans: -apple-system, BlinkMacSystemFont, 'SF Pro Display', 'SF Pro Text', 'Inter', 'Segoe UI', sans-serif;
-  --font-mono: 'JetBrains Mono', 'SF Mono', ui-monospace, Menlo, Consolas, monospace;
+  /* LearnHarness font roles: UI chrome = JetBrains Mono, prose = Source Sans 3 */
+  --font-sans: var(--font-ui);
+  --font-mono: var(--font-mono);
 
+  /* LearnHarness modular type ladder */
   --text-2xs: 11px;
-  --text-2xs--line-height: 15px;
-  --text-xs: 12px;
-  --text-xs--line-height: 17px;
-  --text-sm: 13px;
-  --text-sm--line-height: 19px;
+  --text-2xs--line-height: 1.4;
+  --text-xs: 11.5px;
+  --text-xs--line-height: 1.4;
+  --text-sm: 12.5px;
+  --text-sm--line-height: 1.45;
 
-  /* Claymorphism soft 3D radii (16-24px cards, 12px controls) */
-  --radius-card: 22px;
-  --radius-subcard: 16px;
-  --radius-ctl: 12px;
+  /* LearnHarness radii ladder: 4 / 6 / 8px (zero 22px claymorphism) */
+  --radius-card: 8px;
+  --radius-subcard: 6px;
+  --radius-ctl: 6px;
 
-  --animate-fade-in: fade-in 150ms cubic-bezier(0.16, 1, 0.3, 1);
-  --animate-pop-in: pop-in 210ms cubic-bezier(0.34, 1.32, 0.64, 1);
-  --animate-drawer-in: drawer-in 240ms cubic-bezier(0.16, 1, 0.3, 1);
-  --animate-slide-in: slide-in 200ms cubic-bezier(0.34, 1.32, 0.64, 1);
-  --animate-view-in: view-in 220ms cubic-bezier(0.16, 1, 0.3, 1);
-  --animate-pulse-glow: pulse-glow 2.6s ease-in-out infinite;
+  --animate-fade-in: fade-in 120ms ease-out;
+  --animate-pop-in: pop-in 140ms cubic-bezier(0.16, 1, 0.3, 1);
+  --animate-drawer-in: drawer-in 180ms cubic-bezier(0.16, 1, 0.3, 1);
+  --animate-slide-in: slide-in 140ms cubic-bezier(0.16, 1, 0.3, 1);
+  --animate-toast-in: toast-in 160ms cubic-bezier(0.16, 1, 0.3, 1);
+  --animate-view-in: view-in 140ms ease-out;
 }
 
 @keyframes fade-in {
@@ -242,28 +217,30 @@
   to { opacity: 1; }
 }
 @keyframes pop-in {
-  from { opacity: 0; transform: translateY(-6px) scale(0.965); }
+  from { opacity: 0; transform: translateY(-3px) scale(0.99); }
   to { opacity: 1; transform: translateY(0) scale(1); }
 }
 @keyframes drawer-in {
-  from { opacity: 0; transform: translateX(30px) scale(0.985); }
-  to { opacity: 1; transform: translateX(0) scale(1); }
+  from { opacity: 0; transform: translateX(20px); }
+  to { opacity: 1; transform: translateX(0); }
 }
 @keyframes slide-in {
-  from { opacity: 0; transform: translateY(10px) scale(0.97); }
+  from { opacity: 0; transform: translateY(6px); }
+  to { opacity: 1; transform: translateY(0); }
+}
+@keyframes toast-in {
+  from { opacity: 0; transform: translateY(-10px) scale(0.985); }
   to { opacity: 1; transform: translateY(0) scale(1); }
 }
 @keyframes view-in {
-  from { opacity: 0; transform: translateY(7px); }
+  from { opacity: 0; transform: translateY(3px); }
   to { opacity: 1; transform: translateY(0); }
 }
-@keyframes pulse-glow {
-  0%, 100% { box-shadow: 0 0 0 0 color-mix(in srgb, var(--accent) 45%, transparent); }
-  50% { box-shadow: 0 0 0 7px transparent; }
-}
-@keyframes ambient-float {
-  0%, 100% { transform: translate3d(0, 0, 0) scale(1); }
-  50% { transform: translate3d(18px, -14px, 0) scale(1.06); }
+
+/* LearnHarness no-ring law: surfaces carry their own hover/border affordances */
+*:focus,
+*:focus-visible {
+  outline: none;
 }
 
 @layer base {
@@ -274,31 +251,21 @@
     overflow: hidden;
   }
   html {
-    scroll-padding-top: 64px;
-    background: transparent;
+    scroll-padding-top: 56px;
+    background: var(--bg);
+    color-scheme: light;
+  }
+  html.dark {
+    color-scheme: dark;
   }
   body {
-    font-family: var(--font-sans);
-    font-size: 13px;
-    line-height: 1.5;
-    background: transparent;
+    font-family: var(--font-ui);
+    font-size: 12.5px;
+    line-height: 1.45;
+    background: var(--bg);
     color: var(--fg);
     -webkit-font-smoothing: antialiased;
     -moz-osx-font-smoothing: grayscale;
-    font-feature-settings: 'cv02', 'cv03', 'cv04', 'cv11';
-  }
-  /* In non-Tauri browser preview, render a dark translucent-ready backdrop so low-opacity shell reveals depth */
-  html:not(.is-tauri).dark body {
-    background:
-      radial-gradient(640px 420px at 14% 18%, color-mix(in srgb, var(--accent) 34%, transparent), transparent 65%),
-      radial-gradient(580px 420px at 84% 78%, color-mix(in srgb, var(--accent-2) 26%, transparent), transparent 66%),
-      linear-gradient(135deg, #030712 0%, #0a1228 48%, #040814 100%);
-  }
-  html:not(.is-tauri):not(.dark) body {
-    background:
-      radial-gradient(640px 420px at 14% 18%, color-mix(in srgb, var(--accent) 22%, transparent), transparent 65%),
-      radial-gradient(580px 420px at 84% 78%, color-mix(in srgb, var(--accent-2) 18%, transparent), transparent 66%),
-      linear-gradient(135deg, #dce6f7 0%, #eef2fb 50%, #d8e4f8 100%);
   }
 
   .is-tauri body {
@@ -319,13 +286,19 @@
   h3 {
     text-wrap: balance;
   }
-  select option {
-    background: #0f172a;
-    color: #f8fafc;
+  select {
+    appearance: none;
+    -webkit-appearance: none;
+    background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='12' height='12' viewBox='0 0 24 24' fill='none' stroke='%23888888' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='m6 9 6 6 6-6'/%3E%3C/svg%3E");
+    background-repeat: no-repeat;
+    background-position: right 8px center;
+    background-size: 12px 12px;
+    padding-right: 26px !important;
+    cursor: pointer;
   }
-  :root:not(.dark) select option {
-    background: #ffffff;
-    color: #090d16;
+  select option {
+    background: var(--surface);
+    color: var(--fg-strong);
   }
   button,
   [role='button'],
@@ -336,13 +309,15 @@
   [role='button'][aria-disabled='true'] {
     cursor: not-allowed;
   }
-  :focus-visible {
-    outline: 2px solid var(--accent);
-    outline-offset: 2px;
-  }
   ::selection {
-    background: color-mix(in srgb, var(--accent) 40%, transparent);
-    color: #ffffff;
+    background: var(--surface-3);
+    color: var(--fg-strong);
+  }
+
+  /* LearnHarness thin flat scrollbar: border thumb, transparent track */
+  * {
+    scrollbar-width: thin;
+    scrollbar-color: var(--line) transparent;
   }
   ::-webkit-scrollbar {
     width: 8px;
@@ -352,14 +327,11 @@
     background: transparent;
   }
   ::-webkit-scrollbar-thumb {
-    background: var(--scrollbar);
-    border-radius: 999px;
-    border: 2px solid transparent;
-    background-clip: content-box;
+    background: var(--line);
+    border-radius: 8px;
   }
   ::-webkit-scrollbar-thumb:hover {
-    background: color-mix(in srgb, var(--accent) 55%, transparent);
-    background-clip: content-box;
+    background: var(--fg-muted);
   }
   ::-webkit-scrollbar-corner {
     background: transparent;
@@ -367,473 +339,415 @@
 }
 
 @layer components {
-  /* Recessed Claymorphism Input Control */
+  /* LearnHarness typography utilities */
+  .font-brand {
+    font-family: var(--font-brand);
+    font-weight: 700;
+  }
+  .font-title {
+    font-family: var(--font-title);
+    font-weight: 800;
+    letter-spacing: -0.015em;
+  }
+  .font-prose,
+  .lh-prose {
+    font-family: var(--font-prose);
+    font-size: 14.5px;
+    line-height: 1.5;
+  }
+  .lh-prose :where(strong, b) {
+    color: var(--lh-ink-strong);
+    font-weight: 700;
+  }
+  .lh-prose :where(em, i) {
+    color: var(--lh-ink-italic);
+  }
+  .lh-prose :where(code) {
+    font-family: var(--font-mono);
+    color: var(--lh-ink-code);
+  }
+  .lh-prose :where(h1, h2, h3, h4) {
+    font-weight: 900;
+  }
+
+  /* Flat LearnHarness Input Control */
   .ctl {
-    @apply w-full rounded-ctl border border-line bg-surface-2 px-3 text-[12.5px] text-fg placeholder:text-subtle
-      transition-[border-color,background-color,box-shadow] duration-150 outline-none hover:border-line-strong hover:bg-surface-3/70
-      focus:border-accent/80 focus:ring-2 focus:ring-accent/25 disabled:opacity-55;
-    box-shadow: var(--clay-well-shadow);
+    @apply w-full rounded-[6px] border border-line bg-bg px-2.5 text-[12px] text-fg placeholder:text-muted/65
+      transition-colors duration-100 outline-none hover:border-line-strong
+      focus:border-fg/70 disabled:opacity-50;
   }
   .label {
-    @apply text-2xs font-medium text-muted;
+    @apply text-[11px] font-medium text-muted;
   }
   .mono {
     font-family: var(--font-mono);
     font-size: 12px;
-    line-height: 1.55;
+    line-height: 1.5;
   }
 
-  /* ---------- Translucent See-Through Shell ---------- */
+  /* ---------- LearnHarness Matte Full-Bleed Shell ---------- */
   .glass-shell {
-    background: var(--bg-canvas);
+    background: var(--bg);
   }
 
-  /* Floating Clay Island Header & Footer Chrome */
+  /* Flat Bordered Chrome (Header, Config Strip, Footer) */
   .glass-chrome {
-    background: var(--chrome);
-    border: 1.5px solid var(--clay-border);
-    box-shadow:
-      0 12px 26px -14px rgba(2, 6, 23, 0.55),
-      inset 0 1.5px 2px rgba(255, 255, 255, 0.14),
-      inset 0 -3px 8px rgba(2, 6, 23, 0.34);
-    backdrop-filter: blur(var(--glass-blur)) saturate(165%);
-    -webkit-backdrop-filter: blur(var(--glass-blur)) saturate(165%);
-  }
-  :root:not(.dark) .glass-chrome {
-    box-shadow:
-      0 10px 24px -12px rgba(15, 23, 42, 0.12),
-      inset 0 2px 2px rgba(255, 255, 255, 0.95),
-      inset 0 -3px 8px rgba(148, 163, 184, 0.18);
+    background: var(--bg);
+    border: 1px solid var(--line);
   }
 
-  /* Floating Clay Sidebar Island */
+  /* Flat Flush Sidebar */
   .glass-sidebar {
-    position: relative;
-    background:
-      radial-gradient(240px 200px at 0% 0%, color-mix(in srgb, var(--accent) 18%, transparent), transparent 72%),
-      var(--sidebar);
-    border: 1.5px solid var(--clay-border);
-    box-shadow: var(--clay-shadow);
-    backdrop-filter: blur(var(--glass-blur)) saturate(170%);
-    -webkit-backdrop-filter: blur(var(--glass-blur)) saturate(170%);
-  }
-  .no-corner-glow .glass-sidebar {
     background: var(--sidebar);
+    border-right: 1px solid var(--line);
   }
 
-  /* ---------- DARK FINTECH CLAYMORPHISM CARD WITH CORNER GRADIENT GLOW ---------- */
+  /* Flat Matte Surface Cards (replaces all Claymorphism 3D cards across all 5 views) */
   .clay-card,
   .lunor-card,
-  .glass-card {
-    position: relative;
-    background:
-      radial-gradient(300px 210px at 0% 0%, color-mix(in srgb, var(--accent) 22%, transparent), transparent 68%),
-      radial-gradient(240px 170px at 100% 100%, color-mix(in srgb, var(--accent-2) 12%, transparent), transparent 70%),
-      var(--surface);
-    border: 1.5px solid var(--clay-border);
-    border-radius: var(--radius-card);
-    box-shadow: var(--clay-shadow);
-    transition:
-      border-color 180ms ease,
-      box-shadow 220ms ease,
-      transform 220ms var(--ease-enter);
-  }
-  .clay-card::before,
-  .lunor-card::before,
-  .glass-card::before {
-    content: '';
-    position: absolute;
-    inset: -1.5px;
-    border-radius: inherit;
-    padding: 1.5px;
-    background: linear-gradient(
-      138deg,
-      color-mix(in srgb, var(--accent) 56%, rgba(255, 255, 255, 0.35)) 0%,
-      transparent 34%,
-      transparent 68%,
-      color-mix(in srgb, var(--accent-2) 34%, transparent) 100%
-    );
-    -webkit-mask:
-      linear-gradient(#000 0 0) content-box,
-      linear-gradient(#000 0 0);
-    -webkit-mask-composite: xor;
-    mask-composite: exclude;
-    pointer-events: none;
-    opacity: 0.72;
-    transition: opacity 200ms ease;
-  }
-  .clay-card:hover,
-  .lunor-card:hover,
-  .glass-card:hover {
-    border-color: color-mix(in srgb, var(--accent) 34%, var(--clay-border));
-    box-shadow: var(--clay-shadow-hover);
-  }
-  .clay-card:hover::before,
-  .lunor-card:hover::before,
-  .glass-card:hover::before {
-    opacity: 1;
-  }
-  :root:not(.dark) .clay-card,
-  :root:not(.dark) .lunor-card,
-  :root:not(.dark) .glass-card {
-    background:
-      radial-gradient(280px 190px at 0% 0%, color-mix(in srgb, var(--accent) 13%, transparent), transparent 68%),
-      radial-gradient(220px 160px at 100% 100%, color-mix(in srgb, var(--accent-2) 9%, transparent), transparent 72%),
-      var(--surface);
-  }
-  .no-corner-glow .clay-card,
-  .no-corner-glow .lunor-card,
-  .no-corner-glow .glass-card {
-    background: var(--surface);
-  }
-  .no-corner-glow .clay-card::before,
-  .no-corner-glow .lunor-card::before,
-  .no-corner-glow .glass-card::before {
-    opacity: 0;
-  }
-
-  /* Signature Dark Fintech Hero Clay Card (Dual Electric Corner Gradient Glow) */
+  .glass-card,
   .clay-card-hero,
   .bento-card-accent,
   .glass-card-luminous {
     position: relative;
-    overflow: hidden;
+    background: var(--surface);
+    border: 1px solid var(--line);
     border-radius: var(--radius-card);
-    border: 1.5px solid color-mix(in srgb, var(--accent) 44%, rgba(255, 255, 255, 0.16));
-    background:
-      radial-gradient(340px 220px at 0% 0%, color-mix(in srgb, var(--accent) 34%, transparent), transparent 64%),
-      radial-gradient(300px 200px at 100% 100%, color-mix(in srgb, var(--accent-2) 24%, transparent), transparent 66%),
-      linear-gradient(150deg, rgba(19, 29, 56, var(--surface-alpha)) 0%, rgba(12, 18, 36, var(--surface-alpha)) 100%);
-    box-shadow:
-      0 22px 46px -16px color-mix(in srgb, var(--accent) 42%, rgba(2, 6, 23, 0.9)),
-      inset 0 2px 3px rgba(219, 234, 254, 0.24),
-      inset 2px 0 3px rgba(219, 234, 254, 0.08),
-      inset 0 -5px 14px rgba(2, 6, 23, 0.65);
-    transition: border-color 200ms ease, box-shadow 220ms ease, transform 220ms var(--ease-enter);
+    transition: border-color 140ms ease, background-color 140ms ease;
   }
+  .clay-card:hover,
+  .lunor-card:hover,
+  .glass-card:hover,
   .clay-card-hero:hover,
   .bento-card-accent:hover,
   .glass-card-luminous:hover {
-    border-color: color-mix(in srgb, var(--accent) 62%, rgba(255, 255, 255, 0.24));
-    box-shadow:
-      0 26px 52px -14px color-mix(in srgb, var(--accent) 52%, rgba(2, 6, 23, 0.92)),
-      inset 0 2px 3px rgba(219, 234, 254, 0.30),
-      inset 0 -5px 14px rgba(2, 6, 23, 0.68);
-  }
-  :root:not(.dark) .clay-card-hero,
-  :root:not(.dark) .bento-card-accent,
-  :root:not(.dark) .glass-card-luminous {
-    border-color: color-mix(in srgb, var(--accent) 32%, rgba(255, 255, 255, 0.9));
-    background:
-      radial-gradient(320px 210px at 0% 0%, color-mix(in srgb, var(--accent) 18%, transparent), transparent 64%),
-      radial-gradient(280px 180px at 100% 100%, color-mix(in srgb, var(--accent-2) 15%, transparent), transparent 66%),
-      linear-gradient(150deg, rgba(255, 255, 255, 0.94) 0%, rgba(240, 246, 255, 0.90) 100%);
-    box-shadow:
-      0 20px 40px -16px color-mix(in srgb, var(--accent) 24%, rgba(15, 23, 42, 0.16)),
-      inset 0 2px 3px rgba(255, 255, 255, 0.98),
-      inset 0 -4px 10px rgba(148, 163, 184, 0.22);
+    border-color: var(--line-strong);
   }
 
-  /* Inner Sculpted Clay Subcard */
+  /* Inner Subcard */
   .clay-subcard,
   .lunor-subcard,
   .glass-subcard {
-    background: var(--surface-2);
-    border: 1.5px solid var(--line);
+    background: var(--bg);
+    border: 1px solid var(--line);
     border-radius: var(--radius-subcard);
-    box-shadow:
-      0 8px 18px -10px rgba(2, 6, 23, 0.42),
-      inset 0 1.5px 2px rgba(255, 255, 255, 0.10),
-      inset 0 -3px 7px rgba(2, 6, 23, 0.34);
-    transition: border-color 160ms ease, background-color 160ms ease, transform 180ms var(--ease-enter);
-  }
-  :root:not(.dark) .clay-subcard,
-  :root:not(.dark) .lunor-subcard,
-  :root:not(.dark) .glass-subcard {
-    box-shadow:
-      0 6px 14px -8px rgba(15, 23, 42, 0.10),
-      inset 0 2px 2px rgba(255, 255, 255, 0.92),
-      inset 0 -2px 6px rgba(148, 163, 184, 0.18);
+    transition: border-color 140ms ease, background-color 140ms ease;
   }
   .clay-subcard:hover,
   .glass-subcard:hover {
-    border-color: color-mix(in srgb, var(--accent) 36%, var(--line-strong));
+    border-color: var(--line-strong);
   }
 
-  /* Concave Recessed Clay Well (Preview Canvas / Dropzone / Code Bay) */
+  /* Flat Recessed Well (Preview Canvas / Dropzone / Code Bay) */
   .clay-well {
-    background: rgba(8, 13, 27, 0.56);
-    border: 1.5px solid var(--line);
-    border-radius: 18px;
-    box-shadow: var(--clay-well-shadow);
-  }
-  :root:not(.dark) .clay-well {
-    background: rgba(226, 234, 248, 0.58);
+    background: var(--bg);
+    border: 1px solid var(--line);
+    border-radius: var(--radius-subcard);
   }
 
-  /* Interactive Dark Fintech Clay KPI Tile with Glowing Accent Corner */
+  /* Flat KPI / Feature Tile */
   .clay-kpi,
   .glass-kpi {
     position: relative;
-    overflow: hidden;
-    background:
-      radial-gradient(190px 130px at 100% 0%, color-mix(in srgb, var(--accent) 26%, transparent), transparent 72%),
-      radial-gradient(150px 100px at 0% 100%, color-mix(in srgb, var(--accent-2) 12%, transparent), transparent 72%),
-      var(--surface);
-    border: 1.5px solid var(--clay-border);
-    border-radius: 20px;
-    box-shadow: var(--clay-shadow);
-    transition: transform 220ms var(--ease-enter), border-color 180ms ease, box-shadow 220ms ease;
-  }
-  .clay-kpi::after,
-  .glass-kpi::after {
-    content: '';
-    position: absolute;
-    top: 0;
-    right: 0;
-    width: 96px;
-    height: 2px;
-    background: linear-gradient(90deg, transparent, var(--accent), var(--accent-2));
-    opacity: 0.72;
-    transition: opacity 180ms ease, width 220ms ease;
+    background: var(--surface);
+    border: 1px solid var(--line);
+    border-radius: var(--radius-card);
+    transition: border-color 140ms ease, background-color 140ms ease;
   }
   .clay-kpi:hover,
   .glass-kpi:hover {
-    transform: translateY(-2.5px);
-    border-color: color-mix(in srgb, var(--accent) 50%, var(--clay-border));
-    box-shadow: var(--clay-shadow-hover);
-  }
-  .clay-kpi:hover::after,
-  .glass-kpi:hover::after {
-    opacity: 1;
-    width: 132px;
-  }
-  :root:not(.dark) .clay-kpi,
-  :root:not(.dark) .glass-kpi {
-    background:
-      radial-gradient(180px 120px at 100% 0%, color-mix(in srgb, var(--accent) 14%, transparent), transparent 72%),
-      var(--surface);
-  }
-  .no-corner-glow .clay-kpi,
-  .no-corner-glow .glass-kpi {
-    background: var(--surface);
-  }
-  .no-corner-glow .clay-kpi::after,
-  .no-corner-glow .glass-kpi::after {
-    opacity: 0;
-  }
-
-  /* Claymorphism Floating Popover / Modal / Drawer */
-  .glass-popover {
-    background:
-      radial-gradient(280px 190px at 0% 0%, color-mix(in srgb, var(--accent) 20%, transparent), transparent 68%),
-      rgba(13, 19, 36, 0.92);
-    border: 1.5px solid color-mix(in srgb, var(--accent) 28%, rgba(219, 234, 254, 0.16));
-    border-radius: 22px;
-    box-shadow: var(--shadow-pop);
-    backdrop-filter: blur(24px) saturate(185%);
-    -webkit-backdrop-filter: blur(24px) saturate(185%);
-  }
-  :root:not(.dark) .glass-popover {
-    background:
-      radial-gradient(280px 190px at 0% 0%, color-mix(in srgb, var(--accent) 12%, transparent), transparent 68%),
-      rgba(255, 255, 255, 0.94);
-    border-color: color-mix(in srgb, var(--accent) 24%, rgba(255, 255, 255, 0.9));
-  }
-
-  /* Sculpted 3D Clay Orb (Active Pillar / Companion Icon) */
-  .glass-orb-active {
-    background: radial-gradient(circle at 28% 24%, var(--lavender) 0%, var(--accent) 48%, var(--accent-deep) 100%);
-    color: #ffffff;
-    border: 1.5px solid rgba(255, 255, 255, 0.42);
-    box-shadow:
-      0 8px 22px -4px var(--glass-glow),
-      inset 0 2px 3px rgba(255, 255, 255, 0.62),
-      inset 0 -3px 6px rgba(2, 6, 23, 0.36);
-  }
-
-  .glass-orb-idle {
+    border-color: var(--line-strong);
     background: var(--surface-2);
-    border: 1.5px solid var(--line);
-    color: var(--fg-muted);
-    box-shadow:
-      0 4px 10px -4px rgba(2, 6, 23, 0.35),
-      inset 0 1.5px 2px rgba(255, 255, 255, 0.12),
-      inset 0 -2px 5px rgba(2, 6, 23, 0.32);
-    transition:
-      transform 200ms var(--ease-enter),
-      background-color 180ms ease,
-      border-color 180ms ease,
-      color 180ms ease,
-      box-shadow 200ms ease;
   }
-  :root:not(.dark) .glass-orb-idle {
-    box-shadow:
-      0 4px 10px -4px rgba(15, 23, 42, 0.10),
-      inset 0 2px 2px rgba(255, 255, 255, 0.94),
-      inset 0 -2px 4px rgba(148, 163, 184, 0.22);
+
+  /* Crisp Flat Popover / Dropdown / Modal */
+  .glass-popover {
+    background: var(--surface);
+    border: 1px solid var(--line-strong);
+    border-radius: 6px;
+    box-shadow: var(--shadow-pop);
+  }
+
+  /* Flat Icon Indicator (replaces 3D orbs) */
+  .glass-orb-active {
+    background: var(--primary-bg);
+    color: var(--primary-fg);
+    border: 1px solid var(--primary-bg);
+  }
+  .glass-orb-idle {
+    background: var(--surface);
+    border: 1px solid var(--line);
+    color: var(--fg-muted);
+    transition: background-color 120ms ease, border-color 120ms ease, color 120ms ease;
   }
   .glass-orb-idle:hover {
-    background: var(--accent-soft);
-    border-color: color-mix(in srgb, var(--accent) 50%, transparent);
+    background: var(--surface-2);
+    border-color: var(--line-strong);
     color: var(--fg-strong);
-    transform: translateY(-1.5px);
-    box-shadow:
-      0 8px 18px -6px var(--glass-glow),
-      inset 0 1.5px 2px rgba(255, 255, 255, 0.24);
   }
 
-  /* Active Clay Nav Pill in Sidebar */
+  /* Active Nav Row & Segmented Active State (LearnHarness bg-accent = hover surface) */
   .lunor-nav-active {
-    background:
-      radial-gradient(160px 90px at 0% 50%, color-mix(in srgb, var(--accent) 26%, transparent), transparent 72%),
-      var(--surface-2);
-    border: 1.5px solid color-mix(in srgb, var(--accent) 46%, var(--clay-border));
-    box-shadow:
-      0 10px 22px -12px var(--glass-glow),
-      inset 0 1.5px 2px rgba(255, 255, 255, 0.18),
-      inset 0 -3px 7px rgba(2, 6, 23, 0.36);
+    background: var(--surface-2);
+    color: var(--fg-strong);
+    border: 1px solid transparent;
   }
-  :root:not(.dark) .lunor-nav-active {
-    background:
-      radial-gradient(160px 90px at 0% 50%, color-mix(in srgb, var(--accent) 14%, transparent), transparent 72%),
-      #ffffff;
-    box-shadow:
-      0 8px 18px -10px var(--glass-glow),
-      inset 0 2px 2px rgba(255, 255, 255, 0.98),
-      inset 0 -2px 5px rgba(148, 163, 184, 0.18);
-  }
-
   .rail-squircle-active {
     color: var(--fg-strong);
-    background: var(--accent-soft);
+    background: var(--surface-2);
   }
-
-  /* Sculpted Clay Segmented Control Active Pill (subordinate to Primary CTA) */
   .glass-seg-active {
-    background: var(--surface-3);
+    background: var(--surface-2);
     color: var(--fg-strong);
-    border: 1.5px solid color-mix(in srgb, var(--accent) 52%, transparent);
-    box-shadow:
-      0 6px 14px -6px rgba(2, 6, 23, 0.56),
-      inset 0 1.5px 2px rgba(255, 255, 255, 0.18),
-      inset 0 -2px 5px rgba(2, 6, 23, 0.38);
-  }
-  :root:not(.dark) .glass-seg-active {
-    background: #ffffff;
-    color: var(--fg-strong);
-    border: 1.5px solid color-mix(in srgb, var(--accent) 42%, transparent);
-    box-shadow:
-      0 5px 12px -5px rgba(15, 23, 42, 0.14),
-      inset 0 2px 2px rgba(255, 255, 255, 0.98),
-      inset 0 -2px 4px rgba(148, 163, 184, 0.2);
+    border: 1px solid var(--line-strong);
   }
 
-  /* 3D Sculpted Soft-Clay Primary CTA Button (WCAG AA white text, physical clay squish) */
+  /* LearnHarness Signature Primary Button: high-contrast inverted monochrome */
   .lunor-btn-primary {
-    position: relative;
-    overflow: hidden;
-    background: linear-gradient(180deg, var(--accent-btn-top) 0%, var(--accent-btn-bottom) 100%);
-    color: #ffffff;
-    text-shadow: 0 1px 1px rgba(0, 0, 0, 0.24);
-    border: 1.5px solid rgba(255, 255, 255, 0.34);
-    box-shadow:
-      0 12px 26px -8px var(--glass-glow),
-      0 4px 10px -4px rgba(2, 6, 23, 0.45),
-      inset 0 2px 3px rgba(255, 255, 255, 0.42),
-      inset 0 -3px 7px rgba(0, 0, 0, 0.32);
-    transition: transform var(--dur-enter) var(--ease-enter), box-shadow var(--dur-enter) ease, filter var(--dur-fast) ease;
-  }
-  .lunor-btn-primary::after {
-    content: '';
-    position: absolute;
-    inset: 0;
-    background: linear-gradient(110deg, transparent 22%, rgba(255, 255, 255, 0.28) 50%, transparent 78%);
-    transform: translateX(-125%);
-    transition: transform 520ms var(--ease-enter);
-    pointer-events: none;
+    background: var(--primary-bg);
+    color: var(--primary-fg);
+    border: 1px solid var(--primary-bg);
+    transition: opacity 120ms ease, background-color 120ms ease;
   }
   .lunor-btn-primary:hover:not(:disabled) {
-    transform: translateY(-1.5px);
-    filter: brightness(1.07);
-    box-shadow:
-      0 16px 32px -8px var(--glass-glow),
-      inset 0 2px 3px rgba(255, 255, 255, 0.56),
-      inset 0 -3px 7px rgba(0, 0, 0, 0.28);
-  }
-  .lunor-btn-primary:hover:not(:disabled)::after {
-    transform: translateX(125%);
+    opacity: 0.88;
   }
   .lunor-btn-primary:active:not(:disabled) {
-    transform: translateY(1px) scale(0.975);
-    box-shadow:
-      0 4px 10px -4px var(--glass-glow),
-      inset 0 3px 6px rgba(0, 0, 0, 0.32);
-    transition-duration: var(--dur-fast);
+    opacity: 0.78;
   }
 
-  /* 3D Soft-Clay Secondary Button */
+  /* LearnHarness Secondary / Outline Button */
   .lunor-btn-secondary {
-    background: var(--surface-2);
+    background: var(--surface);
     color: var(--fg);
-    border: 1.5px solid var(--line-strong);
-    box-shadow:
-      0 6px 14px -8px rgba(2, 6, 23, 0.46),
-      inset 0 1.5px 2px rgba(255, 255, 255, 0.14),
-      inset 0 -3px 6px rgba(2, 6, 23, 0.34);
-    transition:
-      transform 180ms var(--ease-enter),
-      background-color 160ms ease,
-      border-color 160ms ease,
-      color 160ms ease,
-      box-shadow 180ms ease;
-  }
-  :root:not(.dark) .lunor-btn-secondary {
-    background: #ffffff;
-    box-shadow:
-      0 5px 12px -6px rgba(15, 23, 42, 0.11),
-      inset 0 2px 2px rgba(255, 255, 255, 0.96),
-      inset 0 -2px 5px rgba(148, 163, 184, 0.2);
+    border: 1px solid var(--line);
+    transition: background-color 120ms ease, border-color 120ms ease, color 120ms ease;
   }
   .lunor-btn-secondary:hover:not(:disabled) {
-    background: var(--surface-3);
-    border-color: color-mix(in srgb, var(--accent) 48%, transparent);
+    background: var(--surface-2);
+    border-color: var(--line-strong);
     color: var(--fg-strong);
-    transform: translateY(-1px);
-    box-shadow:
-      0 10px 20px -10px var(--glass-glow),
-      inset 0 1.5px 2px rgba(255, 255, 255, 0.2);
-  }
-  .lunor-btn-secondary:active:not(:disabled) {
-    transform: translateY(0.5px) scale(0.98);
   }
 
-  /* Diagonal-striped Fintech Accent Clay Progress Fill */
+  /* Clean Flat Progress Fill */
   .glass-progress-fill {
-    background-image: repeating-linear-gradient(
-      -55deg,
-      color-mix(in srgb, var(--lavender) 92%, #ffffff) 0px,
-      color-mix(in srgb, var(--lavender) 92%, #ffffff) 5px,
-      var(--accent) 5px,
-      var(--accent) 10px
-    );
-    box-shadow: 0 0 16px var(--glass-glow);
+    background: var(--primary-bg);
   }
 
-  /* Subtle animated accent ambient orbs (single composited GPU layer) */
-  .ambient-orb {
-    background: radial-gradient(circle, color-mix(in srgb, var(--accent) 26%, transparent) 0%, transparent 70%);
-    animation: ambient-float 16s ease-in-out infinite;
-    will-change: transform;
+  /* ============================================================================
+   * LEARNHARNESS CHAT TRANSCRIPT, CHROME MELT & WORKING-STATE GRAMMAR
+   * Ported faithfully from learnharness-agy-exact (app/globals.css)
+   * ============================================================================ */
+
+  /* 16px modular reading prose (--lh-prose-size: 16px, leading: 1.5, Black headings) */
+  .lh-chat-prose {
+    font-family: var(--font-prose);
+    font-size: 16px;
+    line-height: 1.5;
+    color: var(--fg);
   }
-  .ambient-orb-slow {
-    background: radial-gradient(circle, color-mix(in srgb, var(--accent-2) 22%, transparent) 0%, transparent 70%);
-    animation: ambient-float 22s ease-in-out infinite reverse;
-    will-change: transform;
+  .lh-chat-prose :where(strong, b) {
+    color: var(--lh-ink-strong);
+    font-weight: 700;
+  }
+  .lh-chat-prose :where(em, i) {
+    color: var(--lh-ink-italic);
+  }
+  .lh-chat-prose :where(h1, h2, h3, h4, h5, h6) {
+    font-weight: 900;
+    color: var(--fg-strong);
+    letter-spacing: -0.015em;
+  }
+
+  /* Composer input: same reading face & 16px size, tighter 1.25 leading so caret hugs glyphs */
+  .lh-input {
+    font-family: var(--font-prose);
+    font-size: 16px;
+    line-height: 1.25;
+  }
+
+  /* Chrome Melt: Code well is DARKER than canvas (#141414 -> 86% mix with black; light -> 96%) */
+  .lh-inline-code,
+  .lh-code-block {
+    border: 1px solid var(--line);
+    background: color-mix(in oklab, var(--bg) 86%, black);
+    font-variant-ligatures: none;
+  }
+  .light .lh-inline-code,
+  .light .lh-code-block {
+    background: color-mix(in oklab, var(--bg) 96%, black);
+  }
+  .lh-code-block {
+    border-radius: 0.75rem;
+    padding: 0.375rem;
+  }
+  .lh-code-block pre,
+  .lh-code-block code {
+    font-family: var(--font-mono);
+    font-variant-ligatures: none;
+  }
+
+  /* Chrome Melt: Plain prose rectangle table — hugs content, full outer border, hairline cells */
+  .lh-table {
+    border: 1px solid var(--line);
+    border-collapse: collapse;
+    width: fit-content;
+    font-size: 15.5px;
+    line-height: 1.45;
+  }
+  .lh-table :where(th, td) {
+    font-size: inherit;
+    padding: 0.5rem 0.75rem;
+    vertical-align: top;
+  }
+  .lh-table :where(th, td):not(:first-child) {
+    border-left: 1px solid var(--line);
+  }
+  .lh-table thead {
+    background: transparent;
+    border-bottom: 1px solid var(--line);
+  }
+  .lh-table tbody tr {
+    border-bottom: 1px solid var(--line);
+  }
+  .lh-table tbody tr:last-child {
+    border-bottom: 0;
+  }
+
+  /* Terminal Braille Spinner (10 frames × 80ms = 800ms linear cycle) */
+  @keyframes braille-frame {
+    0%,
+    10% {
+      opacity: 1;
+    }
+    10.001%,
+    100% {
+      opacity: 0;
+    }
+  }
+  .braille-frame {
+    animation: braille-frame 800ms linear infinite;
+    opacity: 0;
+  }
+  .braille-frame[data-frame='0'] {
+    opacity: 1;
+  }
+
+  /* LearnHarness Shimmer (sweeping highlight across muted mono text while working) */
+  @keyframes lh-shimmer-sweep {
+    0% {
+      background-position: 100% center;
+    }
+    100% {
+      background-position: 0% center;
+    }
+  }
+  .lh-shimmer {
+    display: inline-block;
+    color: transparent;
+    background-clip: text;
+    -webkit-background-clip: text;
+    background-size: 250% 100%, auto;
+    background-repeat: no-repeat, padding-box;
+    background-image:
+      linear-gradient(90deg, transparent calc(50% - 26px), var(--fg-strong) 50%, transparent calc(50% + 26px)),
+      linear-gradient(var(--fg-muted), var(--fg-muted));
+    animation: lh-shimmer-sweep 1.2s linear infinite;
+  }
+
+  /* One-shot subtle transcript card entrance (120ms fade + 4px rise) */
+  @keyframes lh-card-enter {
+    from {
+      opacity: 0;
+      transform: translateY(4px);
+    }
+    to {
+      opacity: 1;
+      transform: translateY(0);
+    }
+  }
+  .lh-card-enter {
+    animation: lh-card-enter 120ms ease-out;
+  }
+
+  /* LearnHarness-harmonized syntax highlighting (.hljs-*) */
+  .hljs-comment,
+  .hljs-quote {
+    color: var(--fg-muted);
+    font-style: italic;
+  }
+  .hljs-keyword,
+  .hljs-selector-tag,
+  .hljs-built_in,
+  .hljs-type {
+    color: #c4a7e7;
+  }
+  .hljs-string,
+  .hljs-attr,
+  .hljs-template-variable {
+    color: #9ccfd8;
+  }
+  .hljs-number,
+  .hljs-literal,
+  .hljs-symbol {
+    color: #f6c177;
+  }
+  .hljs-title,
+  .hljs-section,
+  .hljs-function {
+    color: #ebbcba;
+  }
+  .hljs-variable,
+  .hljs-params,
+  .hljs-property {
+    color: var(--fg-strong);
+  }
+  .hljs-addition {
+    color: var(--success);
+    background: var(--success-soft);
+  }
+  .hljs-deletion {
+    color: var(--danger);
+    background: var(--danger-soft);
+  }
+
+  .light .hljs-keyword,
+  .light .hljs-selector-tag,
+  .light .hljs-built_in,
+  .light .hljs-type {
+    color: #7c3aed;
+  }
+  .light .hljs-string,
+  .light .hljs-attr,
+  .light .hljs-template-variable {
+    color: #0f766e;
+  }
+  .light .hljs-number,
+  .light .hljs-literal,
+  .light .hljs-symbol {
+    color: #b45309;
+  }
+  .light .hljs-title,
+  .light .hljs-section,
+  .light .hljs-function {
+    color: #be123c;
+  }
+
+  .lh-mermaid svg {
+    max-width: 100%;
+    height: auto;
+    margin: 0 auto;
+    display: block;
   }
 }
 
-/* Reduced motion & user animation disable switch */
+/* Long repeated rows (chat turns, diff lines, commits, bug cards, audit rows): skip offscreen layout/paint */
+.cv-auto {
+  content-visibility: auto;
+  contain-intrinsic-size: auto 96px;
+}
+
+/* Reduced motion */
 .reduce-motion *,
 .reduce-motion *::before,
 .reduce-motion *::after {

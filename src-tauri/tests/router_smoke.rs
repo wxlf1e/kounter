@@ -371,3 +371,429 @@ async fn router_smoke() {
     let (_, data) = call(&state, "GET", "/api/tasks", json!({})).await;
     assert_eq!(data["tasks"], json!([]));
 }
+
+fn git(repo: &std::path::Path, args: &[&str]) {
+    let out = std::process::Command::new("git").args(args).current_dir(repo).output().unwrap();
+    assert!(out.status.success(), "git {args:?}: {}", String::from_utf8_lossy(&out.stderr));
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn router_health_security_and_git_guard() {
+    let tmp = tempfile::tempdir().unwrap();
+    let tasks_dir = tmp.path().join("tasks");
+    let repo = tmp.path().join("repo");
+    std::fs::create_dir_all(&repo).unwrap();
+    git(&repo, &["init", "-q", "-b", "master"]);
+    git(&repo, &["config", "user.email", "t@kounter.local"]);
+    git(&repo, &["config", "user.name", "Tester"]);
+    std::fs::write(repo.join("app.ts"), "export const a = 1;\n").unwrap();
+    git(&repo, &["add", "-A"]);
+    git(&repo, &["commit", "-q", "-m", "init"]);
+    git(&repo, &["branch", "feat/x"]);
+    let state = Arc::new(AppState::new(tasks_dir.clone(), repo.clone(), 0));
+    let repo_s = repo.to_string_lossy().to_string();
+
+    // Health probe
+    let (st, data) = call(&state, "GET", "/api/health", json!({})).await;
+    assert_eq!(st, 200);
+    assert_eq!(data["ok"], true);
+    assert!(data["version"].is_string());
+
+    // Git Guard: a single space is reported as whitespace-only dirty
+    std::fs::write(repo.join("app.ts"), "export const a = 1; \n").unwrap();
+    let (st, data) = call(&state, "GET", "/api/git/status", json!({})).await;
+    assert_eq!(st, 200);
+    assert_eq!(data["currentBranch"], "master");
+    assert_eq!(data["dirtyCount"], 1);
+    assert_eq!(data["whitespaceOnlyCount"], 1);
+
+    // Dirty tree blocks switching by default
+    let (st, data) = call(&state, "POST", "/api/git/switch", json!({ "repoPath": repo_s, "branch": "feat/x" })).await;
+    assert_eq!(st, 200, "{data}");
+    assert_eq!(data["needsDirtyAction"], true);
+
+    // Discard whitespace-only -> clean -> switch succeeds + emits branch-switched
+    let mut events = state.events.subscribe();
+    let (st, data) = call(&state, "POST", "/api/git/discard-whitespace", json!({ "repoPath": repo_s })).await;
+    assert_eq!(st, 200);
+    assert_eq!(data["count"], 1);
+    let (st, data) = call(&state, "POST", "/api/git/switch", json!({ "repoPath": repo_s, "branch": "feat/x" })).await;
+    assert_eq!(st, 200, "{data}");
+    assert_eq!(data["switched"], true);
+    let mut saw_switch = false;
+    while let Ok(ev) = events.try_recv() {
+        if format!("{ev:?}").contains("branch-switched") {
+            saw_switch = true;
+        }
+    }
+    assert!(saw_switch, "branch-switched event must be broadcast");
+
+    // Invalid branch / bad stash ref / missing repo are rejected
+    let (st, _) = call(&state, "POST", "/api/git/switch", json!({ "repoPath": repo_s, "branch": "--force" })).await;
+    assert_eq!(st, 500);
+    let (st, _) = call(&state, "POST", "/api/git/stash-pop", json!({ "repoPath": repo_s, "stashRef": "HEAD" })).await;
+    assert_eq!(st, 500);
+    let (st, _) = call(&state, "POST", "/api/git/switch", json!({ "repoPath": "/definitely/missing", "branch": "x" })).await;
+    assert_eq!(st, 500);
+
+    // Security regression: open-path must never allow `/` or symlink escapes
+    let (st, data) = call(&state, "POST", "/api/tasks", json!({ "title": "Sec" })).await;
+    assert_eq!(st, 201);
+    let task_id = data["task"]["id"].as_str().unwrap().to_string();
+    let (st, _) = call(&state, "PATCH", &format!("/api/tasks/{task_id}"), json!({ "repoPath": "" })).await;
+    assert_eq!(st, 200);
+    let (st, data) = call(&state, "POST", &format!("/api/tasks/{task_id}/open-path"), json!({ "absPath": "/" })).await;
+    assert_eq!(st, 500, "{data}");
+    let (st, _) = call(&state, "POST", &format!("/api/tasks/{task_id}/open-path"), json!({ "absPath": "" })).await;
+    assert_eq!(st, 500);
+    #[cfg(unix)]
+    {
+        let link = tasks_dir.join(&task_id).join("escape");
+        std::os::unix::fs::symlink("/etc", &link).unwrap();
+        let (st, data) = call(
+            &state,
+            "POST",
+            &format!("/api/tasks/{task_id}/open-path"),
+            json!({ "absPath": link.join("hosts").to_string_lossy() }),
+        )
+        .await;
+        assert_eq!(st, 500, "symlink escape must be rejected: {data}");
+    }
+    let (st, _) = call(&state, "DELETE", &format!("/api/tasks/{task_id}"), json!({})).await;
+    assert_eq!(st, 200);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn bugfix_trace_patch_and_be_issue_routes() {
+    let tmp = tempfile::tempdir().unwrap();
+    let tasks_dir = tmp.path().join("tasks");
+    let repo = tmp.path().join("repo");
+    std::fs::create_dir_all(repo.join("src")).unwrap();
+    git(&repo, &["init", "-q", "-b", "master"]);
+    git(&repo, &["config", "user.email", "t@kounter.local"]);
+    git(&repo, &["config", "user.name", "Tester"]);
+    std::fs::write(repo.join("src/app.ts"), "export const app = 1;\n").unwrap();
+    git(&repo, &["add", "-A"]);
+    git(&repo, &["commit", "-q", "-m", "init"]);
+
+    let state = Arc::new(AppState::new(tasks_dir.clone(), repo.clone(), 0));
+
+    let (st, data) = call(&state, "POST", "/api/tasks", json!({ "title": "Bugfix Trace" })).await;
+    assert_eq!(st, 201);
+    let task_id = data["task"]["id"].as_str().unwrap().to_string();
+
+    let (st, data) = call(
+        &state,
+        "POST",
+        &format!("/api/tasks/{task_id}/bugfix/bugs"),
+        json!({ "ht": "Luu bi loi 500", "mm": "Luu thanh cong", "title": "Loi API 500" }),
+    )
+    .await;
+    assert_eq!(st, 200, "{data}");
+    let bug_id = data["addedIds"][0].as_str().unwrap().to_string();
+
+    // PATCH networkSnippet
+    let snippet = "{\"status\":500,\"message\":\"Internal Error\"}";
+    let (st, data) = call(
+        &state,
+        "PATCH",
+        &format!("/api/tasks/{task_id}/bugfix/bugs/{bug_id}"),
+        json!({ "networkSnippet": snippet }),
+    )
+    .await;
+    assert_eq!(st, 200, "{data}");
+    assert_eq!(data["workspace"]["bugs"][0]["networkSnippet"], snippet);
+
+    // POST status be_issue
+    let (st, data) = call(
+        &state,
+        "POST",
+        &format!("/api/tasks/{task_id}/bugfix/bugs/{bug_id}/status"),
+        json!({ "status": "be_issue" }),
+    )
+    .await;
+    assert_eq!(st, 200, "{data}");
+    assert_eq!(data["workspace"]["bugs"][0]["status"], "be_issue");
+
+    // Seed a trace and verify clearTrace: true clears it
+    let mut ws = figma_agy_studio_lib::bugfix::load_workspace(&tasks_dir, &task_id).unwrap();
+    ws.bugs[0].trace = Some(figma_agy_studio_lib::bugfix::BugTraceResult {
+        verdict: "be".into(),
+        verdict_headline: "BE loi".into(),
+        ui_location: String::new(),
+        code_path: String::new(),
+        code_file: None,
+        code_line: None,
+        api_endpoint: String::new(),
+        api_fields: String::new(),
+        explanation: vec![],
+        handoff_message: String::new(),
+        network_needed_hint: None,
+        traced_at: "2026-01-01T00:00:00Z".into(),
+    });
+    figma_agy_studio_lib::bugfix::save_workspace(&tasks_dir, &task_id, &ws).unwrap();
+
+    let (st, data) = call(
+        &state,
+        "PATCH",
+        &format!("/api/tasks/{task_id}/bugfix/bugs/{bug_id}"),
+        json!({ "clearTrace": true }),
+    )
+    .await;
+    assert_eq!(st, 200, "{data}");
+    assert!(data["workspace"]["bugs"][0]["trace"].is_null());
+
+    // POST trace fails cleanly when start_agy_run errors synchronously and restores prev_status (not stuck in "tracing")
+    {
+        let mut runs = state.active_runs.lock().unwrap();
+        runs.insert(
+            task_id.clone(),
+            figma_agy_studio_lib::state::RunHandle {
+                run_id: "run-existing".into(),
+                pid: None,
+                kill_tx: None,
+            },
+        );
+    }
+    let (st, data) = call(
+        &state,
+        "POST",
+        &format!("/api/tasks/{task_id}/bugfix/bugs/{bug_id}/trace"),
+        json!({}),
+    )
+    .await;
+    assert_eq!(st, 500, "{data}");
+    let ws_after = figma_agy_studio_lib::bugfix::load_workspace(&tasks_dir, &task_id).unwrap();
+    assert_eq!(ws_after.bugs[0].status, "be_issue");
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn bizflow_handbook_routes_and_gap_resolution() {
+    use figma_agy_studio_lib::bizflow::{
+        BusinessHandbook, HandbookAction, HandbookGap, HandbookScreen, SCHEMA_VERSION,
+    };
+
+    let tmp = tempfile::tempdir().unwrap();
+    let tasks_dir = tmp.path().join("tasks");
+    let repo = tmp.path().join("repo");
+    std::fs::create_dir_all(repo.join("src/app/features/orders")).unwrap();
+    std::fs::write(
+        repo.join("src/app/features/orders/orders.component.ts"),
+        "export class OrdersComponent {}\n",
+    )
+    .unwrap();
+
+    let state = Arc::new(AppState::new(tasks_dir.clone(), repo.clone(), 0));
+
+    let (st, data) = call(&state, "POST", "/api/tasks", json!({ "title": "Bizflow Handbook" })).await;
+    assert_eq!(st, 201, "{data}");
+    let task_id = data["task"]["id"].as_str().unwrap().to_string();
+
+    // 1. Legacy bizflow/bizflow.json only (no handbook.json) -> GET /bizflow returns 200, exists: false, handbook: null
+    let legacy_dir = tasks_dir.join(&task_id).join("bizflow");
+    std::fs::create_dir_all(&legacy_dir).unwrap();
+    std::fs::write(
+        legacy_dir.join("bizflow.json"),
+        r#"{"featureName":"Legacy","nodes":[],"edges":[]}"#,
+    )
+    .unwrap();
+
+    let (st, data) = call(&state, "GET", &format!("/api/tasks/{task_id}/bizflow"), json!({})).await;
+    assert_eq!(st, 200, "{data}");
+    assert_eq!(data["ok"], true);
+    assert_eq!(data["exists"], false);
+    assert!(data["handbook"].is_null(), "{data}");
+    assert_eq!(data["tlnvFiles"], json!([]));
+
+    // 2. POST /bizflow/summarize when tlnvFiles is empty -> 500 with Vietnamese TLNV error
+    let (st, data) = call(
+        &state,
+        "POST",
+        &format!("/api/tasks/{task_id}/bizflow/summarize"),
+        json!({}),
+    )
+    .await;
+    assert_eq!(st, 500, "{data}");
+    assert_eq!(data["ok"], false);
+    let err_msg = data["error"].as_str().unwrap_or("");
+    assert!(
+        err_msg.to_lowercase().contains("tlnv"),
+        "expected Vietnamese TLNV error, got: {err_msg}"
+    );
+
+    // 3. POST /bizflow/map-code when neither handbook.json nor tlnvFiles exists -> 500 cleanly
+    let (st, data) = call(
+        &state,
+        "POST",
+        &format!("/api/tasks/{task_id}/bizflow/map-code"),
+        json!({}),
+    )
+    .await;
+    assert_eq!(st, 500, "{data}");
+    assert_eq!(data["ok"], false);
+    assert!(!data["error"].as_str().unwrap_or("").is_empty(), "{data}");
+
+    // Unknown gapId before handbook exists -> 404
+    let (st, data) = call(
+        &state,
+        "PUT",
+        &format!("/api/tasks/{task_id}/bizflow/gaps/gap-1"),
+        json!({ "resolved": true, "resolutionNote": "note" }),
+    )
+    .await;
+    assert_eq!(st, 404, "{data}");
+
+    // 4. Write sample BusinessHandbook (handbook.json with screens & gaps) -> GET /bizflow, PUT gap-1, persist & 404 on unknown gapId
+    let sample = BusinessHandbook {
+        schema_version: SCHEMA_VERSION,
+        feature_name: "Quản lý đơn hàng".into(),
+        summary: "Luồng tạo và xác nhận đơn hàng.".into(),
+        feature_scope: "src/app/features/orders".into(),
+        screens: vec![HandbookScreen {
+            id: "scr-1".into(),
+            name: "Danh sách đơn hàng".into(),
+            summary: "Hiển thị và xác nhận đơn.".into(),
+            actions: vec![HandbookAction {
+                id: "act-1".into(),
+                name: "Xác nhận đơn".into(),
+                trigger: "Bấm nút Xác nhận".into(),
+                ..Default::default()
+            }],
+            ..Default::default()
+        }],
+        gaps: vec![HandbookGap {
+            id: "gap-1".into(),
+            severity: "high".into(),
+            category: "missing_rule".into(),
+            title: "Thiếu mã lỗi khi đơn đã duyệt".into(),
+            detail: "TLNV chưa nêu mã lỗi BE trả về khi đơn đã được duyệt trước đó.".into(),
+            screen_id: Some("scr-1".into()),
+            action_id: Some("act-1".into()),
+            question_for_team: "BE trả mã lỗi nào nếu đơn đã duyệt?".into(),
+            source: "tlnv".into(),
+            resolved: false,
+            resolution_note: String::new(),
+        }],
+        ..Default::default()
+    };
+    figma_agy_studio_lib::bizflow::save(&tasks_dir, &task_id, &sample).unwrap();
+
+    let (st, data) = call(&state, "GET", &format!("/api/tasks/{task_id}/bizflow"), json!({})).await;
+    assert_eq!(st, 200, "{data}");
+    assert_eq!(data["exists"], true);
+    assert_eq!(data["handbook"]["screens"][0]["id"], "scr-1");
+    assert_eq!(data["handbook"]["gaps"][0]["id"], "gap-1");
+    assert_eq!(data["handbook"]["gaps"][0]["resolved"], false);
+
+    let note = "BE đã xác nhận trả ERR_09";
+    let (st, data) = call(
+        &state,
+        "PUT",
+        &format!("/api/tasks/{task_id}/bizflow/gaps/gap-1"),
+        json!({ "resolved": true, "resolutionNote": note }),
+    )
+    .await;
+    assert_eq!(st, 200, "{data}");
+    assert_eq!(data["ok"], true);
+    assert_eq!(data["handbook"]["gaps"][0]["resolved"], true);
+    assert_eq!(data["handbook"]["gaps"][0]["resolutionNote"], note);
+
+    // Subsequent GET /bizflow persists both fields
+    let (st, data) = call(&state, "GET", &format!("/api/tasks/{task_id}/bizflow"), json!({})).await;
+    assert_eq!(st, 200, "{data}");
+    assert_eq!(data["exists"], true);
+    assert_eq!(data["handbook"]["gaps"][0]["resolved"], true);
+    assert_eq!(data["handbook"]["gaps"][0]["resolutionNote"], note);
+
+    // Unknown gapId -> 404
+    let (st, data) = call(
+        &state,
+        "PUT",
+        &format!("/api/tasks/{task_id}/bizflow/gaps/unknown-gap"),
+        json!({ "resolved": true, "resolutionNote": "x" }),
+    )
+    .await;
+    assert_eq!(st, 404, "{data}");
+    assert_eq!(data["ok"], false);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn vdi_per_branch_checkpoint_isolated_between_branches() {
+    let tmp = tempfile::tempdir().unwrap();
+    let tasks_dir = tmp.path().join("tasks");
+    let repo = tmp.path().join("repo");
+    std::fs::create_dir_all(repo.join("src/app/features/a")).unwrap();
+    git(&repo, &["init", "-q", "-b", "master"]);
+    git(&repo, &["config", "user.email", "t@kounter.local"]);
+    git(&repo, &["config", "user.name", "Tester"]);
+    std::fs::write(repo.join("README.md"), "# Base\n").unwrap();
+    git(&repo, &["add", "-A"]);
+    git(&repo, &["commit", "-q", "-m", "init master"]);
+
+    // Branch feat/a with 1 commit
+    git(&repo, &["checkout", "-q", "-b", "feat/a"]);
+    std::fs::write(repo.join("src/app/features/a/a.ts"), "export const A = 1;\n").unwrap();
+    git(&repo, &["add", "-A"]);
+    git(&repo, &["commit", "-q", "-m", "feat: a"]);
+    let sha_a = String::from_utf8_lossy(
+        &std::process::Command::new("git")
+            .args(["rev-parse", "HEAD"])
+            .current_dir(&repo)
+            .output()
+            .unwrap()
+            .stdout,
+    )
+    .trim()
+    .to_string();
+
+    // Branch feat/b off master with 1 commit
+    git(&repo, &["checkout", "-q", "-b", "feat/b", "master"]);
+    std::fs::create_dir_all(repo.join("src/app/features/a")).unwrap();
+    std::fs::write(repo.join("src/app/features/a/b.ts"), "export const B = 1;\n").unwrap();
+    git(&repo, &["add", "-A"]);
+    git(&repo, &["commit", "-q", "-m", "feat: b"]);
+
+    // Switch back to feat/a and pack it via router
+    git(&repo, &["checkout", "-q", "feat/a"]);
+    let state = Arc::new(AppState::new(tasks_dir, repo.clone(), 0));
+    let (st, created) = call(&state, "POST", "/api/tasks", json!({ "title": "VDI Branch Test" })).await;
+    assert_eq!(st, 201, "{created}");
+    let task_id = created["task"]["id"].as_str().unwrap().to_string();
+
+    let (st, packed) = call(
+        &state,
+        "POST",
+        &format!("/api/tasks/{task_id}/vdi-pack"),
+        json!({
+            "scope": "commits",
+            "selectedCommits": [sha_a],
+            "includeWorkingTree": false,
+            "includePng": true,
+            "excludeDocs": true
+        }),
+    )
+    .await;
+    assert_eq!(st, 200, "{packed}");
+    assert_eq!(packed["ok"], true);
+
+    // 1. On feat/a: GET /vdi-git-graph reports sha_a as lastPackedSha and non-empty lastPackedAt
+    let (st, g_a) = call(&state, "GET", &format!("/api/tasks/{task_id}/vdi-git-graph"), json!({})).await;
+    assert_eq!(st, 200, "{g_a}");
+    assert_eq!(g_a["currentBranch"], "feat/a");
+    assert_eq!(g_a["lastPackedSha"], sha_a);
+    assert!(!g_a["lastPackedAt"].as_str().unwrap_or("").is_empty());
+
+    // 2. Switch to feat/b: fresh branch has NO checkpoint yet (empty lastPackedSha)
+    git(&repo, &["checkout", "-q", "feat/b"]);
+    let (st, g_b) = call(&state, "GET", &format!("/api/tasks/{task_id}/vdi-git-graph"), json!({})).await;
+    assert_eq!(st, 200, "{g_b}");
+    assert_eq!(g_b["currentBranch"], "feat/b");
+    assert_eq!(g_b["lastPackedSha"], "");
+    assert_eq!(g_b["lastPackedAt"], "");
+
+    // 3. Switch back to feat/a: still remembers sha_a!
+    git(&repo, &["checkout", "-q", "feat/a"]);
+    let (st, g_a2) = call(&state, "GET", &format!("/api/tasks/{task_id}/vdi-git-graph"), json!({})).await;
+    assert_eq!(st, 200, "{g_a2}");
+    assert_eq!(g_a2["lastPackedSha"], sha_a);
+}

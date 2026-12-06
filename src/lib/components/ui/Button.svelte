@@ -31,27 +31,28 @@
     ...rest
   }: Props = $props();
 
+  /* LearnHarness button variants (components/ui/button.tsx): flat monochrome, 1px hairline borders, crisp hover */
   const variants: Record<Variant, string> = {
     primary: 'lunor-btn-primary',
     secondary: 'lunor-btn-secondary',
-    soft: 'bg-accent-soft text-lavender border border-accent/35 hover:bg-accent/25 hover:border-accent/60 hover:text-fg-strong hover:-translate-y-px active:translate-y-0',
-    outline: 'bg-transparent text-fg border border-line-strong hover:bg-surface-2 hover:border-accent/45 hover:text-fg-strong hover:-translate-y-px',
-    ghost: 'bg-transparent text-muted hover:bg-surface-2/80 hover:text-fg-strong',
-    danger: 'bg-danger-soft text-danger border border-danger/35 hover:bg-danger/25 hover:border-danger/60 hover:-translate-y-px',
+    soft: 'bg-surface-2 text-fg-strong border border-line hover:border-line-strong hover:bg-surface-3',
+    outline: 'bg-bg text-fg border border-line hover:bg-surface-2 hover:border-line-strong hover:text-fg-strong',
+    ghost: 'bg-transparent text-muted border border-transparent hover:bg-surface-2 hover:text-fg-strong',
+    danger: 'bg-danger-soft text-danger border border-danger/45 hover:bg-danger/20 hover:border-danger',
   };
   const sizes: Record<Size, string> = {
-    xs: 'h-6.5 px-2.5 text-2xs gap-1 rounded-[8px]',
-    sm: 'h-8 px-3 text-[12px] gap-1.5 rounded-ctl',
-    md: 'h-9 px-3.5 text-[13px] gap-2 rounded-ctl',
+    xs: 'h-6 px-2 text-[11px] gap-1 rounded-[5px]',
+    sm: 'h-7.5 px-2.5 text-[11.5px] gap-1.5 rounded-[6px]',
+    md: 'h-8.5 px-3.5 text-[12px] gap-1.5 rounded-[6px]',
   };
-  const iconSize: Record<Size, number> = { xs: 12, sm: 14, md: 15 };
+  const iconSize: Record<Size, number> = { xs: 12, sm: 13, md: 14 };
 </script>
 
 <button
   {type}
   disabled={disabled || loading}
   class={cx(
-    'inline-flex shrink-0 items-center justify-center font-medium whitespace-nowrap transition-[transform,background-color,border-color,color,box-shadow] duration-150 select-none active:scale-[0.98] disabled:opacity-50 disabled:pointer-events-none',
+    'inline-flex shrink-0 items-center justify-center font-medium whitespace-nowrap transition-colors duration-100 select-none disabled:opacity-45 disabled:pointer-events-none',
     variants[variant],
     sizes[size],
     klass,
@@ -61,10 +62,10 @@
   {#if loading}
     <LoaderCircle size={iconSize[size]} class="animate-spin" aria-hidden="true" />
   {:else if Icon}
-    <Icon size={iconSize[size]} strokeWidth={1.9} aria-hidden="true" />
+    <Icon size={iconSize[size]} strokeWidth={1.85} aria-hidden="true" />
   {/if}
   {@render children?.()}
   {#if kbd}
-    <kbd class="ml-1 rounded-md border border-current/20 bg-black/10 px-1.5 font-sans text-[10px] leading-4 opacity-75">{kbd}</kbd>
+    <kbd class="ml-1 rounded-[3px] border border-current/25 px-1 text-[10px] leading-4 opacity-70">{kbd}</kbd>
   {/if}
 </button>

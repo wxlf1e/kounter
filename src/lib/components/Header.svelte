@@ -1,28 +1,26 @@
 <script lang="ts">
   import { onMount } from 'svelte';
   import {
+    ArrowLeft,
     ArrowUpCircle,
-    ChevronRight,
-    ClipboardCopy,
     Ellipsis,
     FileJson,
     Loader2,
     MessageSquarePlus,
-    Moon,
+    PanelLeftOpen,
     Plus,
     Search,
-    SlidersHorizontal,
     Square,
-    Sun,
     Trash2,
   } from '@lucide/svelte';
-  import { api } from '../api';
-  import { copyAntigravityContext, importScreenIntoTask } from '../commands';
+  import { api, isTauri } from '../api';
+  import { importScreenIntoTask } from '../commands';
   import { tasks } from '../stores/tasks.svelte';
   import { toasts } from '../stores/toasts.svelte';
   import { ui } from '../stores/ui.svelte';
   import type { TabId, Task } from '../types';
-  import { cx, isImeComposing, modKey } from '../utils';
+  import { cx, isImeComposing, isMac, modKey } from '../utils';
+  import GitBranchPopover from './GitBranchPopover.svelte';
   import KounterIcon from './KounterIcon.svelte';
   import NotificationCenter from './NotificationCenter.svelte';
   import ThemeSwitcherPopover from './ThemeSwitcherPopover.svelte';
@@ -85,9 +83,11 @@
   const TAB_TITLES: Record<TabId, string> = {
     inputs: 'Figma → Code',
     live: 'Soi Live CSS',
+    bugfix: 'Fix Bug',
+    code: 'Xem nhanh Code & Diff',
     vdi: 'Đóng gói VDI',
     tlgp: 'Tài liệu TLGP',
-    bizflow: 'Sơ đồ nghiệp vụ',
+    bizflow: 'Hiểu nghiệp vụ',
   };
 
   function commitTitle(e: Event & { currentTarget: HTMLInputElement }): void {
@@ -106,13 +106,28 @@
   }
 </script>
 
-<!-- Floating Claymorphism Command Bar (z-40 keeps Palette, Notifications & Menu strictly above Workspace cards) -->
+<!-- LearnHarness-style Flush Top Header Bar (1px bottom hairline, zero floating pill chrome) -->
 <header
   data-tauri-drag-region
-  class="glass-chrome relative z-40 flex h-[54px] shrink-0 items-center justify-between gap-2 rounded-[20px] px-3.5 select-none lg:gap-3 lg:px-4"
+  class={cx(
+    'relative z-40 flex h-12 shrink-0 items-center justify-between gap-2 border-b border-line bg-bg pr-3.5 select-none lg:gap-3',
+    ui.sidebarCollapsed && isTauri && isMac ? 'pl-[80px]' : 'pl-3.5',
+  )}
 >
-  <!-- Left: Feature Breadcrumb -->
-  <div data-tauri-drag-region class="flex min-w-0 flex-1 items-center gap-1.5 overflow-hidden">
+  <!-- Left: Reopen Sidebar (when collapsed) + Feature Title -->
+  <div data-tauri-drag-region class="flex min-w-0 flex-1 items-center gap-2 overflow-hidden">
+    {#if ui.sidebarCollapsed}
+      <button
+        type="button"
+        onclick={() => ui.toggleSidebar()}
+        title={`Mở thanh bên (${modKey}B)`}
+        aria-label="Mở thanh bên"
+        class="flex size-8 shrink-0 items-center justify-center rounded-md text-muted transition-colors hover:bg-surface-2 hover:text-fg-strong"
+      >
+        <PanelLeftOpen size={15} />
+      </button>
+    {/if}
+
     {#if task}
       <input
         value={task.title}
@@ -121,55 +136,58 @@
         aria-label="Tên Feature"
         title={task.title}
         spellcheck="false"
-        class="w-full max-w-[230px] min-w-[72px] truncate rounded-full border border-transparent px-2.5 py-1 text-[13px] font-semibold tracking-tight text-fg-strong outline-none transition-colors hover:border-line hover:bg-surface-2/60 focus:border-accent/60 focus:bg-surface-2 focus:ring-2 focus:ring-accent/25"
+        class="font-title w-full max-w-[260px] min-w-[80px] truncate rounded-[4px] border border-transparent bg-transparent px-1.5 py-0.5 text-[15px] text-fg-strong transition-colors hover:border-line hover:bg-surface focus:border-line-strong focus:bg-surface"
       />
-      <ChevronRight size={13} aria-hidden="true" class="hidden shrink-0 text-subtle xl:block" />
-      <span class="hidden shrink-0 truncate rounded-full border border-line bg-surface-2/65 px-2.5 py-0.5 text-[11.5px] font-medium whitespace-nowrap text-lavender xl:inline-block">
+      <span class="hidden shrink-0 text-[11px] text-muted/60 xl:inline">/</span>
+      <span class="hidden shrink-0 truncate text-[11.5px] text-muted xl:inline">
         {TAB_TITLES[ui.activeTab]}
       </span>
+      {#if ui.activeTab === 'code'}
+        <button
+          type="button"
+          onclick={() => ui.returnFromCodeViewer()}
+          title="Quay lại màn hình trước đó"
+          class="inline-flex h-7 shrink-0 items-center gap-1 rounded-md border border-line bg-surface px-2 text-[11px] font-medium text-fg-strong transition-colors hover:border-line-strong hover:bg-surface-2"
+        >
+          <ArrowLeft size={12} aria-hidden="true" />
+          <span>Quay lại {TAB_TITLES[ui.previousTab ?? 'bugfix']}</span>
+        </button>
+      {/if}
     {:else}
-      <span class="truncate text-[13px] font-medium text-muted">
-        Antigravity Companion Workspace
-      </span>
+      <span class="truncate text-[12px] text-muted">Kounter · Workspace</span>
     {/if}
   </div>
 
-  <!-- Center: Recessed Clay Command Search Pill (fluid width so it never overlaps on 900px or 200% zoom) -->
-  <div class="flex min-w-0 shrink items-center justify-center lg:flex-[0_1_300px]">
+  <!-- Right: Global Git Guard & Branch Switcher, Search, Antigravity Pill, Theme, Notifications, Controls -->
+  <div data-tauri-drag-region class="flex shrink-0 items-center justify-end gap-1.5">
+    <GitBranchPopover />
+
     <button
       type="button"
       onclick={() => (ui.paletteOpen = true)}
-      aria-label={task ? 'Tìm lệnh hoặc Feature' : 'Tìm kiếm nhanh'}
+      aria-label="Tìm lệnh nhanh"
       title={`Tìm kiếm & chạy lệnh nhanh (${modKey}K)`}
-      class="clay-well group flex h-8.5 w-8.5 min-w-8.5 items-center justify-center gap-2 rounded-full px-0 text-[12px] text-muted transition-colors hover:border-accent/45 hover:text-fg md:w-[170px] md:justify-start md:px-3 lg:w-full lg:max-w-[300px] lg:px-3.5"
+      class="inline-flex h-7 items-center gap-1.5 rounded-md border border-line bg-surface px-2 text-[11px] text-muted transition-colors hover:bg-surface-2 hover:text-fg-strong"
     >
-      <Search size={13} aria-hidden="true" class="shrink-0 text-subtle transition-colors group-hover:text-orchid" />
-      <span class="hidden min-w-0 flex-1 truncate text-left md:inline">
-        {task ? 'Tìm lệnh hoặc Feature…' : 'Tìm kiếm nhanh…'}
-      </span>
-      <span class="hidden shrink-0 rounded-full border border-line bg-surface-2/80 px-2 py-0.5 font-mono text-[10px] text-subtle lg:inline">
-        {modKey}K
-      </span>
+      <Search size={12} aria-hidden="true" class="shrink-0" />
+      <span class="hidden md:inline">Tìm lệnh…</span>
+      <span class="hidden text-[10px] opacity-65 lg:inline">{modKey}K</span>
     </button>
-  </div>
 
-  <!-- Right: Update Pill + Antigravity Brain Companion Pill + Notifications + Quick Controls -->
-  <div data-tauri-drag-region class="flex shrink-0 items-center justify-end gap-1.5">
     {#if updateInfo?.hasUpdate}
       <button
         type="button"
         disabled={updatingApp}
         onclick={runAppUpdate}
-        title={`Có bản mới Kounter v${updateInfo.latestVersion} (hiện tại v${updateInfo.currentVersion}) — Bấm để tự động tải và cài đặt`}
-        aria-label={`Cập nhật Kounter v${updateInfo.latestVersion}`}
-        class="inline-flex h-8 shrink-0 items-center gap-1.5 rounded-full border border-success/45 bg-success-soft px-2.5 text-[11.5px] font-semibold whitespace-nowrap text-success transition-colors hover:bg-success/20 disabled:opacity-60 lg:px-3"
+        title={`Có bản mới Kounter v${updateInfo.latestVersion}`}
+        class="inline-flex h-7 shrink-0 items-center gap-1.5 rounded-md border border-success/50 bg-success-soft px-2.5 text-[11px] text-success transition-colors hover:bg-success/20 disabled:opacity-60"
       >
         {#if updatingApp}
           <Loader2 size={12} aria-hidden="true" class="animate-spin" />
           <span class="hidden sm:inline">Đang cập nhật…</span>
         {:else}
-          <ArrowUpCircle size={13} aria-hidden="true" />
-          <span class="hidden sm:inline">Cập nhật v{updateInfo.latestVersion}</span>
+          <ArrowUpCircle size={12} aria-hidden="true" />
+          <span class="hidden sm:inline">v{updateInfo.latestVersion}</span>
         {/if}
       </button>
     {/if}
@@ -178,27 +196,28 @@
       <button
         type="button"
         onclick={() => tasks.stop()}
-        class="inline-flex h-8 shrink-0 items-center gap-1.5 rounded-full border border-danger/45 bg-danger-soft px-2.5 text-[11.5px] font-medium whitespace-nowrap text-danger transition-colors hover:bg-danger/25 lg:px-3"
+        class="inline-flex h-7 shrink-0 items-center gap-1.5 rounded-md border border-danger/50 bg-danger-soft px-2.5 text-[11px] text-danger transition-colors hover:bg-danger/20"
       >
-        <Square size={11} aria-hidden="true" /> <span class="hidden lg:inline">Dừng</span>
+        <Square size={10} aria-hidden="true" />
+        <span class="hidden lg:inline">Dừng</span>
       </button>
     {/if}
 
-    <!-- Antigravity Brain Pill (opens live Console Drawer) -->
+    <!-- LearnHarness signature monochrome pill (matches model pill look) -->
     <button
       type="button"
       onclick={() => ui.openAgentDrawer()}
       title={`Mở Antigravity Console (${modKey}J)`}
       aria-label="Mở Antigravity Console"
       class={cx(
-        'inline-flex h-8 shrink-0 items-center justify-center gap-1.5 rounded-full border px-2 text-[11.5px] font-medium whitespace-nowrap transition-colors duration-200 xl:px-3',
+        'inline-flex h-7 shrink-0 items-center justify-center gap-1.5 rounded-full border px-2.5 text-[11px] whitespace-nowrap transition-colors',
         running
-          ? 'glass-orb-active'
-          : 'border-accent/35 bg-accent-soft/80 text-fg-strong hover:border-accent/60 hover:bg-accent-soft',
+          ? 'border-fg-strong bg-fg-strong text-bg'
+          : 'border-line bg-surface text-fg hover:border-line-strong hover:bg-surface-2',
       )}
     >
-      <KounterIcon name="antigravity" size={14} active={running} class={running ? 'text-white' : 'text-orchid'} />
-      <span class="hidden xl:inline">{running ? 'Antigravity…' : 'Antigravity'}</span>
+      <KounterIcon name="antigravity" size={12} active={running} />
+      <span class="hidden xl:inline">{running ? 'antigravity…' : 'antigravity'}</span>
     </button>
 
     <ThemeSwitcherPopover />
@@ -206,46 +225,10 @@
     <NotificationCenter />
 
     {#if task}
-      <button
-        type="button"
-        onclick={() => ui.toggleConfig()}
-        title={ui.configCollapsed ? 'Mở cấu hình Repo / Model / Effort' : 'Ẩn thanh cấu hình'}
-        aria-label="Cấu hình chạy"
-        class={cx(
-          'flex size-8 items-center justify-center rounded-full border transition-colors',
-          !ui.configCollapsed
-            ? 'border-accent/50 bg-accent-soft text-orchid'
-            : 'border-line bg-surface-2/80 text-muted hover:border-line-strong hover:text-fg-strong',
-        )}
-      >
-        <SlidersHorizontal size={13} />
-      </button>
-    {/if}
-
-    <button
-      type="button"
-      onclick={() => ui.toggleTheme()}
-      title={ui.theme === 'dark' ? 'Chuyển sang Light Clay' : 'Chuyển sang Dark Fintech'}
-      aria-label="Đổi giao diện sáng tối"
-      class="flex size-8 items-center justify-center rounded-full border border-line bg-surface-2/80 text-muted transition-colors hover:border-accent/45 hover:bg-surface-3/70 hover:text-fg-strong"
-    >
-      {#if ui.theme === 'dark'}
-        <Moon size={13} />
-      {:else}
-        <Sun size={13} />
-      {/if}
-    </button>
-
-    {#if task}
       <Menu
         icon={Ellipsis}
         label="Thao tác Feature"
         items={[
-          {
-            label: 'Copy Context cho Antigravity',
-            icon: ClipboardCopy,
-            onselect: () => void copyAntigravityContext(),
-          },
           {
             label: 'Phiên Antigravity mới',
             icon: MessageSquarePlus,

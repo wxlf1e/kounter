@@ -10,7 +10,10 @@ use once_cell::sync::Lazy;
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
 
-use crate::svg_export::{optimize_svg, SvgExportOptions};
+use crate::svg_export::{
+    canonical_svg_dedup_hash, classify_non_asset_svg, monochrome_shape_hash, optimize_svg,
+    NonAssetVerdict, SvgExportOptions,
+};
 use crate::tasks::{obj_mut, screen_dir, task_id_of};
 use crate::util::{self, js, path_str};
 
@@ -122,12 +125,14 @@ fn walk_asset_dir(
         let raw_hash = sha256_hex(&raw);
         out.entry(raw_hash).or_insert_with(|| rel_str.clone());
 
-        // For SVGs, also index optimized bytes so different formatting/unused IDs still match
+        // For SVGs, index both optimized bytes and float-jitter/ID-agnostic canonical fingerprint
         if ext == "svg" {
             let raw_str = String::from_utf8_lossy(&raw);
             let opt = optimize_svg(&raw_str, "", svg_opts);
             let opt_hash = sha256_hex(opt.svg.as_bytes());
             out.entry(opt_hash).or_insert_with(|| rel_str.clone());
+            let canon_hash = canonical_svg_dedup_hash(&opt.svg);
+            out.entry(canon_hash).or_insert_with(|| rel_str.clone());
         }
     }
 }
@@ -147,6 +152,8 @@ struct PreparedAsset {
     prefixed_id_count: usize,
     out_bytes: Vec<u8>,
     sha256: String,
+    shape_hash: Option<String>,
+    non_asset: Option<NonAssetVerdict>,
     warnings: Vec<String>,
 }
 
@@ -247,7 +254,7 @@ fn prepare_task_assets(
             let raw_bytes = std::fs::read(&src_path)?;
             let mut warnings = Vec::new();
 
-            let (out_bytes, width, height, prefixed_id_count) = if is_svg {
+            let (out_bytes, width, height, prefixed_id_count, hash, shape_hash, non_asset) = if is_svg {
                 let raw_svg = String::from_utf8_lossy(&raw_bytes).to_string();
                 let opt = optimize_svg(&raw_svg, &safe, svg_opts);
                 if opt.view_box.is_none() {
@@ -256,16 +263,25 @@ fn prepare_task_assets(
                 if raw_svg.contains("data:image/") {
                     warnings.push("SVG chứa ảnh raster nhúng (nên cân nhắc PNG@2x)".to_string());
                 }
+                let eff_w = opt.width.or_else(|| a.get("width").and_then(Value::as_f64));
+                let eff_h = opt.height.or_else(|| a.get("height").and_then(Value::as_f64));
+                let canon_hash = canonical_svg_dedup_hash(&opt.svg);
+                let shape_h = monochrome_shape_hash(&opt.svg);
+                let verdict = classify_non_asset_svg(&opt.svg, eff_w, eff_h);
                 (
                     opt.svg.into_bytes(),
-                    opt.width.or_else(|| a.get("width").and_then(Value::as_f64)),
-                    opt.height.or_else(|| a.get("height").and_then(Value::as_f64)),
+                    eff_w,
+                    eff_h,
                     opt.prefixed_id_count,
+                    canon_hash,
+                    shape_h,
+                    verdict,
                 )
             } else {
                 let w = a.get("width").and_then(Value::as_f64);
                 let h = a.get("height").and_then(Value::as_f64);
-                (raw_bytes, w, h, 0usize)
+                let h_raw = sha256_hex(&raw_bytes);
+                (raw_bytes, w, h, 0usize, h_raw, None, None)
             };
 
             let category = crate::figma::classify_export_category(
@@ -275,7 +291,7 @@ fn prepare_task_assets(
                 width,
                 height,
             );
-            if is_svg && category == "image" {
+            if is_svg && category == "image" && non_asset.is_none() {
                 let max_dim = width.unwrap_or(0.0).max(height.unwrap_or(0.0));
                 if max_dim > 160.0 {
                     warnings.push(format!(
@@ -292,7 +308,6 @@ fn prepare_task_assets(
                 stripped
             };
 
-            let hash = sha256_hex(&out_bytes);
             prepared.push(PreparedAsset {
                 screen_idx,
                 screen_id: sid.clone(),
@@ -312,6 +327,8 @@ fn prepare_task_assets(
                 prefixed_id_count,
                 out_bytes,
                 sha256: hash,
+                shape_hash,
+                non_asset,
                 warnings,
             });
         }
@@ -361,6 +378,8 @@ pub fn inspect_task_assets(
         screen_names: Vec<String>,
         screen_groups: Vec<String>,
         reused_repo_rel_path: Option<String>,
+        shape_hash: Option<String>,
+        non_asset: Option<NonAssetVerdict>,
         warnings: Vec<String>,
     }
     let mut groups: HashMap<String, GroupAgg> = HashMap::new();
@@ -404,17 +423,33 @@ pub fn inspect_task_assets(
                         vec![p.screen_group]
                     },
                     reused_repo_rel_path: reused,
+                    shape_hash: p.shape_hash,
+                    non_asset: p.non_asset,
                     warnings: p.warnings,
                 },
             );
         }
     }
 
+    // Count color-only duplicate groups among valid monochrome SVGs (same shape, different color)
+    let mut shape_counts: HashMap<String, usize> = HashMap::new();
+    for key in &order {
+        if let Some(g) = groups.get(key) {
+            if g.non_asset.is_none() {
+                if let Some(ref sh) = g.shape_hash {
+                    *shape_counts.entry(sh.clone()).or_insert(0) += 1;
+                }
+            }
+        }
+    }
+    let color_dup_groups_count = shape_counts.values().filter(|&&c| c > 1).count();
+
     // Disambiguate colliding suggested names among DIFFERENT sha256 groups in same category
     let mut used_names_ci: HashSet<(String, String)> = HashSet::new();
     let mut items = Vec::with_capacity(order.len());
     let mut reused_count = 0usize;
     let mut warning_count = 0usize;
+    let mut html_css_count = 0usize;
     let mut icon_count = 0usize;
     let mut image_count = 0usize;
 
@@ -425,6 +460,9 @@ pub fn inspect_task_assets(
         }
         if !g.warnings.is_empty() {
             warning_count += 1;
+        }
+        if g.non_asset.is_some() {
+            html_css_count += 1;
         }
         if g.category == "icon" {
             icon_count += 1;
@@ -450,6 +488,14 @@ pub fn inspect_task_assets(
         }
         used_names_ci.insert((cat_key, g.suggested_name.to_ascii_lowercase()));
 
+        let color_dup_count = g
+            .shape_hash
+            .as_ref()
+            .and_then(|sh| shape_counts.get(sh))
+            .copied()
+            .unwrap_or(0)
+            .saturating_sub(1);
+
         items.push(json!({
             "sha256": g.sha256,
             "fileName": g.suggested_name,
@@ -466,9 +512,18 @@ pub fn inspect_task_assets(
             "screenGroups": g.screen_groups,
             "occurrences": g.screen_ids.len(),
             "reusedRepoRelPath": g.reused_repo_rel_path,
+            "suggestedHtmlCss": g.non_asset.is_some(),
+            "htmlCssKind": g.non_asset.as_ref().map(|v| v.kind),
+            "htmlCssReason": g.non_asset.as_ref().map(|v| v.reason),
+            "colorDuplicateCount": if g.non_asset.is_none() { color_dup_count } else { 0 },
             "warnings": g.warnings,
         }));
     }
+
+    let existing_repo_files: Vec<Value> = match repo_root.filter(|r| r.is_dir()) {
+        Some(root) => collect_existing_dir_files(root, &[icon_dir, image_dir], svg_opts),
+        None => Vec::new(),
+    };
 
     let unique_count = items.len();
     let dedup_saved = total_raw.saturating_sub(unique_count);
@@ -480,10 +535,75 @@ pub fn inspect_task_assets(
         "dedupSavedCount": dedup_saved,
         "reusedRepoCount": reused_count,
         "warningCount": warning_count,
+        "htmlCssCount": html_css_count,
+        "colorDuplicateGroupsCount": color_dup_groups_count,
         "iconCount": icon_count,
         "imageCount": image_count,
         "items": items,
+        "existingRepoFiles": existing_repo_files,
     }))
+}
+
+fn collect_existing_dir_files(
+    repo_root: &Path,
+    rel_dirs: &[&str],
+    svg_opts: &SvgExportOptions,
+) -> Vec<Value> {
+    let mut out = Vec::new();
+    let mut seen_dirs: HashSet<PathBuf> = HashSet::new();
+    for rel in rel_dirs {
+        let clean = rel.trim().trim_matches('/');
+        if clean.is_empty() {
+            continue;
+        }
+        let abs = repo_root.join(clean);
+        if !abs.is_dir() || !seen_dirs.insert(abs.clone()) {
+            continue;
+        }
+        let Ok(rd) = std::fs::read_dir(&abs) else {
+            continue;
+        };
+        for entry in rd.flatten() {
+            let p = entry.path();
+            if !p.is_file() {
+                continue;
+            }
+            let Some(fname) = p.file_name().and_then(|s| s.to_str()) else {
+                continue;
+            };
+            let ext = p
+                .extension()
+                .and_then(|e| e.to_str())
+                .map(|e| e.to_ascii_lowercase())
+                .unwrap_or_default();
+            if !matches!(ext.as_str(), "svg" | "png" | "jpg" | "jpeg" | "webp") {
+                continue;
+            }
+            let Ok(meta) = p.metadata() else { continue };
+            if meta.len() == 0 || meta.len() > 2 * 1024 * 1024 {
+                continue;
+            }
+            let Ok(raw) = std::fs::read(&p) else { continue };
+            let hash = if ext == "svg" {
+                let raw_str = String::from_utf8_lossy(&raw);
+                let opt = optimize_svg(&raw_str, fname, svg_opts);
+                canonical_svg_dedup_hash(&opt.svg)
+            } else {
+                sha256_hex(&raw)
+            };
+            let rel_path = p
+                .strip_prefix(repo_root)
+                .map(|rp| path_str(rp).replace('\\', "/"))
+                .unwrap_or_else(|_| format!("{clean}/{fname}"));
+            out.push(json!({
+                "relPath": rel_path,
+                "dir": clean,
+                "fileName": fname,
+                "sha256": hash,
+            }));
+        }
+    }
+    out
 }
 
 /// Exports deduplicated assets across 1 or all included screens into the target repo.
@@ -676,6 +796,260 @@ pub fn export_task_assets_deduped(
     Ok((task_mut, summary))
 }
 
+fn walk_repo_svgs_dir(
+    repo_root: &Path,
+    dir: &Path,
+    depth: usize,
+    max_depth: usize,
+    out: &mut Vec<PathBuf>,
+) {
+    if depth > max_depth {
+        return;
+    }
+    let Ok(entries) = std::fs::read_dir(dir) else {
+        return;
+    };
+    let mut paths: Vec<PathBuf> = entries.flatten().map(|e| e.path()).collect();
+    paths.sort();
+
+    for p in paths {
+        if p.is_dir() {
+            let name = p.file_name().and_then(|s| s.to_str()).unwrap_or("");
+            if name.starts_with('.') || name == "node_modules" {
+                continue;
+            }
+            walk_repo_svgs_dir(repo_root, &p, depth + 1, max_depth, out);
+            continue;
+        }
+        if !p.is_file() {
+            continue;
+        }
+        let is_svg = p
+            .extension()
+            .and_then(|e| e.to_str())
+            .map(|e| e.eq_ignore_ascii_case("svg"))
+            .unwrap_or(false);
+        if is_svg {
+            out.push(p);
+        }
+    }
+}
+
+/// Scans all `.svg` files across the target repo's asset directories, computing normalized
+/// SHA-256 hashes to detect duplicate SVG files already existing in the repository.
+pub fn list_repo_svgs(
+    repo_root: &Path,
+    rel_dirs: &[&str],
+    svg_opts: &SvgExportOptions,
+) -> Result<Value> {
+    if !repo_root.is_dir() {
+        bail!("Thư mục Repo đích không tồn tại.");
+    }
+    let mut svg_paths: Vec<PathBuf> = Vec::new();
+    let mut visited_dirs: HashSet<PathBuf> = HashSet::new();
+    let mut seen_files: HashSet<PathBuf> = HashSet::new();
+
+    for rel in rel_dirs {
+        let trimmed = rel.trim().trim_matches('/');
+        if trimmed.is_empty() {
+            continue;
+        }
+        let abs = repo_root.join(trimmed);
+        if !abs.is_dir() || !visited_dirs.insert(abs.clone()) {
+            continue;
+        }
+        let mut found = Vec::new();
+        walk_repo_svgs_dir(repo_root, &abs, 0, 4, &mut found);
+        for f in found {
+            if seen_files.insert(f.clone()) {
+                svg_paths.push(f);
+            }
+        }
+    }
+
+    struct RawRepoSvg {
+        rel_path: String,
+        dir: String,
+        file_name: String,
+        sha256: String,
+        size_bytes: usize,
+        width: Option<f64>,
+        height: Option<f64>,
+        view_box: Option<String>,
+        svg_content: Option<String>,
+    }
+
+    let mut records: Vec<RawRepoSvg> = Vec::new();
+    let mut by_hash: HashMap<String, Vec<String>> = HashMap::new();
+    let mut dir_set: Vec<String> = Vec::new();
+
+    for abs in svg_paths {
+        let Ok(meta) = abs.metadata() else { continue };
+        if meta.len() == 0 || meta.len() > 512 * 1024 {
+            continue;
+        }
+        let Ok(raw_bytes) = std::fs::read(&abs) else { continue };
+        let Ok(rel_p) = abs.strip_prefix(repo_root) else { continue };
+        let rel_path = path_str(rel_p).replace('\\', "/");
+        let file_name = abs
+            .file_name()
+            .and_then(|s| s.to_str())
+            .unwrap_or("")
+            .to_string();
+        let dir = rel_p
+            .parent()
+            .map(|p| path_str(p).replace('\\', "/"))
+            .unwrap_or_default();
+        if !dir.is_empty() && !dir_set.contains(&dir) {
+            dir_set.push(dir.clone());
+        }
+
+        let raw_str = String::from_utf8_lossy(&raw_bytes).to_string();
+        let opt = optimize_svg(&raw_str, &file_name, svg_opts);
+        let hash = canonical_svg_dedup_hash(&opt.svg);
+        by_hash.entry(hash.clone()).or_default().push(rel_path.clone());
+
+        let svg_content = if raw_bytes.len() <= 32 * 1024 {
+            Some(raw_str)
+        } else {
+            None
+        };
+
+        records.push(RawRepoSvg {
+            rel_path,
+            dir,
+            file_name,
+            sha256: hash,
+            size_bytes: raw_bytes.len(),
+            width: opt.width,
+            height: opt.height,
+            view_box: opt.view_box,
+            svg_content,
+        });
+    }
+
+    dir_set.sort();
+    let duplicate_groups_count = by_hash.values().filter(|v| v.len() > 1).count();
+    let mut duplicate_files_count = 0usize;
+
+    let items: Vec<Value> = records
+        .into_iter()
+        .map(|r| {
+            let group = by_hash.get(&r.sha256).cloned().unwrap_or_default();
+            let dup_paths: Vec<String> = group
+                .into_iter()
+                .filter(|p| p != &r.rel_path)
+                .collect();
+            if !dup_paths.is_empty() {
+                duplicate_files_count += 1;
+            }
+            json!({
+                "relPath": r.rel_path,
+                "dir": r.dir,
+                "fileName": r.file_name,
+                "sha256": r.sha256,
+                "sizeBytes": r.size_bytes,
+                "width": r.width,
+                "height": r.height,
+                "viewBox": r.view_box,
+                "svgContent": r.svg_content,
+                "duplicatePaths": dup_paths,
+            })
+        })
+        .collect();
+
+    Ok(json!({
+        "ok": true,
+        "totalCount": items.len(),
+        "duplicateGroupsCount": duplicate_groups_count,
+        "duplicateFilesCount": duplicate_files_count,
+        "dirs": dir_set,
+        "items": items,
+    }))
+}
+
+fn resolve_repo_svg_path(repo_root: &Path, rel_path: &str) -> Result<PathBuf> {
+    let clean = rel_path.trim().replace('\\', "/").trim_start_matches('/').to_string();
+    let rp = Path::new(&clean);
+    if clean.is_empty()
+        || rp.is_absolute()
+        || rp
+            .components()
+            .any(|c| matches!(c, std::path::Component::ParentDir | std::path::Component::Prefix(_)))
+    {
+        bail!("Đường dẫn file SVG không hợp lệ.");
+    }
+    let abs = repo_root.join(rp);
+    if !abs.is_file() {
+        bail!("File SVG không tồn tại: {clean}");
+    }
+    let canon_root = std::fs::canonicalize(repo_root)?;
+    let canon_file = std::fs::canonicalize(&abs)?;
+    if !canon_file.starts_with(&canon_root) {
+        bail!("Đường dẫn nằm ngoài thư mục Repo.");
+    }
+    let is_svg = canon_file
+        .extension()
+        .and_then(|e| e.to_str())
+        .map(|e| e.eq_ignore_ascii_case("svg"))
+        .unwrap_or(false);
+    if !is_svg {
+        bail!("Chỉ hỗ trợ thao tác trên file .svg.");
+    }
+    Ok(canon_file)
+}
+
+/// Safely renames an existing `.svg` file within the same directory in the repository.
+pub fn rename_repo_svg(repo_root: &Path, rel_path: &str, new_file_name: &str) -> Result<Value> {
+    let src = resolve_repo_svg_path(repo_root, rel_path)?;
+    let canon_root = std::fs::canonicalize(repo_root)?;
+    let parent = src.parent().ok_or_else(|| anyhow!("Không xác định được thư mục chứa file."))?;
+
+    let mut clean_name = util::sanitize_file_name(new_file_name.trim(), "");
+    if clean_name.is_empty() {
+        bail!("Tên file SVG mới không hợp lệ.");
+    }
+    if !clean_name.to_ascii_lowercase().ends_with(".svg") {
+        clean_name.push_str(".svg");
+    }
+
+    let dst = parent.join(&clean_name);
+    if dst == src {
+        let same_rel = path_str(src.strip_prefix(&canon_root).unwrap_or(&src)).replace('\\', "/");
+        return Ok(json!({
+            "ok": true,
+            "oldRelPath": same_rel,
+            "newRelPath": same_rel,
+            "fileName": clean_name,
+        }));
+    }
+    if dst.exists() {
+        bail!("Đã tồn tại file \"{clean_name}\" trong cùng thư mục.");
+    }
+
+    std::fs::rename(&src, &dst)?;
+    let old_rel = path_str(src.strip_prefix(&canon_root).unwrap_or(&src)).replace('\\', "/");
+    let new_rel = path_str(dst.strip_prefix(&canon_root).unwrap_or(&dst)).replace('\\', "/");
+    Ok(json!({
+        "ok": true,
+        "oldRelPath": old_rel,
+        "newRelPath": new_rel,
+        "fileName": clean_name,
+    }))
+}
+
+/// Safely deletes an `.svg` file inside the repository.
+pub fn delete_repo_svg(repo_root: &Path, rel_path: &str) -> Result<Value> {
+    let src = resolve_repo_svg_path(repo_root, rel_path)?;
+    let canon_root = std::fs::canonicalize(repo_root)?;
+    let rel = path_str(src.strip_prefix(&canon_root).unwrap_or(&src)).replace('\\', "/");
+    std::fs::remove_file(&src)?;
+    Ok(json!({
+        "ok": true,
+        "relPath": rel,
+    }))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -814,5 +1188,39 @@ mod tests {
             .filter_map(Value::as_str)
             .collect();
         assert_eq!(groups, vec!["Quản lý gói", "Lịch sử gói"]);
+    }
+
+    #[test]
+    fn repo_svg_scan_detects_duplicates_and_supports_safe_rename_delete() {
+        let tmp = tempdir().unwrap();
+        let repo_root = tmp.path().join("repo");
+        let icon_dir = repo_root.join("src/assets/icon");
+        std::fs::create_dir_all(&icon_dir).unwrap();
+
+        let svg1 = r##"<svg width="24" height="24" viewBox="0 0 24 24" xmlns="http://www.w3.org/2000/svg"><path d="M2 2h20v20H2z" fill="#111"/></svg>"##;
+        let svg1_dup = r##"<svg width="24" height="24" viewBox="0 0 24 24" xmlns="http://www.w3.org/2000/svg"><!-- comment --><path d="M2 2h20v20H2z" fill="#111"/></svg>"##;
+        let svg2 = r##"<svg width="24" height="24" viewBox="0 0 24 24" xmlns="http://www.w3.org/2000/svg"><circle cx="12" cy="12" r="8" fill="#111"/></svg>"##;
+
+        std::fs::write(icon_dir.join("ic_box.svg"), svg1).unwrap();
+        std::fs::write(icon_dir.join("ic_box_copy.svg"), svg1_dup).unwrap();
+        std::fs::write(icon_dir.join("ic_dot.svg"), svg2).unwrap();
+
+        let scan = list_repo_svgs(&repo_root, &["src/assets/icon"], &SvgExportOptions::default()).unwrap();
+        assert_eq!(scan["totalCount"].as_u64(), Some(3));
+        assert_eq!(scan["duplicateGroupsCount"].as_u64(), Some(1));
+        assert_eq!(scan["duplicateFilesCount"].as_u64(), Some(2));
+
+        // Rename collision must fail safely
+        assert!(rename_repo_svg(&repo_root, "src/assets/icon/ic_dot.svg", "ic_box.svg").is_err());
+
+        // Valid rename succeeds
+        let renamed = rename_repo_svg(&repo_root, "src/assets/icon/ic_dot.svg", "ic_circle").unwrap();
+        assert_eq!(renamed["newRelPath"].as_str(), Some("src/assets/icon/ic_circle.svg"));
+        assert!(icon_dir.join("ic_circle.svg").is_file());
+
+        // Delete duplicate succeeds
+        let deleted = delete_repo_svg(&repo_root, "src/assets/icon/ic_box_copy.svg").unwrap();
+        assert_eq!(deleted["relPath"].as_str(), Some("src/assets/icon/ic_box_copy.svg"));
+        assert!(!icon_dir.join("ic_box_copy.svg").exists());
     }
 }

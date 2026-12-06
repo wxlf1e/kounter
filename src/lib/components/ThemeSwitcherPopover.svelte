@@ -1,10 +1,23 @@
 <script lang="ts">
-  import { Check, Moon, Palette, Sun, SunDim, X } from '@lucide/svelte';
+  import { Check, Palette, RotateCcw, X } from '@lucide/svelte';
   import { focusTrap } from '../actions/focusTrap';
-  import { THEME_PRESETS, ui } from '../stores/ui.svelte';
+  import { CURATED_ACCENT_SWATCHES, THEME_PRESETS, ui } from '../stores/ui.svelte';
   import { cx } from '../utils';
 
   let rootEl = $state<HTMLDivElement | null>(null);
+  let modeFilter = $state<'all' | 'dark' | 'light'>('all');
+  let hexInput = $state(ui.customAccent.toUpperCase());
+
+  $effect(() => {
+    hexInput = ui.customAccent.toUpperCase();
+  });
+
+  const darkCount = THEME_PRESETS.filter((p) => p.mode === 'dark').length;
+  const lightCount = THEME_PRESETS.filter((p) => p.mode === 'light').length;
+
+  const filteredPresets = $derived(
+    modeFilter === 'all' ? THEME_PRESETS : THEME_PRESETS.filter((p) => p.mode === modeFilter),
+  );
 
   function onWindowClick(e: MouseEvent): void {
     if (!ui.themePopoverOpen || !rootEl) return;
@@ -19,10 +32,24 @@
     }
   }
 
-  const activeSwatch = $derived.by(() => {
-    if (ui.themePreset === 'custom') return ui.customAccent;
-    return THEME_PRESETS.find((p) => p.id === ui.themePreset)?.swatch ?? '#3b82f6';
-  });
+  function handleColorEvent(e: Event): void {
+    const val = (e.currentTarget as HTMLInputElement).value;
+    ui.setCustomAccent(val);
+  }
+
+  function handleHexInput(e: Event): void {
+    const raw = (e.currentTarget as HTMLInputElement).value;
+    hexInput = raw.toUpperCase();
+    ui.setCustomAccent(raw);
+  }
+
+  const activePreset = $derived(ui.activePreset());
+  const currentAccent = $derived(ui.effectiveAccent());
+
+  function filterButtonClass(active: boolean): string {
+    if (active) return 'border-fg/60 bg-surface-2 font-medium text-fg-strong';
+    return 'border-line bg-bg text-muted hover:text-fg-strong';
+  }
 </script>
 
 <svelte:window onclick={onWindowClick} onkeydown={onKeydown} />
@@ -31,20 +58,22 @@
   <button
     type="button"
     onclick={() => ui.toggleThemePopover()}
-    title="Custom Theme, Màu chủ đạo & Độ xuyên thấu nền"
-    aria-label="Tùy biến giao diện & độ xuyên thấu"
+    title={ui.customAccentEnabled
+      ? `Theme: ${activePreset.name} · Custom Accent ${ui.customAccent.toUpperCase()}`
+      : `Theme: ${activePreset.name}`}
+    aria-label="Chọn bộ giao diện"
     aria-expanded={ui.themePopoverOpen}
     class={cx(
-      'relative flex h-8 items-center gap-1.5 rounded-full border px-2.5 text-[11.5px] font-medium transition-colors duration-150',
+      'relative flex h-7 items-center gap-1.5 rounded-md border px-2 text-[11px] transition-colors',
       ui.themePopoverOpen
-        ? 'border-accent/55 bg-accent-soft text-fg-strong shadow-[0_0_18px_-4px_var(--glass-glow)]'
-        : 'border-line bg-surface-2/80 text-muted hover:border-line-strong hover:bg-surface-3/70 hover:text-fg-strong',
+        ? 'border-line-strong bg-surface-2 text-fg-strong'
+        : 'border-transparent text-muted hover:bg-surface-2 hover:text-fg-strong',
     )}
   >
-    <Palette size={13} aria-hidden="true" class="text-orchid" />
+    <Palette size={13} aria-hidden="true" />
     <span
-      class="size-2.5 rounded-full border border-white/50 shadow-[0_0_8px_var(--glass-glow)]"
-      style={`background: ${activeSwatch};`}
+      class="size-2.5 rounded-full border border-line"
+      style={`background: ${currentAccent};`}
       aria-hidden="true"
     ></span>
   </button>
@@ -53,156 +82,169 @@
     <div
       use:focusTrap={ui.themePopoverOpen}
       role="dialog"
-      aria-label="Custom Theme Studio"
+      aria-label="Appearance Themes"
       tabindex="-1"
-      class="glass-popover absolute top-full right-0 z-50 mt-2.5 flex w-[336px] max-w-[92vw] animate-pop-in flex-col gap-3.5 p-4 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent/60"
+      class="glass-popover absolute top-full right-0 z-50 mt-2 flex w-[380px] max-w-[92vw] animate-pop-in flex-col gap-3 p-3.5"
     >
-      <header class="flex items-center justify-between gap-2">
-        <div class="flex items-center gap-2">
-          <span class="glass-orb-active flex size-7 items-center justify-center rounded-full">
-            <Palette size={13} aria-hidden="true" />
-          </span>
-          <div>
-            <p class="text-[12.5px] font-semibold tracking-tight text-fg-strong">Custom Theme Studio</p>
-            <p class="text-[10.5px] text-subtle">Claymorphism · Corner Glow · Xuyên thấu</p>
-          </div>
+      <header class="flex items-center justify-between gap-2 border-b border-line pb-2.5">
+        <div>
+          <p class="font-title text-[14px] text-fg-strong">Themes</p>
+          <p class="text-[10.5px] text-muted">{THEME_PRESETS.length} bộ màu tuyển chọn</p>
         </div>
         <button
           type="button"
-          aria-label="Đóng bảng Custom Theme"
+          aria-label="Đóng bảng Theme"
           onclick={() => (ui.themePopoverOpen = false)}
-          class="flex size-6.5 items-center justify-center rounded-full border border-line bg-surface-2 text-subtle hover:text-fg-strong"
+          class="flex size-6 items-center justify-center rounded-[4px] text-muted hover:bg-surface-2 hover:text-fg-strong"
         >
-          <X size={12} />
+          <X size={13} />
         </button>
       </header>
 
-      <!-- Dark / Light Mode Segmented Clay Pill -->
-      <div class="grid grid-cols-2 gap-1 rounded-[13px] border border-line bg-surface-2/75 p-1" role="group" aria-label="Chế độ sáng tối">
+      <!-- Dark / Light Mode Filter -->
+      <div class="flex items-center gap-1.5 text-[10.5px]">
         <button
           type="button"
-          aria-pressed={ui.theme === 'dark'}
-          onclick={() => ui.theme !== 'dark' && ui.toggleTheme()}
-          class={cx(
-            'inline-flex items-center justify-center gap-1.5 rounded-[9px] border py-1.5 text-[11.5px] font-medium transition-colors',
-            ui.theme === 'dark' ? 'glass-seg-active' : 'border-transparent text-muted hover:text-fg-strong',
-          )}
+          onclick={() => (modeFilter = 'all')}
+          class={cx('rounded-[4px] border px-2 py-0.5 transition-colors', filterButtonClass(modeFilter === 'all'))}
         >
-          <Moon size={12} aria-hidden="true" class={ui.theme === 'dark' ? 'text-orchid' : ''} />
-          Dark Fintech
+          Tất cả ({THEME_PRESETS.length})
         </button>
         <button
           type="button"
-          aria-pressed={ui.theme === 'light'}
-          onclick={() => ui.theme !== 'light' && ui.toggleTheme()}
-          class={cx(
-            'inline-flex items-center justify-center gap-1.5 rounded-[9px] border py-1.5 text-[11.5px] font-medium transition-colors',
-            ui.theme === 'light' ? 'glass-seg-active' : 'border-transparent text-muted hover:text-fg-strong',
-          )}
+          onclick={() => (modeFilter = 'dark')}
+          class={cx('rounded-[4px] border px-2 py-0.5 transition-colors', filterButtonClass(modeFilter === 'dark'))}
         >
-          <Sun size={12} aria-hidden="true" class={ui.theme === 'light' ? 'text-orchid' : ''} />
-          Light Clay
+          Dark ({darkCount})
+        </button>
+        <button
+          type="button"
+          onclick={() => (modeFilter = 'light')}
+          class={cx('rounded-[4px] border px-2 py-0.5 transition-colors', filterButtonClass(modeFilter === 'light'))}
+        >
+          Light ({lightCount})
         </button>
       </div>
 
-      <!-- Accent Presets + Custom Color Picker -->
-      <div class="flex flex-col gap-2">
-        <span class="text-[11px] font-semibold text-subtle">Bảng màu chủ đạo</span>
-        <div class="grid grid-cols-2 gap-1.5">
-          {#each THEME_PRESETS as p (p.id)}
-            {@const picked = ui.themePreset === p.id}
+      <!-- Visual Swatch Grid -->
+      <div class="grid max-h-[280px] grid-cols-2 gap-1.5 overflow-y-auto pr-0.5">
+        {#each filteredPresets as p (p.id)}
+          {@const picked = ui.themePreset === p.id}
+          <button
+            type="button"
+            title={p.tagline}
+            onclick={() => ui.setThemePreset(p.id)}
+            class={cx(
+              'flex items-center gap-2 rounded-md border px-2 py-1.5 text-left transition-colors',
+              picked
+                ? 'border-fg/70 bg-surface-2 text-fg-strong'
+                : 'border-line bg-bg text-muted hover:border-line-strong hover:text-fg-strong',
+            )}
+          >
+            <span
+              class="flex size-5 shrink-0 items-center justify-center overflow-hidden rounded-[4px] border"
+              style={`background:${p.colors.background}; border-color:${p.colors.border};`}
+            >
+              {#if picked}
+                <Check size={11} style={`color:${p.colors.text};`} strokeWidth={2.6} />
+              {:else}
+                <span class="size-2 rounded-full" style={`background:${p.colors.accent};`}></span>
+              {/if}
+            </span>
+            <span class="min-w-0 flex-1">
+              <span class="block truncate text-[11px] font-medium text-fg-strong">{p.name}</span>
+              <span class="block text-[9.5px] text-muted uppercase">{p.mode}</span>
+            </span>
+          </button>
+        {/each}
+      </div>
+
+      <!-- Custom Accent Overlay Bar -->
+      <div class="flex flex-col gap-2 border-t border-line pt-2.5">
+        <div class="flex items-center justify-between gap-2">
+          <span class="text-[11px] font-medium text-fg-strong">
+            Custom Accent
+            {#if ui.customAccentEnabled}
+              <span class="ml-1 font-mono text-[10px] text-accent">Đang bật</span>
+            {/if}
+          </span>
+          {#if ui.customAccentEnabled}
             <button
               type="button"
-              onclick={() => ui.setThemePreset(p.id)}
-              class={cx(
-                'flex items-center gap-2 rounded-[12px] border px-2.5 py-2 text-left transition-colors',
-                picked
-                  ? 'glass-seg-active'
-                  : 'border-line bg-surface-2/60 text-muted hover:border-line-strong hover:text-fg-strong',
-              )}
+              onclick={() => ui.clearCustomAccent()}
+              class="inline-flex items-center gap-1 rounded-[4px] border border-line bg-bg px-1.5 py-0.5 text-[10px] text-muted transition-colors hover:border-line-strong hover:text-fg-strong"
             >
-              <span
-                class="flex size-5.5 shrink-0 items-center justify-center rounded-full border border-white/40 shadow-sm"
-                style={`background: linear-gradient(135deg, ${p.swatch}, ${p.swatch2});`}
-              >
-                {#if picked}
-                  <Check size={11} class="text-white" strokeWidth={2.8} />
-                {/if}
-              </span>
-              <span class="min-w-0 flex-1 truncate text-[11.5px] font-medium text-fg-strong">{p.name}</span>
+              <RotateCcw size={10} /> Đặt lại
+            </button>
+          {/if}
+        </div>
+
+        <div class="flex items-center gap-1.5">
+          {#each CURATED_ACCENT_SWATCHES as sw (sw.hex)}
+            {@const isChosen = ui.customAccentEnabled && ui.customAccent.toLowerCase() === sw.hex}
+            <button
+              type="button"
+              title={`${sw.name} (${sw.hex.toUpperCase()})`}
+              aria-label={`Chọn màu nhấn ${sw.name}`}
+              onclick={() => ui.setCustomAccent(sw.hex)}
+              class={cx(
+                'flex size-5 shrink-0 items-center justify-center rounded-full border transition-transform hover:scale-110',
+                isChosen ? 'border-fg-strong ring-1 ring-fg-strong/60' : 'border-line-strong/70',
+              )}
+              style={`background:${sw.hex};`}
+            >
+              {#if isChosen}
+                <span class="size-1.5 rounded-full bg-bg"></span>
+              {/if}
             </button>
           {/each}
 
-          <!-- Custom Hex Swatch Picker -->
-          <label
-            class={cx(
-              'flex cursor-pointer items-center gap-2 rounded-[12px] border px-2.5 py-2 text-left transition-colors',
-              ui.themePreset === 'custom'
-                ? 'glass-seg-active'
-                : 'border-line bg-surface-2/60 text-muted hover:border-line-strong hover:text-fg-strong',
-            )}
-          >
+          <div class="ml-auto flex items-center gap-1 rounded-[4px] border border-line bg-bg px-1.5 py-0.5">
             <input
               type="color"
               value={ui.customAccent}
-              oninput={(e) => ui.setCustomAccent((e.currentTarget as HTMLInputElement).value)}
-              aria-label="Chọn màu accent tùy chỉnh"
-              class="size-5.5 shrink-0 cursor-pointer rounded-full border-0 bg-transparent p-0"
+              oninput={handleColorEvent}
+              onchange={handleColorEvent}
+              aria-label="Mở bảng chọn màu nhấn"
+              class="size-4 shrink-0 cursor-pointer border-0 bg-transparent p-0"
             />
-            <span class="min-w-0 flex-1 truncate font-mono text-[11px] font-medium text-fg-strong">
-              {ui.themePreset === 'custom' ? ui.customAccent.toUpperCase() : 'Tự chọn…'}
-            </span>
-          </label>
+            <input
+              type="text"
+              maxlength={7}
+              value={hexInput}
+              oninput={handleHexInput}
+              aria-label="Nhập mã màu hex"
+              class="w-[58px] bg-transparent font-mono text-[10.5px] text-fg-strong uppercase focus:outline-none"
+            />
+          </div>
         </div>
       </div>
 
-      <!-- Translucent Background Opacity Slider -->
-      <div class="clay-subcard flex flex-col gap-2 p-3">
-        <div class="flex items-center justify-between text-[11.5px]">
-          <span class="font-medium text-fg-strong">Độ xuyên thấu nền</span>
-          <span class="rounded-full border border-accent/35 bg-accent-soft px-2 py-0.5 font-mono text-[10.5px] font-semibold text-lavender tabular-nums">
-            {ui.bgOpacity}%
-          </span>
-        </div>
-        <input
-          type="range"
-          min="35"
-          max="98"
-          step="1"
-          value={ui.bgOpacity}
-          oninput={(e) => ui.setBgOpacity(Number((e.currentTarget as HTMLInputElement).value))}
-          aria-label="Độ mờ nền xuyên thấu"
-          class="h-1.5 w-full cursor-pointer accent-accent"
-        />
-        <div class="flex items-center justify-between text-[10px] text-subtle">
-          <span>35% Xuyên thấu sâu</span>
-          <span>98% Đặc sâu</span>
-        </div>
-      </div>
-
-      <!-- Corner Gradient Glow Toggle -->
-      <div class="flex items-center justify-between gap-2 rounded-[12px] border border-line bg-surface-2/65 px-3 py-2">
-        <span class="inline-flex items-center gap-1.5 text-[11.5px] font-medium text-fg">
-          <SunDim size={13} aria-hidden="true" class="text-orchid" />
-          Card Corner Gradient Glow
-        </span>
+      <!-- Quick Typography & Density Toggles -->
+      <div class="flex items-center justify-between gap-2 border-t border-line pt-2.5 text-[11px]">
         <button
           type="button"
-          role="switch"
-          aria-checked={ui.cornerGlow}
-          aria-label="Bật hoặc tắt hiệu ứng phát sáng góc thẻ"
-          onclick={() => ui.toggleCornerGlow()}
+          onclick={() => ui.toggleSerifTitles()}
           class={cx(
-            'relative inline-flex h-5 w-9 shrink-0 items-center rounded-full border transition-colors',
-            ui.cornerGlow ? 'border-accent/55 bg-accent' : 'border-line-strong bg-surface-3',
+            'flex-1 rounded-[4px] border px-2 py-1 transition-colors',
+            ui.serifTitles
+              ? 'border-fg/60 bg-surface-2 text-fg-strong'
+              : 'border-line bg-bg text-muted hover:text-fg-strong',
           )}
         >
-          <span
-            class={cx(
-              'inline-block size-3.5 rounded-full bg-white shadow-sm transition-transform',
-              ui.cornerGlow ? 'translate-x-4.5' : 'translate-x-0.5',
-            )}
-          ></span>
+          Serif titles: {ui.serifTitles ? 'ON' : 'OFF'}
+        </button>
+        <button
+          type="button"
+          onclick={() => ui.toggleCompactList()}
+          class={cx(
+            'flex-1 rounded-[4px] border px-2 py-1 transition-colors',
+            ui.compactList
+              ? 'border-fg/60 bg-surface-2 text-fg-strong'
+              : 'border-line bg-bg text-muted hover:text-fg-strong',
+          )}
+        >
+          Compact: {ui.compactList ? 'ON' : 'OFF'}
         </button>
       </div>
     </div>

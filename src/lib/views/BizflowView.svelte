@@ -2,614 +2,937 @@
   import {
     AlertTriangle,
     BookOpenCheck,
+    Bot,
+    Check,
+    ChevronDown,
+    ChevronRight,
     Copy,
-    Download,
-    FileCode2,
-    FileDown,
+    Cpu,
     FileText,
-    FolderOpen,
+    FolderGit2,
     GitBranch,
-    Globe,
-    ListChecks,
+    Layers,
     Network,
-    RefreshCw,
-    Rows3,
-    ShieldAlert,
+    Plus,
+    Search,
+    Settings,
     Sparkles,
     Workflow,
+    X,
   } from '@lucide/svelte';
-  import { untrack } from 'svelte';
+  import { onDestroy, untrack } from 'svelte';
   import { api } from '../api';
   import {
-    buildGuidedStories,
-    buildMarkdown,
-    compileLifecycleScene,
-    computeReachability,
-    indexFlow,
-    STATUS_META,
-    STATUS_ORDER,
-    type BizFlow,
-    type BizflowResponse,
-    type BizGraphScene,
-    type BizPreset,
-    type BizReachResult,
-    type BizRouteResult,
-    type BizSearchHit,
-    type BizSelection,
-    type BizSelectionKind,
-    type BizStatus,
-  } from '../bizflow';
-  import { buildCanonicalSvg, buildStandaloneHtml } from '../bizflowHtmlExport';
-  import ApiErrorMap from '../components/bizflow/ApiErrorMap.svelte';
-  import ArchifyCanvas from '../components/bizflow/ArchifyCanvas.svelte';
-  import DetailPanel from '../components/bizflow/DetailPanel.svelte';
-  import GapList from '../components/bizflow/GapList.svelte';
-  import NodeFinderModal from '../components/bizflow/NodeFinderModal.svelte';
-  import RuleMatrix from '../components/bizflow/RuleMatrix.svelte';
-  import SwimlaneView from '../components/bizflow/SwimlaneView.svelte';
+    filterHandbook,
+    flattenHandbookApis,
+    handbookToMarkdown,
+    type BizflowHandbookResponse,
+    type BusinessHandbook,
+    type HandbookAction,
+    type HandbookApiLookupRow,
+    type HandbookScreen,
+  } from '../bizflowHandbook';
+  import HandbookActionDetail from '../components/bizflow/HandbookActionDetail.svelte';
+  import HandbookApiLookup from '../components/bizflow/HandbookApiLookup.svelte';
+  import HandbookGapsView from '../components/bizflow/HandbookGapsView.svelte';
+  import HandbookVisualizeView from '../components/bizflow/HandbookVisualizeView.svelte';
+  import Badge from '../components/ui/Badge.svelte';
   import Button from '../components/ui/Button.svelte';
   import EmptyState from '../components/ui/EmptyState.svelte';
+  import ErrorBanner from '../components/ui/ErrorBanner.svelte';
+  import Select, { type SelectOption } from '../components/ui/Select.svelte';
   import Skeleton from '../components/ui/Skeleton.svelte';
-  import Textarea from '../components/ui/Textarea.svelte';
   import { copyText, pickFiles } from '../native';
+  import { gitStore } from '../stores/git.svelte';
   import { tasks } from '../stores/tasks.svelte';
   import { toasts } from '../stores/toasts.svelte';
-  import type { Task } from '../types';
-  import { formatDateTime } from '../utils';
+  import { ui } from '../stores/ui.svelte';
+  import type { DocFile, Task } from '../types';
+  import { errMessage, formatDateTime, normalize } from '../utils';
+
+  type SubTabId = 'flows' | 'visualize' | 'gaps' | 'apis';
 
   let { task }: { task: Task } = $props();
 
-  type ViewId = 'journey' | 'swimlane' | 'rules' | 'errors' | 'gaps';
-
-  let resp = $state<BizflowResponse | null>(null);
+  let resp = $state<BizflowHandbookResponse | null>(null);
   let loading = $state(true);
-  let busy = $state<'' | 'parse' | 'map' | 'export' | 'save'>('');
   let loadError = $state('');
-  let view = $state<ViewId>('journey');
-  let selected = $state<BizSelection | null>(null);
-  let ucId = $state('');
-  let showNote = $state(false);
-  let extraNote = $state('');
+  let busy = $state<'' | 'summarize' | 'map-code' | 'attach'>('');
+  let activeSubTab = $state<SubTabId>('flows');
+  let searchQuery = $state('');
+  let selectedScope = $state('');
+  let selectedScreenId = $state<string | null>(null);
+  let selectedActionId = $state<string | null>(null);
+  let collapsedScreens = $state<Record<string, boolean>>({});
+  let savingGapId = $state<string | null>(null);
+  let copiedMarkdown = $state(false);
+  let copyTimer: ReturnType<typeof setTimeout> | null = null;
 
-  // Archify interactive console state shared across Lifecycle + Workflow views
-  let preset = $state<BizPreset>('signal-flow');
-  let liveMotion = $state(true);
-  let reach = $state<BizReachResult | null>(null);
-  let hoveredEdgeId = $state<string | null>(null);
-  let routeMode = $state<'idle' | 'source' | 'target' | 'result'>('idle');
-  let routeFrom = $state<string | null>(null);
-  let routeResult = $state<BizRouteResult | null>(null);
-  let finderOpen = $state(false);
-  let exportMenuOpen = $state(false);
-  let swimlaneScene = $state<BizGraphScene | null>(null);
+  onDestroy(() => {
+    if (copyTimer) clearTimeout(copyTimer);
+  });
 
-  const flow = $derived<BizFlow | null>(resp?.flow ?? null);
-  const validation = $derived(resp?.validation ?? null);
-  const index = $derived(flow ? indexFlow(flow) : new Map());
   const running = $derived(task.status === 'running');
-  const stats = $derived(flow?.meta?.stats);
-  const repo = $derived(flow?.feature.repo);
-  const highGaps = $derived((flow?.gaps ?? []).filter((g) => g.severity === 'high'));
+  const hasRepo = $derived(Boolean(task.repoPath?.trim()));
+  const handbook = $derived<BusinessHandbook | null>(resp?.handbook ?? null);
+  const tlnvFiles = $derived<DocFile[]>(task.tlnvFiles ?? resp?.tlnvFiles ?? []);
+  const featureDirs = $derived<string[]>(resp?.featureDirs ?? []);
+  const hasCodeMap = $derived(Boolean(handbook?.mappedAt?.trim()));
 
-  const lifecycleScene = $derived<BizGraphScene | null>(flow ? compileLifecycleScene(flow) : null);
-  const lifecycleStories = $derived(flow && lifecycleScene ? buildGuidedStories(flow, lifecycleScene) : []);
-  const activeScene = $derived<BizGraphScene | null>(
-    view === 'journey' ? lifecycleScene : view === 'swimlane' ? swimlaneScene : null,
+  const filtered = $derived(
+    handbook
+      ? filterHandbook(handbook, searchQuery)
+      : {
+          screens: [] as HandbookScreen[],
+          gaps: [],
+          matchedActionIds: new Set<string>(),
+          matchedScreenIds: new Set<string>(),
+          totalMatches: 0,
+        },
   );
 
-  function clearExploration(): void {
-    selected = null;
-    reach = null;
-    hoveredEdgeId = null;
-    routeMode = 'idle';
-    routeFrom = null;
-    routeResult = null;
+  const openGapCount = $derived((handbook?.gaps ?? []).filter((g) => !g.resolved).length);
+  const totalGapCount = $derived((handbook?.gaps ?? []).length);
+  const allApiRows = $derived(handbook ? flattenHandbookApis(handbook) : []);
+  const filteredApiRows = $derived(filterApiLookupRows(allApiRows, searchQuery));
+
+  const scopeOptions = $derived.by<SelectOption[]>(() => {
+    const list = [...featureDirs];
+    const current = selectedScope.trim();
+    if (current && !list.includes(current)) {
+      list.unshift(current);
+    }
+    return list.map((dir) => ({ value: dir, label: dir }));
+  });
+
+  const selectedScreen = $derived.by<HandbookScreen | null>(() => {
+    if (filtered.screens.length === 0) return null;
+    return filtered.screens.find((s) => s.id === selectedScreenId) ?? filtered.screens[0] ?? null;
+  });
+
+  const selectedAction = $derived.by<HandbookAction | null>(() => {
+    if (!selectedScreen) return null;
+    const actions = selectedScreen.actions ?? [];
+    if (actions.length === 0) return null;
+    return actions.find((a) => a.id === selectedActionId) ?? actions[0] ?? null;
+  });
+
+  function filterApiLookupRows(rows: HandbookApiLookupRow[], query: string): HandbookApiLookupRow[] {
+    const tokens = normalize(query).trim().split(/\s+/).filter(Boolean);
+    if (tokens.length === 0) return rows;
+    return rows.filter((row) => {
+      const parts: string[] = [
+        row.method,
+        row.endpoint,
+        row.purpose,
+        row.screenName,
+        row.actionName,
+        row.codeRef,
+      ];
+      for (const f of row.fields ?? []) {
+        parts.push(f.uiLabel, f.apiField, f.note);
+      }
+      for (const ec of row.errorCases ?? []) {
+        parts.push(ec.scenario, ec.expectedByTlnv, ec.actualInCode ?? '');
+      }
+      const haystack = normalize(parts.filter(Boolean).join(' '));
+      return tokens.every((tok) => haystack.includes(tok));
+    });
+  }
+
+  function pickDefaultScope(data: BizflowHandbookResponse): string {
+    const fromHandbook = data.handbook?.featureScope?.trim() ?? '';
+    if (fromHandbook) return fromHandbook;
+    const fromDefault = data.defaultScope?.trim() ?? '';
+    if (fromDefault) return fromDefault;
+    return data.featureDirs?.[0]?.trim() ?? '';
   }
 
   async function load(silent = false): Promise<void> {
+    const reqTaskId = task.id;
     if (!silent) loading = true;
     loadError = '';
     try {
-      resp = await api<BizflowResponse>(`/api/tasks/${task.id}/bizflow`);
-      if (flow && !flow.useCases.some((u) => u.id === ucId)) ucId = flow.useCases[0]?.id ?? '';
+      const data = await api<BizflowHandbookResponse>(`/api/tasks/${reqTaskId}/bizflow`);
+      if (task.id !== reqTaskId) return;
+      resp = data;
+      const fallbackScope = pickDefaultScope(data);
+      if (!selectedScope.trim() && fallbackScope) {
+        selectedScope = fallbackScope;
+      } else if (selectedScope.trim() && data.handbook?.featureScope?.trim() && !silent) {
+        selectedScope = data.handbook.featureScope.trim();
+      }
     } catch (err) {
-      loadError = err instanceof Error ? err.message : String(err);
+      if (task.id !== reqTaskId) return;
+      loadError = errMessage(err);
     } finally {
-      loading = false;
+      if (task.id === reqTaskId) {
+        loading = false;
+      }
     }
   }
 
+  let lastTaskId = '';
+  let lastUpdatedAt = '';
   $effect(() => {
-    void task.id;
-    void task.bizflowUpdatedAt;
-    untrack(() => void load(resp !== null));
+    const tid = task.id;
+    const updated = task.bizflowUpdatedAt ?? '';
+    const isNewTask = tid !== lastTaskId;
+    if (isNewTask) {
+      lastTaskId = tid;
+      lastUpdatedAt = updated;
+      untrack(() => {
+        resp = null;
+        searchQuery = '';
+        selectedScreenId = null;
+        selectedActionId = null;
+        selectedScope = '';
+        collapsedScreens = {};
+        void load(false);
+      });
+      return;
+    }
+    if (updated !== lastUpdatedAt) {
+      lastUpdatedAt = updated;
+      untrack(() => void load(true));
+    }
   });
 
-  async function parse(keepMapping = true): Promise<void> {
-    busy = 'parse';
-    try {
-      resp = await api<BizflowResponse>(`/api/tasks/${task.id}/bizflow-parse`, { method: 'POST', body: { keepMapping } });
-      const n = resp.flow?.useCases.length ?? 0;
-      toasts.success(`Đã tách ${n} use case từ TLNV${keepMapping && resp.flow?.meta?.mappedAt ? ' (giữ nguyên phần đã map code)' : ''}`);
-      if (resp.flow && !resp.flow.useCases.some((u) => u.id === ucId)) ucId = resp.flow.useCases[0]?.id ?? '';
-    } catch (err) {
-      toasts.error(err instanceof Error ? err.message : String(err));
-    } finally {
-      busy = '';
-    }
-  }
-
-  async function mapCode(): Promise<void> {
-    if (!task.repoPath) {
-      toasts.error('Feature chưa chọn Repo. Hãy chọn Repo ở thanh Config trước khi AI map code.');
+  let prevStatusTaskId = '';
+  let prevTaskStatus = '';
+  $effect(() => {
+    const tid = task.id;
+    const nextStatus = task.status;
+    if (tid !== prevStatusTaskId) {
+      prevStatusTaskId = tid;
+      prevTaskStatus = nextStatus;
       return;
     }
-    busy = 'map';
-    const ok = await tasks.runBizflowMap(extraNote);
-    busy = '';
-    if (ok) toasts.show('AI đang map TLNV ↔ code. Kết quả tự nạp lại khi phiên Antigravity kết thúc.', 'neutral', 3200);
-  }
-
-  async function copyPrompt(): Promise<void> {
-    try {
-      const res = await api<{ prompt: string }>(`/api/tasks/${task.id}/bizflow-preview-prompt`, {
-        method: 'POST',
-        body: { extraNote },
-      });
-      await copyText(res.prompt);
-      toasts.success('Đã copy prompt AI map code (có thể dán vào Antigravity IDE)');
-      if (!flow) void load(true);
-    } catch (err) {
-      toasts.error(err instanceof Error ? err.message : String(err));
+    const wasRunning = prevTaskStatus === 'running';
+    prevTaskStatus = nextStatus;
+    if (wasRunning && nextStatus !== 'running') {
+      untrack(() => void load(true));
     }
-  }
+  });
 
-  async function exportHtml(): Promise<void> {
-    if (!flow) return;
-    exportMenuOpen = false;
-    busy = 'export';
-    try {
-      const html = buildStandaloneHtml(flow, preset);
-      const res = await api<{ path: string }>(`/api/tasks/${task.id}/bizflow-export`, {
-        method: 'POST',
-        body: { html, fileName: 'bizflow.html' },
-      });
-      toasts.success('Đã xuất HTML tương tác độc lập (bizflow.html) — mở trực tiếp bằng trình duyệt');
-      void tasks.openPath(res.path, false);
-    } catch (err) {
-      toasts.error(err instanceof Error ? err.message : String(err));
-    } finally {
-      busy = '';
-    }
-  }
+  let lastBranchTick = gitStore.branchSwitchTick;
+  $effect(() => {
+    const bTick = gitStore.branchSwitchTick;
+    if (bTick === lastBranchTick) return;
+    lastBranchTick = bTick;
+    untrack(() => void load(true));
+  });
 
-  async function exportSvg(): Promise<void> {
-    const sc = activeScene ?? lifecycleScene;
-    if (!sc) return;
-    exportMenuOpen = false;
-    busy = 'export';
-    try {
-      const svg = buildCanonicalSvg(sc, preset);
-      const res = await api<{ path: string }>(`/api/tasks/${task.id}/bizflow-export`, {
-        method: 'POST',
-        body: { svg, fileName: `bizflow-${sc.kind}.svg` },
-      });
-      await copyText(svg);
-      toasts.success(`Đã xuất SVG sạch (${res.path.split(/[\\/]/).pop()}) & copy vào clipboard`);
-      void tasks.openPath(res.path, true);
-    } catch (err) {
-      toasts.error(err instanceof Error ? err.message : String(err));
-    } finally {
-      busy = '';
-    }
-  }
-
-  async function exportMarkdown(): Promise<void> {
-    if (!flow) return;
-    exportMenuOpen = false;
-    busy = 'export';
-    try {
-      const markdown = buildMarkdown(flow);
-      const res = await api<{ path: string }>(`/api/tasks/${task.id}/bizflow-export`, { method: 'POST', body: { markdown } });
-      await copyText(markdown);
-      toasts.success(`Đã xuất ${res.path.split(/[\\/]/).pop()} và copy Markdown (kèm Mermaid)`);
-      void tasks.openPath(res.path, true);
-    } catch (err) {
-      toasts.error(err instanceof Error ? err.message : String(err));
-    } finally {
-      busy = '';
-    }
-  }
-
-  async function openFolder(): Promise<void> {
-    exportMenuOpen = false;
-    if (resp?.path) await tasks.openPath(resp.exists ? resp.path : resp.path.replace(/[\\/]bizflow\.json$/, ''), resp.exists);
-  }
-
-  async function openCode(ref: string): Promise<void> {
-    try {
-      const res = await api<{ editor: string }>(`/api/tasks/${task.id}/bizflow-open`, {
-        method: 'POST',
-        body: { ref, featureRoot: flow?.feature.repo?.root ?? '' },
-      });
-      toasts.show(`Đã mở ${ref.split('/').pop()} (${res.editor})`, 'neutral', 1800, { silentLog: true });
-    } catch (err) {
-      toasts.error(err instanceof Error ? err.message : String(err));
-    }
-  }
-
-  async function copy(text: string): Promise<void> {
-    await copyText(text);
-    toasts.show('Đã copy', 'neutral', 1200, { silentLog: true });
-  }
-
-  async function changeStatus(sel: BizSelection, status: BizStatus): Promise<void> {
-    if (!flow) return;
-    const next = structuredClone($state.snapshot(flow)) as BizFlow;
-    const entry = indexFlow(next).get(sel.id);
-    if (!entry) return;
-    if (entry.kind === 'rule') {
-      const r = entry.item as { impl?: { status?: BizStatus } };
-      r.impl = { ...(r.impl ?? {}), status };
-    } else {
-      (entry.item as { status?: BizStatus }).status = status;
-    }
-    busy = 'save';
-    try {
-      resp = await api<BizflowResponse>(`/api/tasks/${task.id}/bizflow`, { method: 'PUT', body: { flow: next } });
-    } catch (err) {
-      toasts.error(err instanceof Error ? err.message : String(err));
-    } finally {
-      busy = '';
-    }
-  }
-
-  function select(sel: BizSelection): void {
-    selected = sel;
-    if (reach && reach.originId !== sel.id) reach = null;
-    const e = index.get(sel.id);
-    if (e?.uc && view === 'swimlane') ucId = e.uc.id;
-  }
-
-  function handleReach(originId: string, dir: 'upstream' | 'downstream'): void {
-    if (!activeScene) return;
-    if (reach?.originId === originId && reach.direction === dir) {
-      reach = null;
+  // Auto-select first visible screen + action when handbook loads or filter narrows
+  $effect(() => {
+    const screens = filtered.screens;
+    if (screens.length === 0) {
+      if (selectedScreenId !== null || selectedActionId !== null) {
+        selectedScreenId = null;
+        selectedActionId = null;
+      }
       return;
     }
-    routeMode = 'idle';
-    routeFrom = null;
-    routeResult = null;
-    reach = computeReachability(activeScene, originId, dir);
+
+    const matchedScreen = screens.find((s) => s.id === selectedScreenId);
+    if (!matchedScreen) {
+      const firstScreen = screens[0];
+      selectedScreenId = firstScreen.id;
+      selectedActionId = firstScreen.actions?.[0]?.id ?? null;
+      return;
+    }
+
+    const actions = matchedScreen.actions ?? [];
+    if (actions.length === 0) {
+      if (selectedActionId !== null) selectedActionId = null;
+      return;
+    }
+
+    const hasAction = actions.some((a) => a.id === selectedActionId);
+    if (!hasAction) {
+      selectedActionId = actions[0].id;
+    }
+  });
+
+  function subTabButtonClass(tab: SubTabId): string {
+    if (activeSubTab === tab) {
+      return 'bg-fg-strong text-bg';
+    }
+    return 'text-muted hover:text-fg-strong';
   }
 
-  function handleRouteFromPassport(originId: string): void {
-    reach = null;
-    routeFrom = originId;
-    routeResult = null;
-    routeMode = 'target';
+  function toggleScreenCollapse(screenId: string): void {
+    collapsedScreens = {
+      ...collapsedScreens,
+      [screenId]: !collapsedScreens[screenId],
+    };
   }
 
-  function handleFinderPick(hit: BizSearchHit): void {
-    reach = null;
-    routeMode = 'idle';
-    routeFrom = null;
-    routeResult = null;
-    view = hit.view;
-    if (hit.ucId) ucId = hit.ucId;
-    selected = { kind: hit.kind, id: hit.id };
+  function isScreenExpanded(screenId: string): boolean {
+    if (searchQuery.trim().length > 0) return true;
+    return !collapsedScreens[screenId];
   }
 
-  function resolveKind(id: string): BizSelectionKind | null {
-    return (index.get(id)?.kind as BizSelectionKind | undefined) ?? null;
+  function selectAction(screenId: string, actionId: string | null): void {
+    selectedScreenId = screenId;
+    selectedActionId = actionId;
+  }
+
+  function jumpToAction(screenId: string, actionId?: string): void {
+    const inFiltered = filtered.screens.some(
+      (s) => s.id === screenId && (!actionId || (s.actions ?? []).some((a) => a.id === actionId)),
+    );
+    if (!inFiltered) {
+      searchQuery = '';
+    }
+    activeSubTab = 'flows';
+    collapsedScreens = { ...collapsedScreens, [screenId]: false };
+    const targetScreen = (handbook?.screens ?? []).find((s) => s.id === screenId);
+    const resolvedActionId = actionId || targetScreen?.actions?.[0]?.id || null;
+    selectedScreenId = screenId;
+    selectedActionId = resolvedActionId;
   }
 
   async function attachTlnv(): Promise<void> {
-    const paths = await pickFiles({ filters: [{ name: 'TLNV', extensions: ['md', 'markdown', 'txt', 'docx'] }] });
+    if (busy) return;
+    const paths = await pickFiles({
+      filters: [{ name: 'TLNV', extensions: ['md', 'markdown', 'txt', 'docx'] }],
+    });
     if (paths.length === 0) return;
-    const ok = await tasks.addLocalDocPaths('tlnv', paths);
-    if (ok) await parse(false);
+
+    busy = 'attach';
+    try {
+      const ok = await tasks.addLocalDocPaths('tlnv', paths);
+      if (!ok) return;
+      await load(true);
+      if (!handbook && hasRepo && !running) {
+        await runSummarize();
+      }
+    } finally {
+      if (busy === 'attach') busy = '';
+    }
   }
 
-  function switchView(next: ViewId): void {
-    view = next;
-    reach = null;
-    hoveredEdgeId = null;
-    routeMode = 'idle';
-    routeFrom = null;
-    routeResult = null;
+  async function runSummarize(): Promise<void> {
+    if (!hasRepo) {
+      toasts.error('Feature chưa chọn Repo. Hãy chọn Repo trong Cài đặt trước khi tóm tắt TLNV.');
+      return;
+    }
+    if (tlnvFiles.length === 0) {
+      toasts.error('Chưa có file TLNV đính kèm. Hãy bấm "+ Thêm TLNV" trước.');
+      return;
+    }
+    busy = 'summarize';
+    try {
+      const ok = await tasks.runBizflowSummarize();
+      if (ok) {
+        toasts.show(
+          'Antigravity đang đọc TLNV để tóm tắt nghiệp vụ và soi lỗ hổng tài liệu.',
+          'neutral',
+          3200,
+        );
+      }
+    } finally {
+      busy = '';
+    }
   }
 
-  const views = $derived([
-    { id: 'journey' as const, label: 'Luồng màn hình', icon: Network, badge: flow?.states.length || flow?.useCases.length || 0 },
-    { id: 'swimlane' as const, label: 'Swimlane UC', icon: Rows3, badge: flow?.useCases.length ?? 0 },
-    { id: 'rules' as const, label: 'Quy tắc', icon: ListChecks, badge: flow?.rules.length ?? 0 },
-    { id: 'errors' as const, label: 'API & lỗi', icon: ShieldAlert, badge: flow?.apis.length ?? 0 },
-    { id: 'gaps' as const, label: 'Gap', icon: AlertTriangle, badge: flow?.gaps.length ?? 0 },
-  ]);
+  async function runMapCode(): Promise<void> {
+    if (!hasRepo) {
+      toasts.error('Feature chưa chọn Repo. Hãy chọn Repo trong Cài đặt trước khi ghép Code & API.');
+      return;
+    }
+    busy = 'map-code';
+    try {
+      const ok = await tasks.runBizflowMapCode(selectedScope.trim());
+      if (ok) {
+        toasts.show(
+          'Antigravity đang quét Code FE để ghép API, trường dữ liệu và đối chiếu TLNV.',
+          'neutral',
+          3200,
+        );
+      }
+    } finally {
+      busy = '';
+    }
+  }
+
+  async function copyHandbookMarkdown(): Promise<void> {
+    if (!handbook) return;
+    try {
+      const md = handbookToMarkdown(handbook);
+      await copyText(md);
+      copiedMarkdown = true;
+      if (copyTimer) clearTimeout(copyTimer);
+      copyTimer = setTimeout(() => {
+        copiedMarkdown = false;
+      }, 1800);
+      toasts.success('Đã copy Sổ tay Nghiệp vụ (Markdown) vào clipboard.');
+    } catch (err) {
+      toasts.error(errMessage(err), { title: 'Copy Markdown' });
+    }
+  }
+
+  async function handleSaveGap(gapId: string, resolved: boolean, resolutionNote: string): Promise<void> {
+    savingGapId = gapId;
+    try {
+      const res = await api<{ ok: boolean; handbook: BusinessHandbook }>(
+        `/api/tasks/${task.id}/bizflow/gaps/${encodeURIComponent(gapId)}`,
+        {
+          method: 'PUT',
+          body: { resolved, resolutionNote },
+        },
+      );
+      if (resp) {
+        resp = { ...resp, handbook: res.handbook };
+      }
+      toasts.success(resolved ? 'Đã đánh dấu chốt lỗ hổng.' : 'Đã lưu ghi chú lỗ hổng.');
+    } catch (err) {
+      toasts.error(errMessage(err), { title: 'Lưu lỗ hổng tài liệu' });
+      throw err;
+    } finally {
+      savingGapId = null;
+    }
+  }
+
+  function handleActionAskAi(prompt: string, label: string): void {
+    ui.sendToAgentChat({
+      contextLabel: label,
+      sourceTab: 'bizflow',
+      mode: 'plan',
+      directChat: true,
+      prompt,
+    });
+  }
+
+  function handleSearchAskAi(): void {
+    const q = searchQuery.trim();
+    const lines: string[] = [];
+    const scope = selectedScope.trim() || handbook?.featureScope?.trim() || '';
+
+    if (q) {
+      lines.push(`Câu hỏi về nghiệp vụ feature "${handbook?.featureName || task.title}":`);
+      lines.push(`"${q}"`);
+    } else if (selectedScreen && selectedAction) {
+      lines.push(
+        `Giải thích chi tiết nghiệp vụ thao tác "${selectedAction.name}" thuộc màn hình "${selectedScreen.name}" trong feature "${handbook?.featureName || task.title}".`,
+      );
+    } else {
+      lines.push(
+        `Tóm tắt tổng quan nghiệp vụ, các luồng chính và điểm cần chú ý của feature "${handbook?.featureName || task.title}".`,
+      );
+    }
+
+    if (scope) {
+      lines.push(`- Phạm vi code FE: ${scope}`);
+    }
+
+    if (tlnvFiles.length > 0) {
+      const fileLines = tlnvFiles.map((f) => `${f.name} (${f.absPath})`).join('; ');
+      lines.push(`- Tài liệu TLNV đính kèm: ${fileLines}`);
+    }
+
+    if (handbook) {
+      if (handbook.summary?.trim()) {
+        lines.push(`- Tóm tắt hiện có: ${handbook.summary.trim()}`);
+      }
+
+      const matchedActionSnippets: string[] = [];
+      for (const scr of filtered.screens.slice(0, 3)) {
+        for (const act of (scr.actions ?? []).slice(0, 3)) {
+          const apis = (act.apis ?? [])
+            .map((a) => `${(a.method || '').toUpperCase()} ${a.endpoint}`.trim())
+            .filter(Boolean)
+            .join(', ');
+          const apiNote = apis ? ` [API: ${apis}]` : '';
+          const refNote = act.codeRef ? ` (@${act.codeRef})` : '';
+          matchedActionSnippets.push(`  • ${scr.name} → ${act.name}${apiNote}${refNote}`);
+          if (matchedActionSnippets.length >= 6) break;
+        }
+        if (matchedActionSnippets.length >= 6) break;
+      }
+
+      if (matchedActionSnippets.length > 0) {
+        lines.push('- Các thao tác liên quan trong sổ tay:');
+        lines.push(...matchedActionSnippets);
+      }
+
+      if (filtered.gaps.length > 0) {
+        lines.push('- Lỗ hổng / sai lệch liên quan:');
+        for (const g of filtered.gaps.slice(0, 3)) {
+          lines.push(`  • [${g.severity}] ${g.title}${g.questionForTeam ? ` — Hỏi team: ${g.questionForTeam}` : ''}`);
+        }
+      }
+    }
+
+    lines.push('', 'Hãy trả lời ngắn gọn, rõ ràng bằng tiếng Việt dễ hiểu (kèm dẫn chứng file/API trong repo nếu có).');
+
+    let contextLabel = `Hiểu nghiệp vụ · ${handbook?.featureName || task.title}`;
+    if (q) {
+      const shortQuery = q.length > 36 ? `${q.slice(0, 36)}…` : q;
+      contextLabel = `Hiểu nghiệp vụ · ${shortQuery}`;
+    }
+
+    ui.sendToAgentChat({
+      contextLabel,
+      sourceTab: 'bizflow',
+      mode: 'plan',
+      directChat: true,
+      prompt: lines.join('\n'),
+    });
+  }
+
+  function actionSummaryCountLabel(action: HandbookAction): string {
+    const apiCount = (action.apis ?? []).length;
+    if (apiCount > 0) return `${apiCount} API`;
+    const ruleCount = (action.rules ?? []).length;
+    if (ruleCount > 0) return `${ruleCount} rule`;
+    return '';
+  }
+
+  const canAskGlobalAi = $derived(Boolean(searchQuery.trim() || handbook || tlnvFiles.length > 0));
 </script>
 
-<svelte:window onclick={() => (exportMenuOpen = false)} />
-
-<div class="flex h-full min-h-0 flex-col gap-2.5">
-  <!-- Compact Hero Strip -->
-  <div class="clay-card-hero flex shrink-0 flex-wrap items-center justify-between gap-2.5 px-4 py-2.5">
-    <div class="flex min-w-0 items-center gap-2.5">
-      <span class="glass-orb-active flex size-9 shrink-0 items-center justify-center rounded-full">
-        <Workflow size={17} aria-hidden="true" />
-      </span>
-      <div class="min-w-0">
-        <h2 class="truncate text-[14.5px] font-semibold tracking-tight text-fg-strong">
-          Sơ đồ nghiệp vụ{flow?.feature.name ? ` — ${flow.feature.name}` : ''}
-        </h2>
-        <p class="flex flex-wrap items-center gap-x-2 text-[11px] text-muted">
-          {#if flow?.feature.doc?.title}
-            <span class="inline-flex items-center gap-1"><FileText size={11} /> {flow.feature.doc.title}</span>
-          {:else}
-            <span>Evidence Console: TLNV ↔ code, Upstream/Downstream, dò luồng A→B &amp; xuất HTML tương tác</span>
-          {/if}
-          {#if repo?.branch}
-            <span class="inline-flex items-center gap-1 font-mono text-[10.5px]">
-              <GitBranch size={11} class="text-orchid" />{repo.branch}{repo.commit ? `@${repo.commit}` : ''}
-            </span>
-          {/if}
-          {#if flow?.meta?.mappedAt}
-            <span class="text-[10.5px] text-success">Đã map: {formatDateTime(flow.meta.mappedAt)}</span>
-          {:else if flow}
-            <span class="text-[10.5px] text-warning">Chưa map code</span>
-          {/if}
-        </p>
+<div class="flex h-full min-h-0 flex-col bg-bg">
+  <!-- Calm 1-line warning banner if repoPath is missing -->
+  {#if !hasRepo}
+    <div class="flex shrink-0 flex-wrap items-center justify-between gap-2 border-b border-warning/35 bg-warning-soft/50 px-3.5 py-2 text-[11.5px] text-fg">
+      <div class="flex items-center gap-2">
+        <AlertTriangle size={14} class="shrink-0 text-warning" aria-hidden="true" />
+        <span>Feature chưa chọn thư mục Repo nên chưa thể chạy AI tóm tắt TLNV hay ghép Code &amp; API.</span>
       </div>
+      <Button size="xs" variant="outline" icon={Settings} onclick={() => ui.openSettings('workspace')}>
+        Mở Cài đặt Repo
+      </Button>
     </div>
-
-    <div class="flex flex-wrap items-center gap-1.5">
-      {#if stats?.byStatus}
-        {#each STATUS_ORDER.filter((s) => stats.byStatus?.[s]) as s (s)}
-          <span
-            class="rounded-full border px-2 py-0.5 text-[10px] font-semibold tabular-nums"
-            style={`color:${STATUS_META[s].color}; border-color: color-mix(in srgb, ${STATUS_META[s].color} 40%, transparent)`}
-            title="Số use case"
-          >
-            {STATUS_META[s].label} {stats.byStatus?.[s]}
-          </span>
-        {/each}
-      {/if}
-      {#if validation}
-        <button
-          type="button"
-          onclick={() => switchView('gaps')}
-          class="rounded-full border px-2 py-0.5 font-mono text-[10px] font-semibold transition-opacity hover:opacity-85 {validation.errors > 0
-            ? 'border-danger/40 text-danger'
-            : validation.warnings > 0
-              ? 'border-warning/40 text-warning'
-              : 'border-success/40 text-success'}"
-          title={`${validation.checkedRefs} tham chiếu code đã kiểm tra`}
-        >
-          {validation.errors > 0
-            ? `${validation.errors} lỗi ref`
-            : validation.warnings > 0
-              ? `${validation.warnings} cảnh báo`
-              : `SRC ${validation.checkedRefs} ✓`}
-        </button>
-      {/if}
-      {#if highGaps.length > 0 && view !== 'gaps'}
-        <button
-          type="button"
-          onclick={() => switchView('gaps')}
-          class="inline-flex items-center gap-1 rounded-full border border-danger/45 bg-danger-soft px-2 py-0.5 text-[10px] font-semibold text-danger hover:opacity-85"
-          title={highGaps.map((g) => g.title).join('\n')}
-        >
-          <AlertTriangle size={10} /> {highGaps.length} gap cao
-        </button>
-      {/if}
-    </div>
-  </div>
+  {/if}
 
   {#if loading}
-    <div class="flex flex-col gap-2"><Skeleton class="h-10" /><Skeleton class="h-64" /></div>
+    <div class="flex flex-col gap-2.5 p-4">
+      <Skeleton class="h-9" />
+      <Skeleton class="h-10" />
+      <Skeleton class="h-64" />
+    </div>
   {:else if loadError}
-    <EmptyState icon={AlertTriangle} title="Không đọc được sơ đồ nghiệp vụ" description={loadError}>
-      <Button icon={RefreshCw} onclick={() => load()}>Thử lại</Button>
-    </EmptyState>
-  {:else if !flow}
-    <EmptyState
-      icon={Workflow}
-      title={task.tlnvFiles.length === 0 ? 'Chưa có TLNV cho Feature này' : 'Chưa phân tích TLNV'}
-      description={task.tlnvFiles.length === 0
-        ? 'Gắn file TLNV (.md / .docx). Kounter tách từng UC, bước, nhánh ngoại lệ, quy tắc và màn hình thành sơ đồ tương tác, sau đó AI đối chiếu với code nhánh hiện tại.'
-        : `Có ${task.tlnvFiles.length} file TLNV. Bấm Phân tích để dựng khung sơ đồ (không tốn AI), sau đó bấm AI map code.`}
-    >
-      <div class="flex flex-wrap justify-center gap-2">
-        {#if task.tlnvFiles.length === 0}
-          <Button variant="primary" icon={FileText} onclick={attachTlnv}>Chọn file TLNV</Button>
-        {:else}
-          <Button variant="primary" icon={BookOpenCheck} loading={busy === 'parse'} onclick={() => parse(false)}>Phân tích TLNV</Button>
-        {/if}
-      </div>
-    </EmptyState>
+    <div class="flex flex-1 items-center justify-center p-6">
+      <ErrorBanner class="w-full max-w-lg" error={loadError} area="Hiểu nghiệp vụ" onretry={() => void load()} />
+    </div>
   {:else}
-    <!-- Navigation + Actions Toolbar -->
-    <div class="flex shrink-0 flex-wrap items-center gap-1.5">
-      <div class="inline-flex rounded-[10px] border border-line bg-surface-2/80 p-0.5 text-[11.5px]">
-        {#each views as v (v.id)}
-          <button
-            type="button"
-            onclick={() => switchView(v.id)}
-            class="inline-flex items-center gap-1.5 rounded-[8px] px-2.5 py-1 font-medium transition-colors {view === v.id
-              ? 'bg-accent text-white shadow-xs'
-              : 'text-muted hover:text-fg-strong'}"
-          >
-            <v.icon size={12} />
-            {v.label}
-            {#if v.badge}<span class="rounded-full bg-black/15 px-1.5 text-[9.5px] tabular-nums">{v.badge}</span>{/if}
-          </button>
-        {/each}
-      </div>
+    <!-- Top Bar: Sub-tabs + TLNV pills + Scope dropdown + Actions -->
+    <div class="flex shrink-0 flex-wrap items-center justify-between gap-2 border-b border-line bg-surface/40 px-3.5 py-2">
+      <!-- Left: 4 Sub-tabs -->
+      <div class="inline-flex shrink-0 items-center gap-0.5 rounded-[6px] border border-line bg-surface p-0.5 text-[11px]">
+        <button
+          type="button"
+          onclick={() => (activeSubTab = 'flows')}
+          class="inline-flex items-center gap-1.5 rounded-[4px] px-2.5 py-1 font-medium whitespace-nowrap transition-colors {subTabButtonClass('flows')}"
+        >
+          <Layers size={12} aria-hidden="true" />
+          <span>Luồng &amp; Nghiệp vụ</span>
+        </button>
 
-      <div class="ml-auto flex flex-wrap items-center gap-1.5">
-        <Button size="sm" icon={RefreshCw} loading={busy === 'parse'} disabled={running} onclick={() => parse(true)} title="Tách lại TLNV, giữ phần đã map code">
-          Phân tích lại
-        </Button>
-        <Button size="sm" variant="primary" icon={Sparkles} loading={busy === 'map' || running} disabled={running} onclick={mapCode}>
-          {running ? 'AI đang chạy…' : 'AI map code'}
-        </Button>
-        <Button size="sm" variant="ghost" icon={Copy} onclick={copyPrompt} title="Copy prompt AI để chạy ở IDE">Prompt</Button>
+        <button
+          type="button"
+          onclick={() => (activeSubTab = 'visualize')}
+          class="inline-flex items-center gap-1.5 rounded-[4px] px-2.5 py-1 font-medium whitespace-nowrap transition-colors {subTabButtonClass('visualize')}"
+        >
+          <Workflow size={12} aria-hidden="true" />
+          <span>Sơ đồ trực quan</span>
+        </button>
 
-        <!-- Archify-style Export Dropdown (Standalone HTML / Clean SVG / Markdown / JSON) -->
-        <div class="relative">
-          <Button
-            size="sm"
-            variant="soft"
-            icon={Download}
-            loading={busy === 'export'}
-            onclick={(e) => {
-              e.stopPropagation();
-              exportMenuOpen = !exportMenuOpen;
-            }}
-          >
-            Xuất file
-          </Button>
-          {#if exportMenuOpen}
-            <div
-              onclick={(e) => e.stopPropagation()}
-              onkeydown={(e) => e.key === 'Escape' && (exportMenuOpen = false)}
-              class="clay-card absolute right-0 z-40 mt-1.5 flex w-[240px] flex-col gap-0.5 p-1.5 shadow-2xl"
-              role="menu"
-              tabindex="-1"
-            >
-              <button
-                type="button"
-                onclick={exportHtml}
-                class="flex items-center gap-2 rounded-[8px] px-2.5 py-2 text-left text-[11.5px] text-fg-strong hover:bg-accent-soft"
-              >
-                <Globe size={13} class="shrink-0 text-lavender" />
-                <div>
-                  <div class="font-semibold">HTML tương tác (Offline)</div>
-                  <div class="text-[10px] text-muted">1 file gửi team mở trình duyệt</div>
-                </div>
-              </button>
-              <button
-                type="button"
-                onclick={exportSvg}
-                class="flex items-center gap-2 rounded-[8px] px-2.5 py-2 text-left text-[11.5px] text-fg-strong hover:bg-surface-2/80"
-              >
-                <FileCode2 size={13} class="shrink-0 text-success" />
-                <div>
-                  <div class="font-semibold">SVG vector sạch</div>
-                  <div class="text-[10px] text-muted">Gắn vào PR / tài liệu kỹ thuật</div>
-                </div>
-              </button>
-              <button
-                type="button"
-                onclick={exportMarkdown}
-                class="flex items-center gap-2 rounded-[8px] px-2.5 py-2 text-left text-[11.5px] text-fg-strong hover:bg-surface-2/80"
-              >
-                <FileDown size={13} class="shrink-0 text-info" />
-                <div>
-                  <div class="font-semibold">Markdown + Mermaid</div>
-                  <div class="text-[10px] text-muted">Xuất &amp; copy toàn bộ tài liệu</div>
-                </div>
-              </button>
-              <button
-                type="button"
-                onclick={openFolder}
-                class="flex items-center gap-2 rounded-[8px] border-t border-line/70 px-2.5 py-1.5 text-left text-[11px] text-muted hover:bg-surface-2/80 hover:text-fg-strong"
-              >
-                <FolderOpen size={12} class="shrink-0" /> Mở `bizflow.json`
-              </button>
-            </div>
-          {/if}
-        </div>
+        <button
+          type="button"
+          onclick={() => (activeSubTab = 'gaps')}
+          class="inline-flex items-center gap-1.5 rounded-[4px] px-2.5 py-1 font-medium whitespace-nowrap transition-colors {subTabButtonClass('gaps')}"
+        >
+          <AlertTriangle size={12} aria-hidden="true" />
+          <span>Lỗ hổng tài liệu ({openGapCount})</span>
+        </button>
 
-        <button type="button" class="text-[11px] text-muted underline-offset-2 hover:text-fg-strong hover:underline" onclick={() => (showNote = !showNote)}>
-          {showNote ? 'Ẩn ghi chú' : '+ Ghi chú AI'}
+        <button
+          type="button"
+          onclick={() => (activeSubTab = 'apis')}
+          class="inline-flex items-center gap-1.5 rounded-[4px] px-2.5 py-1 font-medium whitespace-nowrap transition-colors {subTabButtonClass('apis')}"
+        >
+          <Network size={12} aria-hidden="true" />
+          <span>Tra cứu API &amp; Trường</span>
         </button>
       </div>
+
+      <!-- Right: TLNV files + Scope + Primary CTAs -->
+      <div class="flex flex-wrap items-center gap-1.5">
+        {#if tlnvFiles.length > 0}
+          <div class="flex max-w-[260px] items-center gap-1 overflow-hidden">
+            {#each tlnvFiles.slice(0, 2) as file (file.absPath)}
+              <span
+                title={file.absPath}
+                class="inline-flex h-6 max-w-[120px] items-center gap-1 rounded-[5px] border border-line bg-bg px-2 text-[10.5px] text-fg"
+              >
+                <FileText size={11} class="shrink-0 text-muted" aria-hidden="true" />
+                <span class="truncate">{file.name}</span>
+              </span>
+            {/each}
+            {#if tlnvFiles.length > 2}
+              <span
+                title={tlnvFiles.slice(2).map((f) => f.name).join(', ')}
+                class="inline-flex h-6 shrink-0 items-center rounded-[5px] border border-line bg-bg px-1.5 text-[10.5px] text-muted"
+              >
+                +{tlnvFiles.length - 2}
+              </span>
+            {/if}
+          </div>
+        {/if}
+
+        <Button
+          size="xs"
+          variant="outline"
+          icon={Plus}
+          loading={busy === 'attach'}
+          disabled={running}
+          onclick={() => void attachTlnv()}
+        >
+          Thêm TLNV
+        </Button>
+
+        {#if scopeOptions.length > 0}
+          <Select
+            inputSize="xs"
+            mono
+            icon={FolderGit2}
+            class="w-[180px] max-w-[220px]"
+            ariaLabel="Phạm vi code FE"
+            title="Thư mục feature trong repo để ghép Code & API"
+            options={scopeOptions}
+            bind:value={selectedScope}
+            placeholder="Phạm vi code…"
+          />
+        {/if}
+
+        <Button
+          size="xs"
+          variant="soft"
+          icon={BookOpenCheck}
+          loading={busy === 'summarize' || running}
+          disabled={running || busy !== '' || !hasRepo || tlnvFiles.length === 0}
+          onclick={() => void runSummarize()}
+        >
+          Tóm tắt TLNV
+        </Button>
+
+        <Button
+          size="xs"
+          variant="primary"
+          icon={Cpu}
+          loading={busy === 'map-code' || running}
+          disabled={running || busy !== '' || !hasRepo || (!handbook && tlnvFiles.length === 0)}
+          onclick={() => void runMapCode()}
+        >
+          Ghép Code &amp; API
+        </Button>
+
+        <Button
+          size="xs"
+          variant="outline"
+          icon={copiedMarkdown ? Check : Copy}
+          disabled={!handbook}
+          onclick={() => void copyHandbookMarkdown()}
+        >
+          {copiedMarkdown ? 'Đã copy' : 'Copy Markdown'}
+        </Button>
+      </div>
     </div>
 
-    {#if showNote}
-      <Textarea rows={2} bind:value={extraNote} placeholder="VD: Feature nằm ở src/app/features/subscription-package; bỏ qua UC push tin (BE)…" />
-    {/if}
-
-    <!-- Main Console Canvas + Semantic Passport -->
-    <div class="grid min-h-0 flex-1 grid-cols-1 gap-2.5 min-[1180px]:grid-cols-[minmax(0,1fr)_340px]">
-      <div class="min-h-[440px] min-w-0">
-        {#if view === 'journey' && lifecycleScene}
-          <ArchifyCanvas
-            scene={lifecycleScene}
-            stories={lifecycleStories}
-            {preset}
-            {liveMotion}
-            {selected}
-            {reach}
-            {hoveredEdgeId}
-            {routeMode}
-            {routeFrom}
-            {routeResult}
-            onselect={select}
-            onclear={clearExploration}
-            onpreset={(p) => (preset = p)}
-            onlivemotion={(v) => (liveMotion = v)}
-            onroutemode={(m) => (routeMode = m)}
-            onroutefrom={(id) => (routeFrom = id)}
-            onrouteresult={(r) => (routeResult = r)}
-            onopenfinder={() => (finderOpen = true)}
-          />
-        {:else if view === 'swimlane'}
-          <SwimlaneView
-            {flow}
-            ucId={ucId || flow.useCases[0]?.id || ''}
-            {preset}
-            {liveMotion}
-            {selected}
-            {reach}
-            {hoveredEdgeId}
-            {routeMode}
-            {routeFrom}
-            {routeResult}
-            onselect={select}
-            onclear={clearExploration}
-            onucchange={(id) => {
-              ucId = id;
-              reach = null;
-              routeMode = 'idle';
-              routeFrom = null;
-              routeResult = null;
-            }}
-            onpreset={(p) => (preset = p)}
-            onlivemotion={(v) => (liveMotion = v)}
-            onroutemode={(m) => (routeMode = m)}
-            onroutefrom={(id) => (routeFrom = id)}
-            onrouteresult={(r) => (routeResult = r)}
-            onopenfinder={() => (finderOpen = true)}
-            onscenechange={(sc) => (swimlaneScene = sc)}
-          />
-        {:else if view === 'rules'}
-          <RuleMatrix {flow} {selected} onselect={select} />
-        {:else if view === 'errors'}
-          <ApiErrorMap {flow} {selected} onselect={select} />
-        {:else}
-          <GapList {flow} {validation} {selected} onselect={select} {resolveKind} />
+    <!-- Global 5-Second Instant Search Bar (hidden on Sơ đồ trực quan to maximize canvas height) -->
+    {#if activeSubTab !== 'visualize'}
+    <div class="flex shrink-0 flex-wrap items-center gap-2 border-b border-line bg-bg px-3.5 py-2">
+      <div class="relative flex min-w-[240px] flex-1 items-center">
+        <Search size={13} class="pointer-events-none absolute left-2.5 text-muted" aria-hidden="true" />
+        <input
+          type="text"
+          bind:value={searchQuery}
+          onkeydown={(e) => {
+            if (e.key === 'Escape' && searchQuery) {
+              searchQuery = '';
+            }
+          }}
+          placeholder="Tìm nhanh lúc họp: gõ tên nút, trường, API, mã lỗi..."
+          class="h-7.5 w-full rounded-[6px] border border-line bg-surface pr-8 pl-8 text-[12px] text-fg-strong placeholder:text-subtle focus:border-line-strong focus:outline-none"
+        />
+        {#if searchQuery}
+          <button
+            type="button"
+            aria-label="Xóa từ khóa tìm kiếm"
+            onclick={() => (searchQuery = '')}
+            class="absolute right-2 flex size-5 items-center justify-center rounded-[4px] text-muted transition-colors hover:bg-surface-2 hover:text-fg-strong"
+          >
+            <X size={12} aria-hidden="true" />
+          </button>
         {/if}
       </div>
 
-      <DetailPanel
-        taskId={task.id}
-        {flow}
-        {activeScene}
-        {selected}
-        {reach}
-        onselect={select}
-        onclose={clearExploration}
-        onopencode={openCode}
-        oncopy={copy}
-        onstatuschange={changeStatus}
-        onreach={handleReach}
-        onroutefrom={handleRouteFromPassport}
-        onhoveredge={(id) => (hoveredEdgeId = id)}
-      />
-    </div>
+      {#if handbook && searchQuery.trim()}
+        <span class="text-[11px] text-muted tabular-nums">
+          {filtered.screens.length} màn hình · {filtered.gaps.length} lỗ hổng · {filteredApiRows.length} API
+        </span>
+      {/if}
 
-    <NodeFinderModal {flow} open={finderOpen} onclose={() => (finderOpen = false)} onpick={handleFinderPick} />
+      <Button
+        size="sm"
+        variant="soft"
+        icon={Bot}
+        disabled={!canAskGlobalAi}
+        onclick={handleSearchAskAi}
+        title="Gửi câu hỏi hoặc từ khóa đang gõ kèm ngữ cảnh TLNV sang Antigravity Chat"
+      >
+        Hỏi AI câu này
+      </Button>
+    </div>
+    {/if}
+
+    <!-- Body: Empty States or Handbook Views -->
+    {#if !handbook}
+      <div class="flex flex-1 items-center justify-center overflow-y-auto p-6">
+        {#if tlnvFiles.length === 0}
+          <EmptyState
+            icon={FileText}
+            title="Chưa có Tài liệu Nghiệp vụ (TLNV)"
+            description="Chọn file TLNV (.docx hoặc .md) để Kounter tóm tắt màn hình, quy tắc nghiệp vụ và soi trước các điểm chưa rõ trước khi bạn bắt đầu code."
+          >
+            <Button variant="primary" icon={Plus} loading={busy === 'attach'} onclick={() => void attachTlnv()}>
+              Chọn file TLNV (.docx / .md)
+            </Button>
+          </EmptyState>
+        {:else}
+          <div class="flex w-full max-w-lg flex-col items-center gap-3 rounded-[8px] border border-line bg-surface p-6 text-center">
+            <div class="flex size-11 items-center justify-center rounded-[8px] border border-line bg-bg text-fg-strong">
+              <Sparkles size={20} aria-hidden="true" />
+            </div>
+
+            <div class="space-y-1">
+              <h3 class="text-[14px] font-semibold text-fg-strong">Đã đính kèm {tlnvFiles.length} file TLNV</h3>
+              <p class="text-[12px] leading-relaxed text-muted">
+                Chạy tóm tắt để Kounter lập Sổ tay Nghiệp vụ theo từng màn hình, từng nút bấm và liệt kê sẵn các lỗ hổng tài liệu cần hỏi BA / BE.
+              </p>
+            </div>
+
+            <div class="flex w-full flex-col gap-1.5 rounded-[6px] border border-line bg-bg p-2.5 text-left">
+              {#each tlnvFiles as file (file.absPath)}
+                <div class="flex items-center gap-2 text-[11.5px] text-fg">
+                  <FileText size={13} class="shrink-0 text-muted" aria-hidden="true" />
+                  <span class="min-w-0 flex-1 truncate font-medium text-fg-strong">{file.name}</span>
+                </div>
+              {/each}
+            </div>
+
+            <div class="flex flex-wrap items-center justify-center gap-2 pt-1">
+              <Button
+                variant="primary"
+                icon={BookOpenCheck}
+                loading={busy === 'summarize' || running}
+                disabled={!hasRepo || running || busy !== ''}
+                onclick={() => void runSummarize()}
+              >
+                Tóm tắt TLNV &amp; Soi lỗ hổng
+              </Button>
+              <Button variant="outline" icon={Plus} disabled={running} onclick={() => void attachTlnv()}>
+                Thêm file khác
+              </Button>
+            </div>
+          </div>
+        {/if}
+      </div>
+    {:else if activeSubTab === 'flows'}
+      <div class="flex min-h-0 flex-1 flex-col">
+        <!-- Compact Top Summary Strip -->
+        {#if handbook.summary?.trim() || handbook.featureName?.trim()}
+          <div class="flex shrink-0 flex-wrap items-center justify-between gap-2 border-b border-line bg-surface/30 px-3.5 py-2">
+            <div class="min-w-0 flex-1">
+              <div class="flex flex-wrap items-center gap-1.5">
+                {#if handbook.featureName?.trim()}
+                  <span class="text-[12px] font-semibold text-fg-strong">{handbook.featureName.trim()}</span>
+                {/if}
+                {#if handbook.featureScope?.trim()}
+                  <Badge mono tone="neutral">{handbook.featureScope.trim()}</Badge>
+                {/if}
+                {#if handbook.repoBranch?.trim()}
+                  <Badge mono icon={GitBranch} tone="neutral">{handbook.repoBranch.trim()}</Badge>
+                {/if}
+                <Badge tone={hasCodeMap ? 'success' : 'warning'}>
+                  {hasCodeMap ? 'Đã ghép Code & API' : 'Mới tóm tắt TLNV'}
+                </Badge>
+              </div>
+              {#if handbook.summary?.trim()}
+                <p class="mt-0.5 line-clamp-2 text-[11.5px] leading-relaxed text-muted">
+                  {handbook.summary.trim()}
+                </p>
+              {/if}
+            </div>
+
+            {#if handbook.mappedAt || handbook.summarizedAt}
+              <span class="shrink-0 font-mono text-[10.5px] text-subtle">
+                {handbook.mappedAt ? `Ghép code: ${formatDateTime(handbook.mappedAt)}` : `Tóm tắt: ${formatDateTime(handbook.summarizedAt ?? '')}`}
+              </span>
+            {/if}
+          </div>
+        {/if}
+
+        <!-- 2-Column Split: Left Screens/Actions Accordion, Right HandbookActionDetail -->
+        {#if filtered.screens.length === 0}
+          <div class="flex flex-1 items-center justify-center p-6">
+            <EmptyState
+              compact
+              icon={Search}
+              title={searchQuery.trim() ? 'Không tìm thấy màn hình hay thao tác khớp từ khóa' : 'Chưa có màn hình nào trong Sổ tay'}
+              description={searchQuery.trim()
+                ? `Không có mục nào khớp "${searchQuery.trim()}". Bạn có thể bấm "Hỏi AI câu này" để nhờ Antigravity tra trực tiếp từ TLNV và code.`
+                : 'Hãy bấm "Tóm tắt TLNV" để trích xuất màn hình và thao tác từ tài liệu.'}
+            >
+              {#if searchQuery.trim()}
+                <Button size="xs" variant="outline" onclick={() => (searchQuery = '')}>Xóa từ khóa</Button>
+                <Button size="xs" variant="soft" icon={Bot} onclick={handleSearchAskAi}>Hỏi AI câu này</Button>
+              {/if}
+            </EmptyState>
+          </div>
+        {:else}
+          <div class="grid min-h-0 flex-1 grid-cols-1 divide-y divide-line md:grid-cols-[290px_minmax(0,1fr)] md:divide-x md:divide-y-0 lg:grid-cols-[320px_minmax(0,1fr)]">
+            <!-- Left: Compact Collapsible Screens & Actions -->
+            <aside class="flex min-h-0 flex-col overflow-y-auto bg-surface/25 p-2">
+              <div class="flex flex-col gap-1.5">
+                {#each filtered.screens as screen (screen.id)}
+                  {@const actions = screen.actions ?? []}
+                  {@const expanded = isScreenExpanded(screen.id)}
+                  {@const isScreenSelected = selectedScreen?.id === screen.id}
+
+                  <div class="rounded-[6px] border border-line bg-surface">
+                    <button
+                      type="button"
+                      onclick={() => toggleScreenCollapse(screen.id)}
+                      class="flex w-full items-center justify-between gap-2 px-2.5 py-2 text-left transition-colors hover:bg-surface-2/60"
+                    >
+                      <div class="flex min-w-0 flex-1 items-center gap-1.5">
+                        {#if expanded}
+                          <ChevronDown size={13} class="shrink-0 text-muted" aria-hidden="true" />
+                        {:else}
+                          <ChevronRight size={13} class="shrink-0 text-muted" aria-hidden="true" />
+                        {/if}
+                        <span class="truncate text-[12px] font-semibold {isScreenSelected ? 'text-fg-strong' : 'text-fg'}">
+                          {screen.name || screen.id}
+                        </span>
+                      </div>
+                      <span class="shrink-0 rounded-[4px] bg-bg px-1.5 py-0.5 text-[10px] text-muted tabular-nums">
+                        {actions.length}
+                      </span>
+                    </button>
+
+                    {#if expanded}
+                      <div class="flex flex-col gap-0.5 border-t border-line/70 p-1">
+                        {#if actions.length === 0}
+                          <button
+                            type="button"
+                            onclick={() => selectAction(screen.id, null)}
+                            class="rounded-[4px] px-2.5 py-1.5 text-left text-[11px] text-muted transition-colors hover:bg-surface-2"
+                          >
+                            Chưa tách thao tác cụ thể
+                          </button>
+                        {:else}
+                          {#each actions as action (action.id)}
+                            {@const isSelected = selectedScreen?.id === screen.id && selectedAction?.id === action.id}
+                            {@const metaLabel = actionSummaryCountLabel(action)}
+                            {@const devCount = (action.codeDeviations ?? []).length}
+                            <button
+                              type="button"
+                              onclick={() => selectAction(screen.id, action.id)}
+                              class="flex w-full items-center justify-between gap-2 rounded-[4px] px-2.5 py-1.5 text-left text-[11.5px] transition-colors {isSelected
+                                ? 'bg-fg-strong font-medium text-bg'
+                                : 'text-fg hover:bg-surface-2 hover:text-fg-strong'}"
+                            >
+                              <span class="min-w-0 flex-1 truncate">{action.name || action.id}</span>
+                              <span class="flex shrink-0 items-center gap-1">
+                                {#if devCount > 0}
+                                  <span
+                                    title={`${devCount} điểm lệch Code vs TLNV`}
+                                    class="inline-flex size-1.5 rounded-full bg-warning"
+                                  ></span>
+                                {/if}
+                                {#if metaLabel}
+                                  <span class="text-[10px] tabular-nums {isSelected ? 'text-bg/75' : 'text-muted'}">
+                                    {metaLabel}
+                                  </span>
+                                {/if}
+                              </span>
+                            </button>
+                          {/each}
+                        {/if}
+                      </div>
+                    {/if}
+                  </div>
+                {/each}
+              </div>
+            </aside>
+
+            <!-- Right: Action Detail -->
+            <main class="min-h-0 min-w-0 overflow-y-auto p-3.5">
+              {#if selectedScreen && selectedAction}
+                <HandbookActionDetail
+                  screen={selectedScreen}
+                  action={selectedAction}
+                  {hasCodeMap}
+                  onAskAi={handleActionAskAi}
+                />
+              {:else if selectedScreen}
+                <div class="rounded-[6px] border border-line bg-surface p-4">
+                  <h3 class="text-[13px] font-semibold text-fg-strong">{selectedScreen.name}</h3>
+                  {#if selectedScreen.route?.trim()}
+                    <p class="mt-1 font-mono text-[11px] text-info">{selectedScreen.route.trim()}</p>
+                  {/if}
+                  {#if selectedScreen.summary?.trim()}
+                    <p class="mt-2 text-[12px] leading-relaxed text-fg">{selectedScreen.summary.trim()}</p>
+                  {/if}
+                  <p class="mt-2 text-[11.5px] text-muted">Màn hình này chưa có thao tác chi tiết nào được ghi nhận.</p>
+                </div>
+              {/if}
+            </main>
+          </div>
+        {/if}
+      </div>
+    {:else if activeSubTab === 'visualize'}
+      <div class="flex min-h-0 flex-1 flex-col p-3.5">
+        <HandbookVisualizeView
+          {handbook}
+          {hasCodeMap}
+          initialScreenId={selectedScreenId ?? ''}
+          onJumpToAction={jumpToAction}
+        />
+      </div>
+    {:else if activeSubTab === 'gaps'}
+      <div class="min-h-0 flex-1 overflow-y-auto p-3.5">
+        {#if searchQuery.trim() && filtered.gaps.length === 0 && totalGapCount > 0}
+          <EmptyState
+            compact
+            icon={Search}
+            title="Không có lỗ hổng nào khớp từ khóa"
+            description={`Không tìm thấy lỗ hổng tài liệu khớp "${searchQuery.trim()}".`}
+          >
+            <Button size="xs" variant="outline" onclick={() => (searchQuery = '')}>Xóa từ khóa</Button>
+          </EmptyState>
+        {:else}
+          <HandbookGapsView
+            gaps={filtered.gaps}
+            screens={handbook.screens ?? []}
+            {savingGapId}
+            onSaveGap={handleSaveGap}
+            onJumpToAction={jumpToAction}
+          />
+        {/if}
+      </div>
+    {:else}
+      <div class="min-h-0 flex-1 overflow-y-auto p-3.5">
+        <HandbookApiLookup
+          rows={filteredApiRows}
+          {hasCodeMap}
+          onJumpToAction={jumpToAction}
+        />
+      </div>
+    {/if}
   {/if}
 </div>

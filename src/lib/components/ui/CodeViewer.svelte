@@ -13,6 +13,7 @@
     wrap?: boolean;
     placeholder?: string;
     maxChars?: number;
+    flush?: boolean;
     class?: string;
     /** Custom copy handler (e.g. backend pbcopy). Falls back to clipboard plugin. */
     oncopy?: () => Promise<void>;
@@ -28,6 +29,7 @@
     wrap = false,
     placeholder = 'Chưa có nội dung.',
     maxChars = 400_000,
+    flush = false,
     class: klass = '',
     oncopy,
     copyLabel = 'Sao chép',
@@ -60,13 +62,13 @@
   }
 </script>
 
-<div class={cx('clay-card flex min-h-0 flex-col overflow-hidden', klass)}>
+<div class={cx(flush ? 'flex min-h-0 flex-col overflow-hidden bg-bg' : 'clay-card flex min-h-0 flex-col overflow-hidden', klass)}>
   {#if title || meta || actions || content}
-    <div class="flex h-10 shrink-0 items-center justify-between gap-2 border-b border-line px-4">
+    <div class="flex h-9 shrink-0 items-center justify-between gap-2 border-b border-line px-3.5">
       <div class="flex min-w-0 items-center gap-2">
-        <FileCode2 size={12.5} aria-hidden="true" class="shrink-0 text-orchid" />
-        {#if title}<span class="truncate font-mono text-[12px] font-medium text-fg">{title}</span>{/if}
-        {#if meta}<span class="truncate text-2xs text-subtle">{meta}</span>{/if}
+        <FileCode2 size={12} aria-hidden="true" class="shrink-0 text-muted" />
+        {#if title}<span class="truncate font-mono text-[11.5px] font-medium text-fg-strong">{title}</span>{/if}
+        {#if meta}<span class="truncate text-[10.5px] text-muted">{meta}</span>{/if}
       </div>
       <div class="flex shrink-0 items-center gap-1.5">
         {@render actions?.()}
@@ -74,9 +76,9 @@
           type="button"
           onclick={copy}
           disabled={!content}
-          class="lunor-btn-secondary inline-flex h-7 items-center gap-1.5 rounded-[8px] px-2.5 text-2xs font-medium transition-colors disabled:opacity-40"
+          class="inline-flex h-6.5 items-center gap-1 rounded-[4px] border border-line bg-surface px-2 text-[11px] font-medium text-fg transition-colors hover:border-line-strong hover:bg-surface-2 disabled:opacity-40"
         >
-          {#if copied}<Check size={12} class="text-success" />{:else}<Copy size={12} class="text-orchid" />{/if}
+          {#if copied}<Check size={11} class="text-success" />{:else}<Copy size={11} class="text-muted" />{/if}
           {copied ? 'Đã copy' : copyLabel}
         </button>
       </div>

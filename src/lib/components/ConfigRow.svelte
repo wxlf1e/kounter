@@ -52,9 +52,12 @@
     <span class="label">Effort</span>
     <Select
       inputSize="sm"
+      mono
+      ariaLabel="Effort"
+      class="w-full"
       options={effortOptions}
       value={task.effort || 'high'}
-      onchange={(e) => tasks.savePatch({ effort: e.currentTarget.value })}
+      onvaluechange={(val) => tasks.savePatch({ effort: val })}
     />
   </label>
 

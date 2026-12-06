@@ -744,7 +744,10 @@ mod tests {
         assert!(written.contains(r#"viewBox="0 0 24 24""#));
         assert!(!written.contains("Unused_G"));
         assert!(!written.contains(r#"id="clip0""#));
-        assert!(written.contains("_clip0"));
+        assert!(!written.contains(r#"id="paint0""#));
+        // svg_export canonicalizes referenced IDs to content-derived `s<8hex>_0`, `s<8hex>_1`
+        assert!(written.contains(r#"_0""#) && written.contains(r#"_1""#));
+        assert!(written.contains("url(#s"));
         assert_eq!(screen["assets"][0]["width"], json!(24.0));
         assert_eq!(screen["assets"][0]["height"], json!(24.0));
     }

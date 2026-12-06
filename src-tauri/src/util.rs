@@ -1,15 +1,25 @@
 //! Generic helpers shared by all modules.
 
 use std::path::{Path, PathBuf};
+use std::sync::OnceLock;
 
 const FIGMA_PLUGIN_MANIFEST: &str = include_str!("../../figma-plugin/manifest.json");
 const FIGMA_PLUGIN_CODE: &str = include_str!("../../figma-plugin/code.js");
 const FIGMA_PLUGIN_UI: &str = include_str!("../../figma-plugin/ui.html");
 
+static EXTRACTED_FIGMA_MANIFEST: OnceLock<PathBuf> = OnceLock::new();
+static CACHED_AUGMENTED_PATH: OnceLock<String> = OnceLock::new();
+
 /// Materialize the embedded Figma plugin (`manifest.json`, `code.js`, `ui.html`) into the
 /// user's application data directory so colleagues installing the packaged app can import
 /// `manifest.json` into Figma Desktop without cloning the source repo.
+/// Cached after first extraction so periodic `app_info` calls incur zero disk I/O.
 pub fn ensure_figma_plugin_extracted() -> anyhow::Result<PathBuf> {
+    if let Some(cached) = EXTRACTED_FIGMA_MANIFEST.get() {
+        if cached.is_file() {
+            return Ok(cached.clone());
+        }
+    }
     let plugin_dir = dirs::data_dir()
         .unwrap_or_else(|| dirs::home_dir().unwrap_or_default())
         .join("figma-agy-studio")
@@ -28,7 +38,9 @@ pub fn ensure_figma_plugin_extracted() -> anyhow::Result<PathBuf> {
             std::fs::write(&path, content.as_bytes())?;
         }
     }
-    Ok(plugin_dir.join("manifest.json"))
+    let manifest_path = plugin_dir.join("manifest.json");
+    let _ = EXTRACTED_FIGMA_MANIFEST.set(manifest_path.clone());
+    Ok(manifest_path)
 }
 
 /// Prevent Windows from flashing a console window when spawning background CLI tools (`git`, `node`, `python`, `powershell`, `taskkill`).
@@ -411,18 +423,23 @@ pub fn collect_extra_path_dirs() -> Vec<String> {
 
 /// Build an augmented `PATH` string prepending version-manager & CLI bin directories
 /// so spawned child processes (Agents, Node, Python, Chrome) inherit full tooling even under GUI launch.
+/// Computed once and cached via `OnceLock` so subprocess spawns avoid repeated filesystem scans.
 pub fn augmented_path_env() -> String {
-    let mut paths: Vec<PathBuf> = collect_extra_path_dirs().into_iter().map(PathBuf::from).collect();
-    if let Some(existing) = std::env::var_os("PATH") {
-        for seg in std::env::split_paths(&existing) {
-            if !seg.as_os_str().is_empty() && !paths.contains(&seg) {
-                paths.push(seg);
+    CACHED_AUGMENTED_PATH
+        .get_or_init(|| {
+            let mut paths: Vec<PathBuf> = collect_extra_path_dirs().into_iter().map(PathBuf::from).collect();
+            if let Some(existing) = std::env::var_os("PATH") {
+                for seg in std::env::split_paths(&existing) {
+                    if !seg.as_os_str().is_empty() && !paths.contains(&seg) {
+                        paths.push(seg);
+                    }
+                }
             }
-        }
-    }
-    std::env::join_paths(&paths)
-        .map(|os| os.to_string_lossy().to_string())
-        .unwrap_or_else(|_| std::env::var("PATH").unwrap_or_default())
+            std::env::join_paths(&paths)
+                .map(|os| os.to_string_lossy().to_string())
+                .unwrap_or_else(|_| std::env::var("PATH").unwrap_or_default())
+        })
+        .clone()
 }
 
 /// Port of JS `sanitizeFileName`: basename + `[^a-zA-Z0-9._-]` -> `_`.
@@ -480,26 +497,6 @@ fn strip_diacritic(c: char) -> char {
         }
     }
     c
-}
-
-/// Run a command and capture stdout as UTF-8 (lossy). Returns Err on spawn failure / non-zero exit.
-pub fn run_capture(program: &str, args: &[&str], cwd: Option<&Path>) -> anyhow::Result<String> {
-    let mut cmd = std::process::Command::new(program);
-    no_window(&mut cmd);
-    cmd.args(args);
-    if let Some(d) = cwd {
-        cmd.current_dir(d);
-    }
-    let out = cmd.output()?;
-    if !out.status.success() {
-        anyhow::bail!(
-            "{} {} failed: {}",
-            program,
-            args.join(" "),
-            String::from_utf8_lossy(&out.stderr).trim()
-        );
-    }
-    Ok(String::from_utf8_lossy(&out.stdout).to_string())
 }
 
 /// Lexical path normalisation (resolves `.` and `..` without touching the filesystem),

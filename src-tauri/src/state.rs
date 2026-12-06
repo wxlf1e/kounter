@@ -3,7 +3,7 @@
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::AtomicBool;
-use std::sync::{Mutex, RwLock};
+use std::sync::{Arc, Mutex, RwLock};
 
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -26,6 +26,15 @@ pub struct AppSettings {
     /// supporting `{prompt}`, `{repo}`, `{taskDir}`, `{mode}` placeholders.
     #[serde(default)]
     pub custom_agent_args: String,
+    /// Antigravity transport mode: `"acp"` (default, persistent official `agy acp --stdio`) or `"headless"` (`agy -p`).
+    #[serde(default)]
+    pub agy_transport: String,
+    /// When true, passes `--sandbox` to the unmodified `agy` harness.
+    #[serde(default)]
+    pub agy_sandbox: bool,
+    /// Optional custom agent name passed via `--agent <name>` to `agy acp` / `agy`.
+    #[serde(default)]
+    pub agy_agent: String,
 }
 
 impl AppSettings {
@@ -73,13 +82,28 @@ pub struct AppState {
     pub bridge_port: u16,
     pub bridge_online: AtomicBool,
     pub bridge_error: Mutex<String>,
-    /// (event name, payload) — forwarded to the webview as `studio-event`.
+    /// Control-plane events (task-updated, agy-done, agy-permission, git-updated, branch-switched...).
     pub events: broadcast::Sender<(String, Value)>,
+    /// Dedicated high-throughput channel for PTY terminal chunks so noisy builds never lag control-plane events.
+    pub terminal_events: broadcast::Sender<(String, Value)>,
     pub active_runs: Mutex<HashMap<String, RunHandle>>,
     pub active_annotators: Mutex<HashMap<String, AnnotatorHandle>>,
+    /// Official persistent `agy acp --stdio` session manager & CLI capabilities cache.
+    pub acp_manager: crate::acp::AcpManager,
+    /// Cached per-task Feature Knowledge Graph (`taskId -> Arc<FeatureCodeGraph>` for zero-copy reads).
+    pub bugfix_graphs: Mutex<HashMap<String, Arc<crate::bugfix_graph::FeatureCodeGraph>>>,
+    /// Real cross-platform PTY terminal sessions (`portable-pty`).
+    pub terminal_manager: crate::workbench::TerminalManager,
+    /// Arke-inspired cached in-memory repository file index & git status snapshots.
+    pub repo_index: crate::repo_index::RepoIndexCache,
+    /// Lock-free hot cache (`taskId -> repoPath`) so `/repo-files`, `/repo-tree`, `/repo-file`,
+    /// and `/changed-files-diff` never lock `task_lock` or parse multi-MB `task.json` files.
+    pub task_repo_cache: RwLock<HashMap<String, String>>,
     /// Active repositories monitored by the realtime `.git` watcher (`taskId -> repoPath`).
     pub watched_repos: Mutex<HashMap<String, String>>,
-    /// Serialises read-modify-write cycles of task.json files.
+    /// Striped per-task locks so slow operations on Task A never stall Task B.
+    pub task_locks: Mutex<HashMap<String, Arc<tokio::sync::Mutex<()>>>>,
+    /// Global lock reserved for multi-task mutations (create/delete-all/figma-bundle).
     pub task_lock: tokio::sync::Mutex<()>,
 }
 
@@ -92,6 +116,7 @@ impl AppState {
             .unwrap_or_else(|| tasks_dir.join("settings.json"));
         let settings = AppSettings::load(&settings_path);
         let (tx, _) = broadcast::channel(4096);
+        let (term_tx, _) = broadcast::channel(1024);
         Self {
             tasks_dir,
             settings_path,
@@ -101,11 +126,104 @@ impl AppState {
             bridge_online: AtomicBool::new(false),
             bridge_error: Mutex::new(String::new()),
             events: tx,
+            terminal_events: term_tx,
             active_runs: Mutex::new(HashMap::new()),
             active_annotators: Mutex::new(HashMap::new()),
+            acp_manager: crate::acp::AcpManager::default(),
+            bugfix_graphs: Mutex::new(HashMap::new()),
+            terminal_manager: crate::workbench::TerminalManager::default(),
+            repo_index: crate::repo_index::RepoIndexCache::default(),
+            task_repo_cache: RwLock::new(HashMap::new()),
             watched_repos: Mutex::new(HashMap::new()),
+            task_locks: Mutex::new(HashMap::new()),
             task_lock: tokio::sync::Mutex::new(()),
         }
+    }
+
+    /// Returns a per-task async mutex so operations on distinct tasks execute concurrently.
+    pub fn task_lock_for(&self, task_id: &str) -> Arc<tokio::sync::Mutex<()>> {
+        if let Ok(mut map) = self.task_locks.lock() {
+            return map
+                .entry(task_id.to_string())
+                .or_insert_with(|| Arc::new(tokio::sync::Mutex::new(())))
+                .clone();
+        }
+        Arc::new(tokio::sync::Mutex::new(()))
+    }
+
+    /// Releases all in-memory caches associated with a deleted task.
+    pub fn cleanup_task_caches(&self, task_id: &str) {
+        self.set_task_repo_cache(task_id, None);
+        if let Ok(mut gmap) = self.bugfix_graphs.lock() {
+            gmap.remove(task_id);
+        }
+        if let Ok(mut wmap) = self.watched_repos.lock() {
+            wmap.remove(task_id);
+        }
+        if let Ok(mut lmap) = self.task_locks.lock() {
+            lmap.remove(task_id);
+        }
+    }
+
+    /// Closes warm ACP sessions for every task pointing at `repo_path` (e.g. after switching Git branches).
+    pub fn close_acp_sessions_for_repo(&self, repo_path: &str) {
+        let target = crate::util::path_str(&crate::util::resolve_abs(repo_path));
+        if target.is_empty() {
+            return;
+        }
+        let mut ids: Vec<String> = Vec::new();
+        if let Ok(map) = self.task_repo_cache.read() {
+            for (tid, rp) in map.iter() {
+                if !rp.is_empty() && crate::util::path_str(&crate::util::resolve_abs(rp)) == target {
+                    ids.push(tid.clone());
+                }
+            }
+        }
+        if let Ok(map) = self.watched_repos.lock() {
+            for (tid, rp) in map.iter() {
+                if !rp.is_empty()
+                    && crate::util::path_str(&crate::util::resolve_abs(rp)) == target
+                    && !ids.iter().any(|x| x == tid)
+                {
+                    ids.push(tid.clone());
+                }
+            }
+        }
+        for tid in ids {
+            self.acp_manager.close_session(&tid);
+        }
+    }
+
+    /// Updates the hot `taskId -> repoPath` lookup table (and clears on delete when `None`).
+    pub fn set_task_repo_cache(&self, task_id: &str, repo_path: Option<&str>) {
+        if task_id.is_empty() {
+            return;
+        }
+        if let Ok(mut map) = self.task_repo_cache.write() {
+            match repo_path {
+                Some(rp) => {
+                    map.insert(task_id.to_string(), rp.trim().to_string());
+                }
+                None => {
+                    map.remove(task_id);
+                }
+            }
+        }
+    }
+
+    /// Resolves a task's `repoPath` in ~20ns from memory, reading `task.json` at most once on cold miss.
+    pub fn resolve_task_repo_fast(&self, task_id: &str) -> anyhow::Result<Option<String>> {
+        if let Ok(map) = self.task_repo_cache.read() {
+            if let Some(rp) = map.get(task_id) {
+                return Ok(Some(rp.clone()));
+            }
+        }
+        let Some(task) = crate::tasks::read_task(&self.tasks_dir, task_id)? else {
+            return Ok(None);
+        };
+        let rp = crate::util::js::or_str(task.get("repoPath"), "");
+        self.set_task_repo_cache(task_id, Some(&rp));
+        Ok(Some(rp))
     }
 
     /// Registers a task's repository path for realtime `.git` change notifications.
@@ -116,6 +234,10 @@ impl AppState {
         }
         if let Ok(mut map) = self.watched_repos.lock() {
             map.insert(task_id.to_string(), trimmed.to_string());
+        }
+        let rp = PathBuf::from(trimmed);
+        if rp.is_dir() {
+            self.repo_index.prewarm(rp);
         }
     }
 
@@ -175,6 +297,11 @@ impl AppState {
         let _ = self.events.send((event.to_string(), data));
     }
 
+    /// Broadcast PTY terminal output/exit on its dedicated channel so heavy output cannot drop control events.
+    pub fn broadcast_terminal(&self, event: &str, data: Value) {
+        let _ = self.terminal_events.send((event.to_string(), data));
+    }
+
     /// Kill every child process group (agy runs + annotators) on shutdown.
     pub fn shutdown(&self) {
         fn terminate_pid(pid: u32) {
@@ -191,6 +318,9 @@ impl AppState {
                 let _ = cmd.args(["/PID", &pid.to_string(), "/T", "/F"]).status();
             }
         }
+
+        self.acp_manager.shutdown_all();
+        self.terminal_manager.shutdown_all();
 
         if let Ok(mut runs) = self.active_runs.lock() {
             for (_, mut h) in runs.drain() {

@@ -355,22 +355,26 @@ function optimizeSvgString(rawSvg, _seedName, opts) {
     });
   }
 
-  // Collect referenced IDs (url(#...), href="#...", <style> #id, aria-labelledby/describedby)
+  // Collect referenced IDs in deterministic document appearance order
   const referencedIds = new Set();
+  const referencedOrder = [];
   const protectedNoRename = new Set();
+  const pushRef = (id) => {
+    const clean = String(id || '').trim();
+    if (clean && !referencedIds.has(clean)) {
+      referencedIds.add(clean);
+      referencedOrder.push(clean);
+    }
+  };
   const urlRe = /url\(\s*['"]?#([^)'"]+)['"]?\s*\)/g;
   let m;
-  while ((m = urlRe.exec(svg)) !== null) {
-    referencedIds.add(m[1].trim());
-  }
+  while ((m = urlRe.exec(svg)) !== null) pushRef(m[1]);
   const hrefRe = /\b(?:xlink:)?href\s*=\s*["']#([^"']+)["']/g;
-  while ((m = hrefRe.exec(svg)) !== null) {
-    referencedIds.add(m[1].trim());
-  }
+  while ((m = hrefRe.exec(svg)) !== null) pushRef(m[1]);
   const ariaRe = /\b(?:aria-labelledby|aria-describedby)\s*=\s*["']([^"']+)["']/gi;
   while ((m = ariaRe.exec(svg)) !== null) {
     for (const tok of m[1].split(/\s+/).filter(Boolean)) {
-      referencedIds.add(tok);
+      pushRef(tok);
       protectedNoRename.add(tok);
     }
   }
@@ -379,52 +383,51 @@ function optimizeSvgString(rawSvg, _seedName, opts) {
     const idSelRe = /#([A-Za-z_][A-Za-z0-9_-]*)/g;
     let im;
     while ((im = idSelRe.exec(m[1])) !== null) {
-      referencedIds.add(im[1]);
+      pushRef(im[1]);
       protectedNoRename.add(im[1]);
     }
   }
 
-  // Content-only hash prefix so identical icons with different names deduplicate cleanly
-  const hashHex = fnv1aHex(stringToUtf8Bytes(svg));
-  const prefix = `s${hashHex}_`;
-  const alreadyPrefixedRe = /^s[0-9a-f]{8}_/;
-  const idMap = new Map();
-  if (options.prefixIds) {
-    for (const id of referencedIds) {
-      if (!protectedNoRename.has(id) && !id.startsWith(prefix) && !alreadyPrefixedRe.test(id)) {
-        idMap.set(id, `${prefix}${id}`);
-      }
-    }
+  // Strip unreferenced layer IDs FIRST so layer names never perturb the content hash
+  if (options.removeUnusedIds) {
+    svg = svg.replace(/\s+\bid\s*=\s*["']([^"']+)["']/g, (full, id) =>
+      referencedIds.has(id) ? full : '',
+    );
   }
 
+  // Canonicalize all referenced IDs (e.g. Figma's random `clip0_534_15321`) into sequential
+  // placeholders BEFORE hashing so identical icons across frames produce identical output & hashes
   let prefixedIdCount = 0;
-  if (options.prefixIds || options.removeUnusedIds) {
-    svg = svg.replace(/\s+\bid\s*=\s*["']([^"']+)["']/g, (full, id) => {
-      if (referencedIds.has(id)) {
-        if (idMap.has(id)) {
-          prefixedIdCount += 1;
-          return ` id="${idMap.get(id)}"`;
-        }
-        return full;
+  const canonicalIdRe = /^s[0-9a-f]{8}_\d+$/;
+  const anyPrefixRe = /^s[0-9a-f]{8}_/;
+  if (options.prefixIds) {
+    const candidates = referencedOrder.filter((id) => !protectedNoRename.has(id));
+    const alreadyCanonical = candidates.length > 0 && candidates.every((id) => canonicalIdRe.test(id));
+    if (candidates.length > 0 && !alreadyCanonical) {
+      const phMap = new Map(candidates.map((id, i) => [id, `__k${i}__`]));
+      let canonical = svg.replace(/\s+\bid\s*=\s*["']([^"']+)["']/g, (full, id) =>
+        phMap.has(id) ? ` id="${phMap.get(id)}"` : full,
+      );
+      canonical = canonical.replace(/url\(\s*['"]?#([^)'"]+)['"]?\s*\)/g, (full, id) => {
+        const key = id.trim();
+        return phMap.has(key) ? `url(#${phMap.get(key)})` : full;
+      });
+      canonical = canonical.replace(/\b((?:xlink:)?href\s*=\s*["'])#([^"']+)(["'])/g, (full, pre, id, suf) => {
+        const key = id.trim();
+        return phMap.has(key) ? `${pre}#${phMap.get(key)}${suf}` : full;
+      });
+      const prefix = `s${fnv1aHex(stringToUtf8Bytes(canonical))}_`;
+      for (let i = 0; i < candidates.length; i++) {
+        canonical = canonical.split(`__k${i}__`).join(`${prefix}${i}`);
+        prefixedIdCount += 1;
       }
-      if (options.removeUnusedIds) {
-        return '';
-      }
-      if (options.prefixIds && !id.startsWith(prefix) && !alreadyPrefixedRe.test(id)) {
+      svg = canonical;
+    } else if (!options.removeUnusedIds) {
+      const prefix = `s${fnv1aHex(stringToUtf8Bytes(svg))}_`;
+      svg = svg.replace(/\s+\bid\s*=\s*["']([^"']+)["']/g, (full, id) => {
+        if (referencedIds.has(id) || anyPrefixRe.test(id)) return full;
         prefixedIdCount += 1;
         return ` id="${prefix}${id}"`;
-      }
-      return full;
-    });
-
-    if (idMap.size > 0) {
-      svg = svg.replace(/url\(\s*['"]?#([^)'"]+)['"]?\s*\)/g, (full, id) => {
-        const key = id.trim();
-        return idMap.has(key) ? `url(#${idMap.get(key)})` : full;
-      });
-      svg = svg.replace(/\b((?:xlink:)?href\s*=\s*["'])#([^"']+)(["'])/g, (full, pre, id, suf) => {
-        const key = id.trim();
-        return idMap.has(key) ? `${pre}#${idMap.get(key)}${suf}` : full;
       });
     }
   }
@@ -462,6 +465,20 @@ function optimizeSvgString(rawSvg, _seedName, opts) {
     prefixedIdCount,
     currentColorApplied,
   };
+}
+
+function canonicalSvgDedupHash(svgStr) {
+  let s = String(svgStr || '').trim().replace(/<!--[\s\S]*?-->/g, '');
+  s = s.replace(/\bs[0-9a-f]{8}_(\d+)\b/g, 'k$1');
+  s = s.replace(/#[0-9A-Fa-f]{3,8}\b/g, (hex) => normalizeColor(hex));
+  s = s
+    .replace(/"white"|'white'/gi, '"#ffffff"')
+    .replace(/"black"|'black'/gi, '"#000000"');
+  s = s.replace(/-?\d+\.\d+/g, (num) => {
+    const r = Math.round(Number(num) * 10) / 10;
+    return Object.is(r, -0) || r === 0 ? '0' : String(r);
+  });
+  return fnv1aHex(stringToUtf8Bytes(s.replace(/\s+/g, ' ').trim()));
 }
 
 // =========================================================================
@@ -1007,20 +1024,61 @@ function matchesPrefix(name, list) {
 }
 
 function isSimpleDividerLine(node) {
-  if (node.type !== 'LINE') return false;
-  if (isRotatedOrFlipped(node)) return false;
-  if (node.strokeCap && node.strokeCap !== 'NONE' && node.strokeCap !== 'ROUND' && node.strokeCap !== 'SQUARE') {
-    return false;
-  }
-  if (Array.isArray(node.dashPattern) && node.dashPattern.length > 0) return false;
-  const hasEffects =
-    'effects' in node &&
-    Array.isArray(node.effects) &&
-    node.effects.some((e) => e && e.visible !== false);
-  if (hasEffects) return false;
+  if (!node || node.visible === false) return false;
   const h = typeof node.height === 'number' ? node.height : 0;
   const w = typeof node.width === 'number' ? node.width : 0;
-  return h === 0 || w === 0;
+  const minDim = Math.min(w, h);
+  const maxDim = Math.max(w, h);
+  // Thin horizontal/vertical divider line (LINE or VECTOR, including dashed 1px guide lines)
+  if ((node.type === 'LINE' || node.type === 'VECTOR') && minDim <= 3 && maxDim >= 16) {
+    return true;
+  }
+  return false;
+}
+
+/**
+ * Detects wide stroke-only chart series curves (e.g. 974x42, 976x186 line charts)
+ * so dynamic data charts are NOT exported as static SVG files.
+ */
+function isDynamicChartStroke(node) {
+  if (!node || node.visible === false) return false;
+  if (matchesPrefix(node.name, ['logo_', 'logo-', 'illu_', 'illu-'])) return false;
+  const w = typeof node.width === 'number' ? node.width : 0;
+  const h = typeof node.height === 'number' ? node.height : 0;
+  if (Math.max(w, h) < 220) return false;
+  const checkStrokeOnly = (n) => {
+    if (!n || n.visible === false) return true;
+    if (n.type === 'VECTOR' || n.type === 'LINE') {
+      const fills = Array.isArray(n.fills) ? n.fills.filter((f) => f && f.visible !== false && (f.opacity === undefined || f.opacity > 0)) : [];
+      const strokes = Array.isArray(n.strokes) ? n.strokes.filter((s) => s && s.visible !== false && (s.opacity === undefined || s.opacity > 0)) : [];
+      return fills.length === 0 && strokes.length > 0;
+    }
+    if ('children' in n && Array.isArray(n.children) && n.children.length > 0 && n.children.length <= 6) {
+      return n.children.every((c) => checkStrokeOnly(c));
+    }
+    return false;
+  };
+  return checkStrokeOnly(node);
+}
+
+/**
+ * Detects tiny concentric circle dots (e.g. 10x10 chart legend dots) that should be CSS.
+ */
+function isConcentricCssDotGroup(node) {
+  if (!node || node.visible === false) return false;
+  const w = typeof node.width === 'number' ? node.width : 0;
+  const h = typeof node.height === 'number' ? node.height : 0;
+  if (!(w > 0 && h > 0 && Math.max(w, h) <= 16)) return false;
+  if (!('children' in node) || !Array.isArray(node.children) || node.children.length === 0) return false;
+  const allEllipses = (n) => {
+    if (!n || n.visible === false) return true;
+    if (n.type === 'ELLIPSE') return true;
+    if ('children' in n && Array.isArray(n.children) && n.children.length > 0) {
+      return n.children.every((c) => allEllipses(c));
+    }
+    return false;
+  };
+  return allEllipses(node);
 }
 
 function solidPaintToCss(paint) {
@@ -1287,11 +1345,6 @@ async function extractVariantVisualTokens(variantNode, fallbackProps) {
   };
 }
 
-function hasSolidContainerBackground(node) {
-  if (!('fills' in node) || !Array.isArray(node.fills)) return false;
-  return node.fills.some((f) => f && f.visible !== false && (f.opacity === undefined || f.opacity > 0));
-}
-
 /**
  * Detects Figma fills/effects/blendModes that Figma's SVG exporter cannot faithfully render
  * (angular/diamond gradients, background blur, non-normal blend modes, heavy blur illustrations).
@@ -1386,7 +1439,7 @@ function classifyAssetNode(node, isRoot) {
   if (hasVisibleImageFill(node) && (!('children' in node) || node.children.length === 0)) {
     return 'raster';
   }
-  if (isSimpleDividerLine(node) || isSimpleCssDot(node)) {
+  if (isSimpleDividerLine(node) || isSimpleCssDot(node) || isConcentricCssDotGroup(node) || isDynamicChartStroke(node)) {
     return null;
   }
   if (VECTOR_ONLY_TYPES.has(node.type)) {
@@ -1701,7 +1754,7 @@ async function exportSingleNodeAsset(node, opts) {
     : sanitizeSlug(effectiveName, fallbackSlug);
   const opt = optimizeSvgString(rawSvg, `${base}.svg`, options);
   const finalBytes = stringToUtf8Bytes(opt.svg);
-  const hash = fnv1aHex(finalBytes);
+  const hash = canonicalSvgDedupHash(opt.svg);
 
   return {
     nodeId: targetNode.id,

@@ -1,10 +1,11 @@
 <script lang="ts">
   import {
     AlertTriangle,
+    ChevronRight,
     FileJson,
     FolderGit2,
+    GitBranch,
     PanelLeftClose,
-    PanelLeftOpen,
     Plus,
     RefreshCw,
     Search,
@@ -14,12 +15,15 @@
   } from '@lucide/svelte';
   import { isTauri } from '../api';
   import { importNewBundle } from '../commands';
+  import { filterTasksByBranch } from '../gitBranchSync';
+  import { gitStore } from '../stores/git.svelte';
   import { tasks } from '../stores/tasks.svelte';
   import { ui } from '../stores/ui.svelte';
   import type { TabId } from '../types';
   import { cx, isMac, modKey } from '../utils';
   import KounterIcon, { type KounterIconName } from './KounterIcon.svelte';
   import KounterLogo from './KounterLogo.svelte';
+  import ErrorBanner from './ui/ErrorBanner.svelte';
 
   const selected = $derived(tasks.selected);
   const envMissing = $derived(ui.envCheck?.missingCount ?? 0);
@@ -28,75 +32,98 @@
     (selected?.screens ?? []).filter((s) => typeof s.liveSpecScorePct === 'number').length,
   );
 
-  const pillars = $derived<
+  interface NavPillar {
+    id: TabId;
+    label: string;
+    icon: KounterIconName;
+    hint: string;
+    badge?: string | number;
+  }
+
+  const SECONDARY_SIDEBAR_KEY = 'studio.sidebarSecondaryOpen.v1';
+
+  let secondaryOpen = $state(
+    typeof localStorage !== 'undefined' && localStorage.getItem(SECONDARY_SIDEBAR_KEY) === '1',
+  );
+
+  const isSecondaryActive = $derived(
+    ui.activeTab === 'inputs' || ui.activeTab === 'live' || ui.activeTab === 'tlgp',
+  );
+
+  $effect(() => {
+    if (isSecondaryActive && !secondaryOpen) {
+      secondaryOpen = true;
+    }
+  });
+
+  function toggleSecondarySection(): void {
+    secondaryOpen = !secondaryOpen;
+    try {
+      localStorage.setItem(SECONDARY_SIDEBAR_KEY, secondaryOpen ? '1' : '0');
+    } catch {
+      // ignore
+    }
+  }
+
+  const dailyPillars = $derived<NavPillar[]>([
     {
-      id: TabId;
-      label: string;
-      caption: string;
-      icon: KounterIconName;
-      hint: string;
-      badge?: string | number;
-    }[]
-  >([
+      id: 'bugfix',
+      label: 'Fix Bug',
+      icon: 'bugfix',
+      hint: `${modKey}1`,
+      badge: selected?.bugfixSummary?.activeCount ? `${selected.bugfixSummary.activeCount}` : '',
+    },
+    {
+      id: 'bizflow',
+      label: 'Hiểu nghiệp vụ',
+      icon: 'bizflow',
+      hint: `${modKey}2`,
+    },
+    {
+      id: 'vdi',
+      label: 'Đóng gói VDI',
+      icon: 'vdi',
+      hint: `${modKey}3`,
+    },
+  ]);
+
+  const secondaryPillars = $derived<NavPillar[]>([
     {
       id: 'inputs',
       label: 'Figma → Code',
-      caption: 'Giao diện 100% Figma',
       icon: 'figma',
-      hint: `${modKey}1`,
+      hint: `${modKey}4`,
       badge: selected?.screens?.length || '',
     },
     {
       id: 'live',
       label: 'Soi Live CSS',
-      caption: 'Kết quả từng màn & AI Fix',
       icon: 'live',
-      hint: `${modKey}2`,
+      hint: `${modKey}5`,
       badge: liveAuditedCount > 0 ? `${liveAuditedCount}` : '',
-    },
-    {
-      id: 'vdi',
-      label: 'Đóng gói VDI',
-      caption: 'Universal .ps1 an toàn',
-      icon: 'vdi',
-      hint: `${modKey}3`,
     },
     {
       id: 'tlgp',
       label: 'Tài liệu TLGP',
-      caption: 'Đánh số, .docx & Docs',
       icon: 'tlgp',
-      hint: `${modKey}4`,
-    },
-    {
-      id: 'bizflow',
-      label: 'Sơ đồ nghiệp vụ',
-      caption: 'TLNV ↔ code, rule & gap',
-      icon: 'bizflow',
-      hint: `${modKey}5`,
+      hint: `${modKey}6`,
     },
   ]);
 
-  const filteredTasks = $derived.by(() => {
-    const q = ui.featureFilter.trim().toLowerCase();
-    if (!q) return tasks.tasks;
-    return tasks.tasks.filter(
-      (t) =>
-        (t.title || '').toLowerCase().includes(q) ||
-        (t.repoPath || '').toLowerCase().includes(q),
-    );
-  });
+  const filteredTasks = $derived(
+    filterTasksByBranch(tasks.tasks, gitStore.currentBranch, gitStore.sidebarBranchOnly, ui.featureFilter),
+  );
 
   function dotClass(status?: string): string {
     switch (status) {
       case 'running':
-        return 'bg-orchid shadow-[0_0_8px_var(--accent)] animate-pulse';
+        return 'bg-fg-strong animate-pulse';
       case 'done':
         return 'bg-success';
       case 'error':
         return 'bg-danger';
       default:
-        return 'bg-subtle/70';
+        return 'bg-muted/50';
     }
   }
 
@@ -124,11 +151,23 @@
     resizing = true;
     const startX = e.clientX;
     const startW = ui.sidebarWidth;
+    let rafId = 0;
+    let latestW = startW;
 
     function onMove(ev: PointerEvent): void {
-      ui.setSidebarWidth(startW + (ev.clientX - startX));
+      latestW = startW + (ev.clientX - startX);
+      if (rafId) return;
+      rafId = requestAnimationFrame(() => {
+        rafId = 0;
+        ui.setSidebarWidth(latestW, false);
+      });
     }
     function onUp(): void {
+      if (rafId) {
+        cancelAnimationFrame(rafId);
+        rafId = 0;
+      }
+      ui.setSidebarWidth(latestW, true);
       resizing = false;
       window.removeEventListener('pointermove', onMove);
       window.removeEventListener('pointerup', onUp);
@@ -143,187 +182,242 @@
 <div class="relative z-30 flex h-full shrink-0 select-none">
   <aside
     aria-label="Điều hướng chính Kounter"
-    style={`width: ${ui.sidebarCollapsed ? 74 : ui.sidebarWidth}px;`}
-    class="glass-sidebar flex h-full flex-col overflow-hidden rounded-[24px] transition-[width] duration-200 ease-out"
+    aria-hidden={ui.sidebarCollapsed}
+    style={`width: ${ui.sidebarCollapsed ? 0 : ui.sidebarWidth}px;`}
+    class={cx(
+      'flex h-full flex-col overflow-hidden bg-bg transition-[width] duration-200 ease-out',
+      !ui.sidebarCollapsed && 'border-r border-line',
+    )}
   >
-    <!-- Brand Header (macOS traffic-light safe padding when native Tauri) -->
-    <div
-      data-tauri-drag-region
-      class={cx(
-        'flex shrink-0 items-center justify-between gap-2 px-3.5 pb-3',
-        isTauri && isMac ? 'pt-8' : 'pt-4',
-        ui.sidebarCollapsed && 'flex-col justify-center px-2',
-      )}
-    >
-      <div data-tauri-drag-region class="flex min-w-0 items-center gap-2.5">
-        <KounterLogo size={32} glow class="shrink-0" />
-        {#if !ui.sidebarCollapsed}
-          <div class="min-w-0">
-            <span class="block truncate text-[15px] leading-tight font-semibold tracking-tight text-fg-strong">
-              Kounter
-            </span>
-            <span class="block truncate text-[10px] font-medium tracking-wide text-orchid/90 uppercase">
-              Antigravity Helper
-            </span>
-          </div>
-        {/if}
-      </div>
-
-      <button
-        type="button"
-        onclick={() => ui.toggleSidebar()}
-        title={ui.sidebarCollapsed ? `Mở rộng thanh bên (${modKey}B)` : `Thu gọn thành icon rail (${modKey}B)`}
-        aria-label="Thu gọn hoặc mở rộng thanh bên"
-        class="flex size-7 shrink-0 items-center justify-center rounded-full border border-line bg-surface-2/60 text-muted transition-colors hover:border-line-strong hover:text-fg-strong"
+    <div style={`width: ${ui.sidebarWidth}px;`} class="flex h-full flex-col">
+      <!-- LearnHarness merged chrome drag header with macOS traffic-lights gutter -->
+      <div
+        data-tauri-drag-region
+        class={cx(
+          'flex h-12 shrink-0 items-center justify-between gap-2 border-b border-line/60 pr-2.5',
+          isTauri && isMac ? 'pl-[80px]' : 'pl-3',
+        )}
       >
-        {#if ui.sidebarCollapsed}
-          <PanelLeftOpen size={13} />
-        {:else}
-          <PanelLeftClose size={13} />
-        {/if}
-      </button>
-    </div>
-
-    <!-- 3 Core Pillars Navigation (G.TAKE Luminous Circular Orb style) -->
-    <nav aria-label="3 tính năng cốt lõi" class="flex shrink-0 flex-col gap-1.5 px-3 py-2">
-      {#if !ui.sidebarCollapsed}
-        <span class="px-1.5 pb-0.5 text-[11px] font-semibold text-subtle">
-          Công cụ chính
-        </span>
-      {/if}
-      {#each pillars as item (item.id)}
-        {@const isActive = ui.activeTab === item.id && !!selected}
         <button
           type="button"
-          disabled={!selected}
-          onclick={() => ui.setTab(item.id)}
-          title={`${item.label} (${item.hint})`}
-          aria-current={isActive ? 'page' : undefined}
-          class={cx(
-            'group relative flex items-center gap-3 rounded-[16px] transition-colors duration-200 disabled:opacity-40',
-            ui.sidebarCollapsed ? 'justify-center p-1.5' : 'px-2.5 py-2.5 text-left',
-            isActive && !ui.sidebarCollapsed
-              ? 'lunor-nav-active text-fg-strong'
-              : !ui.sidebarCollapsed && 'border border-transparent text-muted hover:border-line hover:bg-surface-2/60 hover:text-fg-strong',
-          )}
+          onclick={() => (tasks.selectedId = null)}
+          title="Màn hình chính Kounter"
+          class="flex h-8 items-center gap-2 rounded-md px-1.5 text-fg-strong transition-colors hover:bg-surface-2"
         >
-          <span
+          <KounterLogo size={20} class="shrink-0" />
+          <span class="font-brand text-[16px] leading-none tracking-tight">Kounter</span>
+        </button>
+
+        <button
+          type="button"
+          onclick={() => ui.toggleSidebar()}
+          title={`Ẩn thanh bên (${modKey}B)`}
+          aria-label="Ẩn thanh bên"
+          class="flex size-8 shrink-0 items-center justify-center rounded-md text-muted transition-colors hover:bg-surface-2 hover:text-fg-strong"
+        >
+          <PanelLeftClose size={15} />
+        </button>
+      </div>
+
+      <!-- Primary Action Door: New Feature -->
+      <div class="flex shrink-0 flex-col gap-0.5 px-2.5 pt-2.5 pb-1.5">
+        <button
+          type="button"
+          onclick={() => tasks.create()}
+          title={`Tạo Feature mới (${modKey}N)`}
+          class="flex w-full items-center gap-2 rounded-md px-2 py-1.5 text-[11px] tracking-wider text-muted uppercase transition-colors hover:bg-surface-2 hover:text-fg-strong"
+        >
+          <Plus size={13} class="shrink-0" />
+          <span class="flex-1 truncate text-left">Feature mới</span>
+          <span class="text-[10px] opacity-60">{modKey}N</span>
+        </button>
+      </div>
+
+      <!-- Daily Workspace Navigation + Collapsible Secondary Section -->
+      <nav aria-label="Công cụ Kounter" class="flex shrink-0 flex-col gap-0.5 border-t border-line/60 px-2.5 py-2">
+        <span class="px-2 pb-1 text-[10.5px] tracking-widest text-muted/70 uppercase">Hằng ngày</span>
+        {#each dailyPillars as item (item.id)}
+          {@const isActive = ui.activeTab === item.id && !!selected}
+          <button
+            type="button"
+            disabled={!selected}
+            onclick={() => ui.setTab(item.id)}
+            title={`${item.label} (${item.hint})`}
+            aria-current={isActive ? 'page' : undefined}
             class={cx(
-              'relative flex size-9 shrink-0 items-center justify-center rounded-full transition-colors duration-200',
-              isActive ? 'glass-orb-active' : 'glass-orb-idle',
+              'group flex w-full items-center gap-2 rounded-md px-2 py-1.5 text-left text-[12px] transition-colors disabled:opacity-40',
+              isActive
+                ? 'bg-surface-2 font-medium text-fg-strong'
+                : 'text-muted hover:bg-surface-2 hover:text-fg-strong',
             )}
           >
-            <KounterIcon name={item.icon} size={17} active={isActive} />
-            {#if ui.sidebarCollapsed && item.badge !== undefined && item.badge !== ''}
-              <span class="absolute -top-0.5 -right-0.5 flex h-4 min-w-4 items-center justify-center rounded-full bg-accent px-1 text-[9px] font-bold text-white tabular-nums">
-                {item.badge}
-              </span>
+            <KounterIcon
+              name={item.icon}
+              size={14}
+              active={isActive}
+              class={cx('shrink-0', isActive && ui.customAccentEnabled ? 'text-accent' : 'opacity-85')}
+            />
+            <span class="min-w-0 flex-1 truncate">{item.label}</span>
+            {#if isActive && ui.customAccentEnabled}
+              <span class="size-1.5 shrink-0 rounded-full bg-accent" aria-hidden="true"></span>
             {/if}
-          </span>
-
-          {#if !ui.sidebarCollapsed}
-            <span class="min-w-0 flex-1">
-              <span class={cx('block truncate text-[12.5px] leading-tight', isActive ? 'font-semibold text-fg-strong' : 'font-medium')}>
-                {item.label}
-              </span>
-              <span class="mt-0.5 block truncate text-[10.5px] text-subtle">
-                {item.caption}
-              </span>
-            </span>
             {#if item.badge !== undefined && item.badge !== ''}
-              <span class="rounded-full border border-accent/35 bg-accent-soft px-2 py-0.5 font-mono text-[10px] font-semibold text-lavender tabular-nums">
+              <span class="rounded-[4px] border border-line bg-bg px-1.5 text-[10px] text-muted tabular-nums">
                 {item.badge}
               </span>
             {:else}
-              <span class="font-mono text-[10px] text-subtle/75 opacity-0 transition-opacity group-hover:opacity-100">
+              <span class="text-[10px] text-muted/60 opacity-0 transition-opacity group-hover:opacity-100">
                 {item.hint}
               </span>
             {/if}
-          {/if}
-        </button>
-      {/each}
-    </nav>
+          </button>
+        {/each}
 
-    <!-- Feature Workspace Switcher -->
-    {#if !ui.sidebarCollapsed}
-      <div class="mx-3 my-1.5 h-px bg-line"></div>
-
-      <div class="flex min-h-0 flex-1 flex-col overflow-hidden px-3">
-        <div class="flex shrink-0 items-center justify-between py-1.5">
-          <span class="px-1 text-[11px] font-semibold text-subtle">
-            Features ({tasks.tasks.length})
-          </span>
-          <div class="flex items-center gap-1">
-            <button
-              type="button"
-              onclick={() => tasks.create()}
-              title={`Tạo Feature mới (${modKey}N)`}
-              class="flex size-6 items-center justify-center rounded-full border border-line bg-surface-2/60 text-muted transition-colors hover:border-accent/45 hover:bg-accent-soft hover:text-fg-strong"
-            >
-              <Plus size={12} />
-            </button>
-            <button
-              type="button"
-              onclick={importNewBundle}
-              title="Import màn Figma (.json)"
-              class="flex size-6 items-center justify-center rounded-full border border-line bg-surface-2/60 text-muted transition-colors hover:border-accent/45 hover:bg-accent-soft hover:text-fg-strong"
-            >
-              <FileJson size={11} />
-            </button>
-          </div>
-        </div>
-
-        {#if tasks.tasks.length > 3}
-          <div class="relative mb-2 shrink-0">
-            <Search size={11} class="pointer-events-none absolute top-1/2 left-2.5 -translate-y-1/2 text-subtle" />
-            <input
-              type="text"
-              bind:value={ui.featureFilter}
-              aria-label="Lọc danh sách Feature"
-              placeholder="Lọc Feature…"
-              class="h-7.5 w-full rounded-full border border-line bg-surface-2/70 pr-7 pl-7 text-[11.5px] text-fg placeholder:text-subtle outline-none transition-colors focus:border-accent/65 focus:ring-2 focus:ring-accent/25"
+        <div class="mt-1.5 border-t border-line/50 pt-1.5">
+          <button
+            type="button"
+            aria-expanded={secondaryOpen}
+            onclick={toggleSecondarySection}
+            class="flex w-full items-center gap-1.5 rounded-md px-2 py-1 text-left text-[10.5px] tracking-wider text-muted/80 uppercase transition-colors hover:bg-surface-2/60 hover:text-fg-strong"
+          >
+            <ChevronRight
+              size={12}
+              class={cx('shrink-0 transition-transform duration-150', secondaryOpen && 'rotate-90')}
             />
-            {#if ui.featureFilter}
-              <button
-                type="button"
-                onclick={() => (ui.featureFilter = '')}
-                aria-label="Xóa lọc"
-                class="absolute top-1/2 right-2 -translate-y-1/2 text-subtle hover:text-fg"
-              >
-                <X size={11} />
-              </button>
-            {/if}
-          </div>
-        {/if}
-
-        <div class="min-h-0 flex-1 space-y-1 overflow-y-auto pr-0.5 pb-2">
-          {#if tasks.loadError}
-            <div role="alert" class="flex flex-col gap-2 rounded-subcard border border-danger/40 bg-danger-soft/80 p-3 text-[11px] text-danger">
-              <span class="flex items-start gap-1.5 font-medium">
-                <AlertTriangle size={13} aria-hidden="true" class="mt-0.5 shrink-0" />
-                <span class="break-words">{tasks.loadError}</span>
+            <span class="min-w-0 flex-1 truncate">Feature mới &amp; TLGP</span>
+            {#if !secondaryOpen && selected?.screens?.length}
+              <span class="rounded-[4px] border border-line bg-bg px-1 text-[9.5px] font-medium text-muted tabular-nums">
+                {selected.screens.length}
               </span>
+            {/if}
+          </button>
+
+          {#if secondaryOpen}
+            <div class="mt-0.5 flex flex-col gap-0.5 pl-1">
+              {#each secondaryPillars as item (item.id)}
+                {@const isActive = ui.activeTab === item.id && !!selected}
+                <button
+                  type="button"
+                  disabled={!selected}
+                  onclick={() => ui.setTab(item.id)}
+                  title={`${item.label} (${item.hint})`}
+                  aria-current={isActive ? 'page' : undefined}
+                  class={cx(
+                    'group flex w-full items-center gap-2 rounded-md px-2 py-1.5 text-left text-[12px] transition-colors disabled:opacity-40',
+                    isActive
+                      ? 'bg-surface-2 font-medium text-fg-strong'
+                      : 'text-muted hover:bg-surface-2 hover:text-fg-strong',
+                  )}
+                >
+                  <KounterIcon
+                    name={item.icon}
+                    size={14}
+                    active={isActive}
+                    class={cx('shrink-0', isActive && ui.customAccentEnabled ? 'text-accent' : 'opacity-85')}
+                  />
+                  <span class="min-w-0 flex-1 truncate">{item.label}</span>
+                  {#if isActive && ui.customAccentEnabled}
+                    <span class="size-1.5 shrink-0 rounded-full bg-accent" aria-hidden="true"></span>
+                  {/if}
+                  {#if item.badge !== undefined && item.badge !== ''}
+                    <span class="rounded-[4px] border border-line bg-bg px-1.5 text-[10px] text-muted tabular-nums">
+                      {item.badge}
+                    </span>
+                  {:else}
+                    <span class="text-[10px] text-muted/60 opacity-0 transition-opacity group-hover:opacity-100">
+                      {item.hint}
+                    </span>
+                  {/if}
+                </button>
+              {/each}
+
               <button
                 type="button"
-                onclick={() => void tasks.load()}
-                class="inline-flex h-7 items-center justify-center gap-1.5 rounded-[9px] border border-danger/45 bg-surface px-2.5 text-[11px] font-semibold text-fg-strong transition-colors hover:border-danger"
+                onclick={importNewBundle}
+                title="Import màn hình Figma (.json)"
+                class="flex w-full items-center gap-2 rounded-md px-2 py-1 text-left text-[11px] text-muted transition-colors hover:bg-surface-2 hover:text-fg-strong"
               >
-                <RefreshCw size={11} aria-hidden="true" /> Thử lại
+                <FileJson size={12} class="shrink-0 opacity-80" />
+                <span class="flex-1 truncate">Import Figma (.json)</span>
               </button>
             </div>
+          {/if}
+        </div>
+      </nav>
+
+      <!-- Features List (LearnHarness Sessions + Inline Search header) -->
+      <div class="flex min-h-0 flex-1 flex-col overflow-hidden border-t border-line/60 pt-2.5">
+        <div class="mx-3 mb-2 flex shrink-0 flex-col gap-1.5">
+          <div class="flex items-center gap-2">
+            <span class="shrink-0 text-[10.5px] tracking-widest text-muted/70 uppercase">
+              Features ({filteredTasks.length})
+            </span>
+            <span class="relative min-w-0 flex-1">
+              <Search size={11} class="pointer-events-none absolute top-1/2 left-1.5 -translate-y-1/2 text-muted/70" />
+              <input
+                type="text"
+                bind:value={ui.featureFilter}
+                aria-label="Lọc danh sách Feature"
+                placeholder="Tìm…"
+                class="h-6 w-full rounded-[4px] border border-line bg-bg pr-5 pl-6 text-[11px] text-fg placeholder:text-muted/60 transition-colors focus:border-fg/60"
+              />
+              {#if ui.featureFilter}
+                <button
+                  type="button"
+                  onclick={() => (ui.featureFilter = '')}
+                  aria-label="Xóa lọc"
+                  class="absolute top-1/2 right-1.5 -translate-y-1/2 text-muted hover:text-fg-strong"
+                >
+                  <X size={10} />
+                </button>
+              {/if}
+            </span>
+          </div>
+
+          {#if gitStore.currentBranch}
+            <div class="inline-flex w-full rounded-[5px] border border-line bg-bg p-0.5 font-mono text-[10px]">
+              <button
+                type="button"
+                onclick={() => (gitStore.sidebarBranchOnly = false)}
+                class={cx(
+                  'flex-1 rounded-[3px] py-0.5 transition-colors',
+                  !gitStore.sidebarBranchOnly ? 'bg-surface-2 font-medium text-fg-strong' : 'text-muted hover:text-fg-strong',
+                )}
+              >
+                Tất cả ({tasks.tasks.length})
+              </button>
+              <button
+                type="button"
+                onclick={() => (gitStore.sidebarBranchOnly = true)}
+                title={`Chỉ hiện Feature thuộc nhánh ${gitStore.currentBranch} hoặc chưa gắn nhánh`}
+                class={cx(
+                  'flex-1 truncate rounded-[3px] px-1 py-0.5 transition-colors',
+                  gitStore.sidebarBranchOnly ? 'bg-surface-2 font-medium text-fg-strong' : 'text-muted hover:text-fg-strong',
+                )}
+              >
+                Nhánh này
+              </button>
+            </div>
+          {/if}
+        </div>
+
+        <div class="min-h-0 flex-1 space-y-0.5 overflow-y-auto px-2 pb-2">
+          {#if tasks.loadError}
+            <ErrorBanner compact error={tasks.loadError} area="Danh sách Feature" onretry={() => void tasks.load()} />
           {:else if filteredTasks.length === 0}
-            <div class="rounded-subcard border border-dashed border-line px-3 py-6 text-center text-[11px] text-subtle">
-              {tasks.tasks.length === 0 ? 'Chưa có Feature. Bấm + hoặc gửi từ Figma.' : 'Không khớp Feature nào.'}
+            <div class="px-2 py-6 text-center text-[11px] text-muted">
+              {tasks.tasks.length === 0 ? 'Chưa có Feature nào.' : 'Không khớp Feature nào.'}
             </div>
           {:else}
             {#each filteredTasks as t (t.id)}
               {@const active = t.id === tasks.selectedId}
               <div
                 class={cx(
-                  'group/item relative flex items-center rounded-[13px] border px-2.5 py-2 transition-colors',
+                  'group/item flex items-center rounded-md px-2 transition-colors',
+                  ui.compactList ? 'py-1' : 'py-1.5',
                   active
-                    ? 'glass-seg-active'
-                    : 'border-transparent text-fg hover:border-line hover:bg-surface-2/55',
+                    ? 'bg-surface-2 text-fg-strong'
+                    : 'text-fg hover:bg-surface-2/70',
                 )}
               >
                 <button
@@ -332,14 +426,38 @@
                   oncontextmenu={(e) => openCtx(e, t.id)}
                   class="flex min-w-0 flex-1 items-center gap-2 text-left"
                 >
-                  <span class={cx('size-2 shrink-0 rounded-full', dotClass(t.status))}></span>
+                  <span class={cx('size-1.5 shrink-0 rounded-full', dotClass(t.status))}></span>
                   <span class="min-w-0 flex-1">
-                    <span class={cx('block truncate text-[12px] leading-snug', active ? 'font-semibold text-fg-strong' : 'text-fg')}>
+                    <span
+                      class={cx(
+                        'font-title block truncate leading-snug',
+                        ui.compactList ? 'text-[12.5px]' : 'text-[13.5px]',
+                        active ? 'text-fg-strong' : 'text-fg/90',
+                      )}
+                    >
                       {t.title || 'Untitled Feature'}
                     </span>
-                    <span class="block truncate text-[10px] text-subtle">
-                      {t.screens?.length ?? 0} màn · {(t.tlnvFiles?.length ?? 0) + (t.apiFiles?.length ?? 0)} tài liệu
-                    </span>
+                    {#if !ui.compactList}
+                      <span class="flex items-center gap-1.5 truncate text-[10.5px] text-muted">
+                        <span class="shrink-0">
+                          {t.screens?.length ?? 0} màn · {(t.tlnvFiles?.length ?? 0) + (t.apiFiles?.length ?? 0)} tài liệu
+                        </span>
+                        {#if t.gitBranch}
+                          <span
+                            class={cx(
+                              'inline-flex min-w-0 items-center gap-0.5 truncate rounded-[3px] border px-1 font-mono text-[9.5px]',
+                              t.gitBranch === gitStore.currentBranch
+                                ? 'border-success/45 bg-success-soft/50 text-success'
+                                : 'border-line bg-bg text-muted',
+                            )}
+                            title={`Nhánh gắn kết: ${t.gitBranch}`}
+                          >
+                            <GitBranch size={8.5} class="shrink-0" aria-hidden="true" />
+                            <span class="truncate">{t.gitBranch}</span>
+                          </span>
+                        {/if}
+                      </span>
+                    {/if}
                   </span>
                 </button>
 
@@ -351,7 +469,7 @@
                     e.stopPropagation();
                     void tasks.deleteTask(t.id);
                   }}
-                  class="ml-1 flex size-5.5 shrink-0 items-center justify-center rounded-full text-subtle opacity-0 transition-opacity group-hover/item:opacity-100 group-focus-within/item:opacity-100 hover:bg-danger-soft hover:text-danger"
+                  class="ml-1 flex size-5 shrink-0 items-center justify-center rounded-[4px] text-muted opacity-0 transition-opacity group-hover/item:opacity-100 group-focus-within/item:opacity-100 hover:bg-danger-soft hover:text-danger"
                 >
                   <Trash2 size={11} />
                 </button>
@@ -360,76 +478,52 @@
           {/if}
         </div>
       </div>
-    {:else}
-      <div class="flex flex-1 flex-col items-center gap-2 pt-3">
-        <button
-          type="button"
-          onclick={() => tasks.create()}
-          title={`Tạo Feature mới (${modKey}N)`}
-          class="glass-orb-idle flex size-9 items-center justify-center rounded-full"
-        >
-          <Plus size={15} />
-        </button>
-      </div>
-    {/if}
 
-    <!-- Bottom Pinned Repo & Settings (G.TAKE / Metric Flow style) -->
-    <div class="shrink-0 space-y-1.5 border-t border-line p-3">
-      {#if !ui.sidebarCollapsed}
+      <!-- Bottom Pinned Repo & Settings (LearnHarness flat chrome footer) -->
+      <div class="shrink-0 space-y-1 border-t border-line px-2.5 py-2">
         {#if !ui.appInfo.defaultRepoPath && !selected?.repoPath}
           <button
             type="button"
-            onclick={() => (ui.settingsOpen = true)}
-            class="flex w-full items-center gap-2 rounded-[12px] border border-warning/40 bg-warning-soft px-2.5 py-2 text-left text-warning transition-colors hover:bg-warning/20"
+            onclick={() => ui.openSettings('workspace')}
+            class="flex w-full items-center gap-2 rounded-md border border-warning/40 bg-warning-soft px-2 py-1.5 text-left text-[11px] text-warning transition-colors hover:bg-warning/20"
           >
-            <AlertTriangle size={14} class="shrink-0" />
-            <span class="min-w-0 flex-1 leading-tight">
-              <strong class="block text-[11px] font-semibold">Chưa chọn Repo</strong>
-              <span class="text-[10px] opacity-85">Bấm để trỏ thư mục dự án</span>
-            </span>
+            <AlertTriangle size={12} class="shrink-0" />
+            <span class="truncate">Chưa chọn Repo mặc định</span>
           </button>
         {:else}
           <button
             type="button"
-            onclick={() => (ui.settingsOpen = true)}
-            title={selected?.repoPath || ui.appInfo.defaultRepoPath}
-            class="flex w-full items-center gap-2 rounded-[12px] border border-line bg-surface-2/60 px-2.5 py-1.5 text-left transition-colors hover:border-line-strong hover:bg-surface-2"
+            onclick={() => ui.openSettings('workspace')}
+            title={`${selected?.repoPath || ui.appInfo.defaultRepoPath} — bấm để mở cấu hình Repo / Effort / Model`}
+            class="flex w-full items-center gap-2 rounded-md px-2 py-1 text-left text-[11px] text-muted transition-colors hover:bg-surface-2 hover:text-fg-strong"
           >
-            <FolderGit2 size={13} class="shrink-0 text-orchid" />
-            <span class="min-w-0 flex-1">
-              <span class="block text-[10px] font-medium text-subtle">Repo hiện tại</span>
-              <span class="block truncate font-mono text-[11px] text-fg">
-                {(selected?.repoPath || ui.appInfo.defaultRepoPath || '').split('/').filter(Boolean).pop()}
-              </span>
+            <FolderGit2 size={12} class="shrink-0" />
+            <span class="min-w-0 flex-1 truncate">
+              {(selected?.repoPath || ui.appInfo.defaultRepoPath || '').split('/').filter(Boolean).pop()}
             </span>
           </button>
         {/if}
-      {/if}
 
-      <button
-        type="button"
-        onclick={() => (ui.settingsOpen = true)}
-        title={envMissing > 0 ? `Có ${envMissing} mục môi trường cần kiểm tra` : `Cài đặt (${modKey},)`}
-        class={cx(
-          'relative flex w-full items-center gap-2.5 rounded-[12px] border border-transparent text-muted transition-colors hover:border-line hover:bg-surface-2/65 hover:text-fg-strong',
-          ui.sidebarCollapsed ? 'justify-center p-2' : 'px-2.5 py-2 text-left text-[12px] font-medium',
-        )}
-      >
-        <span class="relative flex size-7 shrink-0 items-center justify-center rounded-full border border-line bg-surface-2/70">
-          <Settings size={14} />
-          {#if envMissing > 0}
-            <span class="absolute -top-0.5 -right-0.5 size-2 rounded-full bg-warning ring-2 ring-bg"></span>
-          {/if}
-        </span>
-        {#if !ui.sidebarCollapsed}
+        <button
+          type="button"
+          onclick={() => ui.openSettings('appearance')}
+          title={envMissing > 0 ? `Có ${envMissing} mục môi trường cần kiểm tra` : `Cài đặt (${modKey},)`}
+          class="flex w-full items-center gap-2 rounded-md px-2 py-1.5 text-left text-[12px] text-muted transition-colors hover:bg-surface-2 hover:text-fg-strong"
+        >
+          <span class="relative flex shrink-0 items-center justify-center">
+            <Settings size={14} />
+            {#if envMissing > 0}
+              <span class="absolute -top-0.5 -right-0.5 size-1.5 rounded-full bg-warning"></span>
+            {/if}
+          </span>
           <span class="flex-1 truncate">Cài đặt</span>
-          <span class="font-mono text-[10px] text-subtle">{modKey},</span>
-        {/if}
-      </button>
+          <span class="text-[10.5px] opacity-65">{modKey},</span>
+        </button>
+      </div>
     </div>
   </aside>
 
-  <!-- Desktop Resize Splitter -->
+  <!-- Subtle 1px Resize Splitter -->
   {#if !ui.sidebarCollapsed}
     <div
       role="separator"
@@ -437,7 +531,7 @@
       onpointerdown={startResize}
       class={cx(
         'hidden h-full w-1 cursor-col-resize transition-colors lg:block',
-        resizing ? 'bg-accent' : 'bg-transparent hover:bg-accent/55',
+        resizing ? 'bg-fg/60' : 'bg-transparent hover:bg-line-strong',
       )}
     ></div>
   {/if}
@@ -447,7 +541,7 @@
   {@const menuTaskId = ctx.taskId}
   <div
     style={`left:${ctx.x}px; top:${ctx.y}px;`}
-    class="glass-popover fixed z-50 w-52 animate-pop-in p-1.5 text-[12px]"
+    class="glass-popover fixed z-50 w-48 animate-pop-in p-1 text-[12px]"
   >
     <button
       type="button"
@@ -455,7 +549,7 @@
         tasks.select(menuTaskId);
         closeCtx();
       }}
-      class="flex w-full items-center gap-2 rounded-[9px] px-2.5 py-1.5 text-left text-fg hover:bg-surface-2"
+      class="flex w-full items-center gap-2 rounded-[4px] px-2.5 py-1.5 text-left text-fg hover:bg-surface-2"
     >
       Mở Feature
     </button>
@@ -466,7 +560,7 @@
         closeCtx();
         void tasks.deleteTask(menuTaskId);
       }}
-      class="flex w-full items-center gap-2 rounded-[9px] px-2.5 py-1.5 text-left text-danger hover:bg-danger-soft"
+      class="flex w-full items-center gap-2 rounded-[4px] px-2.5 py-1.5 text-left text-danger hover:bg-danger-soft"
     >
       <Trash2 size={12} /> Xóa Feature này
     </button>
@@ -477,7 +571,7 @@
           closeCtx();
           void tasks.deleteAll();
         }}
-        class="flex w-full items-center gap-2 rounded-[9px] px-2.5 py-1.5 text-left text-danger hover:bg-danger-soft"
+        class="flex w-full items-center gap-2 rounded-[4px] px-2.5 py-1.5 text-left text-danger hover:bg-danger-soft"
       >
         <Trash2 size={12} /> Xóa toàn bộ Feature
       </button>

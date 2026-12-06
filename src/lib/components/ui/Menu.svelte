@@ -62,10 +62,10 @@
     aria-expanded={open}
     onclick={() => (open = !open)}
     class={cx(
-      'inline-flex size-8 items-center justify-center rounded-full border transition-colors',
+      'inline-flex size-7 items-center justify-center rounded-md border transition-colors',
       open
-        ? 'border-accent/50 bg-accent-soft text-fg-strong'
-        : 'border-line bg-surface-2/80 text-muted hover:border-line-strong hover:text-fg-strong',
+        ? 'border-line-strong bg-surface-2 text-fg-strong'
+        : 'border-transparent text-muted hover:bg-surface-2 hover:text-fg-strong',
     )}
   >
     <Icon size={14} />
@@ -74,7 +74,7 @@
     <div
       role="menu"
       class={cx(
-        'glass-popover absolute top-full z-50 mt-2 min-w-[230px] animate-pop-in p-1.5',
+        'glass-popover absolute top-full z-50 mt-1.5 min-w-[216px] animate-pop-in p-1',
         align === 'right' ? 'right-0' : 'left-0',
       )}
     >
@@ -86,13 +86,13 @@
           disabled={item.disabled}
           onclick={() => choose(item)}
           class={cx(
-            'flex h-8.5 w-full items-center gap-2.5 rounded-[10px] px-2.5 text-left text-[12.5px] transition-colors disabled:opacity-40',
-            item.danger ? 'text-danger hover:bg-danger-soft' : 'text-fg hover:bg-surface-2',
+            'flex h-7.5 w-full items-center gap-2 rounded-[4px] px-2.5 text-left text-[11.5px] transition-colors disabled:opacity-40',
+            item.danger ? 'text-danger hover:bg-danger-soft' : 'text-fg hover:bg-surface-2 hover:text-fg-strong',
           )}
         >
-          {#if ItemIcon}<ItemIcon size={13} class={item.danger ? '' : 'text-orchid'} />{/if}
-          <span class="flex-1">{item.label}</span>
-          {#if item.hint}<span class="text-2xs text-subtle">{item.hint}</span>{/if}
+          {#if ItemIcon}<ItemIcon size={12.5} class={item.danger ? '' : 'text-muted'} />{/if}
+          <span class="flex-1 truncate">{item.label}</span>
+          {#if item.hint}<span class="font-mono text-[10px] text-muted">{item.hint}</span>{/if}
         </button>
       {/each}
     </div>

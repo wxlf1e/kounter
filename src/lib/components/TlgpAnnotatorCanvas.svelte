@@ -920,14 +920,14 @@
     </div>
 
     <!-- Center: Tool Modes -->
-    <div class="flex items-center gap-1 rounded-full border border-line bg-surface-2 p-0.5">
+    <div class="flex items-center gap-0.5 rounded-md border border-line bg-bg p-0.5">
       <button
         type="button"
         onclick={() => (tool = 'draw')}
         title="Vẽ khung thành phần mới (Phím B)"
         class={cx(
-          'inline-flex h-6.5 items-center gap-1.5 rounded-full px-2.5 text-[11.5px] font-medium transition-colors',
-          tool === 'draw' ? 'bg-accent text-white shadow-xs' : 'text-muted hover:text-fg',
+          'inline-flex h-6 items-center gap-1.5 rounded-[4px] px-2.5 text-[11px] font-medium transition-colors',
+          tool === 'draw' ? 'bg-fg-strong text-bg' : 'text-muted hover:text-fg-strong',
         )}
       >
         <Crosshair size={12} /> Vẽ khung
@@ -937,8 +937,8 @@
         onclick={() => (tool = 'select')}
         title="Chọn & Di chuyển khung (Phím V)"
         class={cx(
-          'inline-flex h-6.5 items-center gap-1.5 rounded-full px-2.5 text-[11.5px] font-medium transition-colors',
-          tool === 'select' ? 'bg-accent text-white shadow-xs' : 'text-muted hover:text-fg',
+          'inline-flex h-6 items-center gap-1.5 rounded-[4px] px-2.5 text-[11px] font-medium transition-colors',
+          tool === 'select' ? 'bg-fg-strong text-bg' : 'text-muted hover:text-fg-strong',
         )}
       >
         <MousePointer size={12} /> Chọn
@@ -948,8 +948,8 @@
         onclick={() => (tool = 'cut')}
         title="Đặt đường cắt ngang chia ảnh màn hình dài (Phím C)"
         class={cx(
-          'inline-flex h-6.5 items-center gap-1.5 rounded-full px-2.5 text-[11.5px] font-medium transition-colors',
-          tool === 'cut' ? 'bg-accent text-white shadow-xs' : 'text-muted hover:text-fg',
+          'inline-flex h-6 items-center gap-1.5 rounded-[4px] px-2.5 text-[11px] font-medium transition-colors',
+          tool === 'cut' ? 'bg-fg-strong text-bg' : 'text-muted hover:text-fg-strong',
         )}
       >
         <Scissors size={12} /> Cắt trang

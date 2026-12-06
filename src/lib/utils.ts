@@ -1,4 +1,4 @@
-import type { Run, Screen, Task } from './types';
+import type { Run, Screen } from './types';
 
 export function formatKb(bytes?: number): string {
   return `${Math.max(1, Math.round((bytes || 0) / 1024))} KB`;
@@ -28,11 +28,6 @@ export function cx(...parts: (string | false | null | undefined)[]): string {
 
 export function screenSize(s?: Screen | null): string {
   return `${s?.meta?.width || '?'}×${s?.meta?.height || '?'}`;
-}
-
-export function lastRun(task?: Task | null): Run | undefined {
-  const runs = task?.runs || [];
-  return runs.length > 0 ? runs[runs.length - 1] : undefined;
 }
 
 export function runMetaText(run?: Run): string {

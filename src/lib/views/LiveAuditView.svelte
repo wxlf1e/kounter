@@ -10,12 +10,12 @@
     Eye,
     Flame,
     Globe,
+    Layers,
     MessageSquare,
     RefreshCw,
     SlidersHorizontal,
-    Sparkles,
     Upload,
-    Zap,
+    Wrench,
   } from '@lucide/svelte';
   import { api, taskFileUrl } from '../api';
   import {
@@ -39,7 +39,9 @@
   } from '../types';
   import { cx, errMessage, isImeComposing } from '../utils';
   import Button from '../components/ui/Button.svelte';
+  import ErrorBanner from '../components/ui/ErrorBanner.svelte';
   import Input from '../components/ui/Input.svelte';
+  import Select, { type SelectOption } from '../components/ui/Select.svelte';
 
   let { task }: { task: Task } = $props();
 
@@ -73,7 +75,6 @@
   let scanningCluster = $state(false);
   let capturingUrl = $state(false);
   let uploadingImage = $state(false);
-  let copyingPrompt = $state(false);
   let sendingAiFix = $state(false);
   let captureError = $state('');
 
@@ -607,7 +608,7 @@
           ? `Spec CSS ${res.clusterAudit.specScorePct.toFixed(0)}% · `
           : '';
       toasts.success(
-        `✅ Soi ngầm xong ${res.capturedCount}/${res.totalRequested} màn: ${scoreTxt}${cssErrs} lỗi CSS${dedupTxt}!`,
+        `Soi ngầm xong ${res.capturedCount}/${res.totalRequested} màn: ${scoreTxt}${cssErrs} lỗi CSS${dedupTxt}`,
         { category: 'figma', title: 'Soi ngầm cả cụm' },
       );
     } catch (err) {
@@ -800,6 +801,38 @@
     };
   }
 
+  function askInChat(): void {
+    const scopeName = isClusterView
+      ? `Cụm màn hình (${currentAudit?.screenCount ?? (task.screens ?? []).length} màn)`
+      : (activeScreen?.name ?? task.title);
+    const issues = selectedIssues.length > 0 ? selectedIssues : issueChecks;
+    const score =
+      currentAudit?.available && typeof currentAudit.specScorePct === 'number'
+        ? `${currentAudit.specScorePct}%`
+        : null;
+    const lines: string[] = [
+      `Mình đang soi Live CSS cho "${scopeName}"${score ? ` (độ khớp Figma: ${score})` : ''}:`,
+    ];
+    if (liveUrl.trim()) lines.push(`- URL đang soi: ${liveUrl.trim()}`);
+    if (issues.length > 0) {
+      lines.push(`- Các điểm lệch đang quan tâm (${Math.min(issues.length, 15)}/${issues.length}):`);
+      for (const item of issues.slice(0, 15)) {
+        lines.push(formatIssueLine(item));
+      }
+    } else {
+      lines.push('- Chưa có điểm lệch cụ thể được chọn; cần hỗ trợ kiểm tra CSS / spacing / token so với Figma.');
+    }
+    if (extraNote.trim()) lines.push(`- Ghi chú thêm: ${extraNote.trim()}`);
+    lines.push('', 'Hãy phân tích các điểm lệch trên, chỉ rõ file SCSS/HTML tương ứng và đề xuất cách chỉnh gọn nhất.');
+    ui.sendToAgentChat({
+      contextLabel: `Live CSS · ${isClusterView ? 'Cụm màn' : (activeScreen?.name ?? 'Audit')}`,
+      sourceTab: 'live',
+      mode: 'plan',
+      directChat: true,
+      prompt: lines.join('\n'),
+    });
+  }
+
   async function sendToAiFix(): Promise<void> {
     if (sendingAiFix) return;
     sendingAiFix = true;
@@ -816,29 +849,6 @@
       }
     } finally {
       sendingAiFix = false;
-    }
-  }
-
-  async function copyApprovedPrompt(): Promise<void> {
-    if (copyingPrompt) return;
-    copyingPrompt = true;
-    try {
-      const payload = buildFixPayload();
-      const isBatch = (payload.screenIds?.length ?? 0) > 1;
-      const endpoint = isBatch
-        ? `/api/tasks/${task.id}/visual-parity-batch-prompt`
-        : `/api/tasks/${task.id}/visual-parity-prompt`;
-      const res = await api<{ ok: boolean; prompt: string }>(endpoint, {
-        method: 'POST',
-        body: payload,
-      });
-      await copyText(res.prompt);
-      showMoreMenu = false;
-      toasts.success('Đã copy Prompt sửa CSS (kèm checklist đã tick)!', { category: 'antigravity' });
-    } catch (err) {
-      toasts.error(errMessage(err), { category: 'antigravity' });
-    } finally {
-      copyingPrompt = false;
     }
   }
 
@@ -865,7 +875,7 @@
   );
 </script>
 
-<div class="clay-card flex h-full min-h-0 flex-col overflow-hidden rounded-[22px]">
+<div class="flex h-full min-h-0 flex-col overflow-hidden bg-bg">
   <input
     bind:this={fileInputEl}
     type="file"
@@ -874,13 +884,9 @@
     onchange={handleFilePicked}
   />
 
-  <!-- ROW 1: CLEAN TOP COMMAND BAR -->
-  <header class="flex shrink-0 flex-wrap items-center justify-between gap-2.5 border-b border-line px-5 py-3">
-    <div class="flex min-w-0 items-center gap-2.5">
-      <span class="glass-orb-active flex size-8 shrink-0 items-center justify-center rounded-full">
-        <Columns2 size={15} aria-hidden="true" />
-      </span>
-      <h2 class="truncate text-[14.5px] font-semibold tracking-tight text-fg-strong">Kết quả Soi Live CSS</h2>
+  <!-- BAR 1: Single Flush Command Bar -->
+  <header class="flex h-11 shrink-0 items-center justify-between gap-2 border-b border-line px-3.5">
+    <div class="flex min-w-0 items-center gap-2">
       <button
         type="button"
         onclick={() => {
@@ -888,102 +894,110 @@
           else void refreshChromeStatus(false);
         }}
         title={chromeStatus?.source === 'main-chrome'
-          ? 'Đã nối Chrome chính (giữ nguyên đăng nhập & data) — bấm để kiểm tra lại'
-          : 'Bấm để xem hướng dẫn nối Chrome chính đã đăng nhập'}
-        class="inline-flex h-6.5 items-center gap-1.5 rounded-full border border-line bg-surface-2/80 px-2.5 text-[11px] font-medium text-fg transition-colors hover:border-line-strong"
+          ? 'Đã nối Chrome chính (giữ nguyên đăng nhập) — bấm để kiểm tra lại'
+          : 'Bấm để xem hướng dẫn nối Chrome chính'}
+        class="inline-flex h-7 shrink-0 items-center gap-1.5 rounded-md border border-line bg-surface px-2 text-[11px] font-medium text-fg transition-colors hover:border-line-strong hover:bg-surface-2"
       >
-        <span class={cx('size-1.5 rounded-full', chromeDotCls())}></span>
-        {chromeShortLabel()}
+        <Globe size={11.5} class={chromeStatus?.running ? 'text-success' : 'text-warning'} aria-hidden="true" />
+        <span>{chromeShortLabel()}</span>
       </button>
+
+      {#if activeScreen && !isClusterView}
+        {#if isHttpUrl(activeScreen.livePreviewUrl)}
+          <code class="hidden max-w-[320px] truncate font-mono text-[10.5px] text-muted @min-[860px]:inline" title={activeScreen.livePreviewUrl}>
+            {activeScreen.livePreviewUrl}
+          </code>
+        {:else if activeScreen.routeHint}
+          <code class="hidden max-w-[260px] truncate font-mono text-[10.5px] text-muted @min-[860px]:inline" title={activeScreen.routeHint}>
+            {activeScreen.routeHint}
+          </code>
+        {/if}
+      {/if}
     </div>
 
-    <div class="flex flex-wrap items-center gap-1.5">
+    <div class="flex shrink-0 items-center gap-1.5">
+      {#if canShowImage}
+        <button
+          type="button"
+          onclick={() => (showImageCompare = !showImageCompare)}
+          class={cx(
+            'inline-flex h-7 items-center gap-1 rounded-md border px-2 text-[11px] font-medium transition-colors',
+            showImageCompare
+              ? 'border-line-strong bg-surface-2 text-fg-strong'
+              : 'border-line bg-surface text-muted hover:text-fg-strong',
+          )}
+          title="Bật/tắt ảnh đối chiếu trực quan Figma ↔ Live"
+        >
+          <Eye size={11.5} aria-hidden="true" />
+          Ảnh
+        </button>
+      {/if}
+
+      {#if primaryRouteScreens.length > 0}
+        <Button
+          size="xs"
+          variant="secondary"
+          icon={Layers}
+          loading={scanningCluster}
+          onclick={scanCluster}
+          title="Soi ngầm toàn bộ màn chính qua tab nền"
+        >
+          {scanningCluster ? 'Đang soi…' : `Cả cụm (${primaryRouteScreens.length})`}
+        </Button>
+      {/if}
+
       <Button
         size="xs"
         variant="primary"
         icon={Camera}
         loading={scanningActive}
         onclick={() => scanOpenTab(true)}
-        title="Tự nhận diện màn hình / modal đang mở trên Chrome và soi toàn bộ CSS với Figma"
+        title="Tự nhận diện màn hình / modal đang mở trên Chrome và soi CSS với Figma"
       >
         {scanningActive ? 'Đang soi…' : 'Soi màn đang mở'}
       </Button>
-
-      {#if primaryRouteScreens.length > 0}
-        <Button
-          size="xs"
-          variant="secondary"
-          icon={Zap}
-          loading={scanningCluster}
-          onclick={scanCluster}
-          title="Chạy soi ngầm trên tab nền (không đổi tab bạn đang mở) qua tất cả các màn chính"
-        >
-          {scanningCluster ? 'Đang soi ngầm…' : `Soi ngầm cả cụm (${primaryRouteScreens.length})`}
-        </Button>
-      {/if}
-
-      {#if canShowImage}
-        <button
-          type="button"
-          onclick={() => (showImageCompare = !showImageCompare)}
-          class={cx(
-            'inline-flex h-7 items-center gap-1 rounded-full border px-2.5 text-[11px] font-medium transition-colors',
-            showImageCompare
-              ? 'border-accent/55 bg-accent-soft text-lavender'
-              : 'border-line bg-surface-2/80 text-muted hover:text-fg-strong',
-          )}
-          title="Bật/tắt ảnh đối chiếu trực quan Figma ↔ Live"
-        >
-          <Eye size={12} aria-hidden="true" />
-          Ảnh
-        </button>
-      {/if}
 
       <button
         type="button"
         onclick={() => (showMoreMenu = !showMoreMenu)}
         aria-label="Tùy chọn nâng cao"
-        title="Tùy chọn phụ (Copy Prompt, Soi URL, CSS Selector, đổi Chrome)"
+        title="Soi URL thủ công, CSS Selector, Tải ảnh, Cài Chrome"
         class={cx(
-          'flex size-7 items-center justify-center rounded-full border transition-colors',
+          'flex size-7 items-center justify-center rounded-md border transition-colors',
           showMoreMenu
-            ? 'border-accent/55 bg-accent-soft text-lavender'
-            : 'border-line bg-surface-2/80 text-muted hover:text-fg-strong',
+            ? 'border-line-strong bg-surface-2 text-fg-strong'
+            : 'border-line bg-surface text-muted hover:border-line-strong hover:text-fg-strong',
         )}
       >
-        <Ellipsis size={14} aria-hidden="true" />
+        <Ellipsis size={13} aria-hidden="true" />
       </button>
     </div>
   </header>
 
-  <!-- 1-LINE CHROME SETUP BAR (AUTO-HIDDEN ONCE MAIN CHROME IS CONNECTED) -->
+  <!-- 1-Line Chrome Setup Strip (only when disconnected or toggled) -->
   {#if (chromeStatus && !chromeStatus.running) || (showChromeGuide && chromeStatus?.source !== 'main-chrome')}
-    <div class="flex shrink-0 flex-wrap items-center justify-between gap-2 border-b border-warning/35 bg-warning-soft/30 px-5 py-2 text-[11.5px]">
+    <div class="flex shrink-0 flex-wrap items-center justify-between gap-2 border-b border-warning/35 bg-warning-soft/35 px-3.5 py-1.5 text-[11px]">
       <p class="min-w-0 flex-1 text-fg">
-        <b class="text-fg-strong">Nối Chrome chính đã đăng nhập (1 lần):</b>
-        Dán <code class="rounded bg-surface-2 px-1.5 py-0.5 font-mono text-[11px] text-lavender">{REMOTE_DEBUG_URL}</code>
-        lên Chrome → bật <b>Allow remote debugging</b> → bấm <b>Kiểm tra lại</b>.
+        Chưa nối Chrome: copy link <code class="rounded-[4px] bg-bg px-1.5 py-0.5 font-mono text-[10.5px] text-fg-strong">{REMOTE_DEBUG_URL}</code> dán vào thanh địa chỉ Chrome để bật kết nối, hoặc dùng nút <strong class="font-medium">Chrome riêng</strong>.
       </p>
       <div class="flex items-center gap-1.5">
-        <Button size="xs" variant="primary" icon={ClipboardCopy} onclick={copyRemoteDebugUrl}>
-          Copy link cài đặt
-        </Button>
+        <Button size="xs" variant="primary" icon={ClipboardCopy} onclick={copyRemoteDebugUrl}>Copy link</Button>
         <Button size="xs" variant="secondary" icon={RefreshCw} loading={checkingChrome} onclick={() => refreshChromeStatus(false)}>
           Kiểm tra lại
         </Button>
         {#if !chromeStatus?.running}
           <Button size="xs" variant="ghost" icon={Globe} loading={launchingChrome} onclick={launchKounterChrome}>
-            Mở Chrome riêng
+            Chrome riêng
           </Button>
         {/if}
       </div>
     </div>
   {/if}
 
-  <!-- COMPACT OVERFLOW MENU `⋯` -->
+  <!-- Collapsible Overflow Drawer (Manual URL / Selector / Tabs / Prompt) -->
   {#if showMoreMenu}
-    <div class="flex shrink-0 flex-col gap-2 border-b border-line bg-chrome/80 px-5 py-2.5 text-[11.5px]">
-      <div class="flex flex-wrap items-center gap-2">
+    <div class="flex shrink-0 flex-col gap-2 border-b border-line bg-surface/55 px-3.5 py-2.5 text-[11.5px]">
+      <div class="flex flex-wrap items-center gap-1.5">
         <div class="min-w-[200px] flex-1">
           <Input
             mono
@@ -1006,23 +1020,30 @@
           />
         </div>
         <Button size="xs" variant="secondary" icon={Camera} loading={capturingUrl} onclick={captureLiveByUrl}>
-          Soi URL này
+          Soi URL
         </Button>
         <Button size="xs" variant="ghost" icon={Upload} loading={uploadingImage} onclick={() => fileInputEl?.click()}>
-          Tải ảnh / Cmd+V
+          Tải ảnh / ⌘V
         </Button>
       </div>
 
       <div class="flex flex-wrap items-center justify-between gap-2 text-[11px]">
-        <div class="flex min-w-0 flex-1 items-center gap-2">
+        <div class="flex min-w-0 flex-1 items-center gap-1.5">
           {#if (chromeStatus?.tabs?.length ?? 0) > 0}
-            <select bind:value={selectedTabId} aria-label="Chọn tab Chrome" class="ctl h-6.5 max-w-sm flex-1 px-2 text-[11px]">
-              {#each chromeStatus?.tabs ?? [] as t (t.id)}
-                <option value={t.id}>{t.title || 'Tab'} — {t.url}</option>
-              {/each}
-            </select>
+            <Select
+              inputSize="xs"
+              class="max-w-sm flex-1"
+              minMenuWidth={280}
+              ariaLabel="Chọn tab Chrome"
+              bind:value={selectedTabId}
+              options={(chromeStatus?.tabs ?? []).map<SelectOption>((t) => ({
+                value: t.id,
+                label: t.title || 'Tab',
+                hint: t.url,
+              }))}
+            />
           {:else}
-            <span class="text-subtle">Tự động dùng tab nền ẩn khi soi URL/cả cụm</span>
+            <span class="text-muted">Tự dùng tab nền khi soi URL / cả cụm</span>
           {/if}
           {#if chromeStatus?.running}
             <Button size="xs" variant="ghost" icon={RefreshCw} loading={probingTabs} onclick={() => refreshChromeStatus(true)}>
@@ -1030,15 +1051,12 @@
             </Button>
           {/if}
         </div>
-        <div class="flex flex-wrap items-center gap-1.5">
-          <Button size="xs" variant="ghost" icon={ClipboardCopy} loading={copyingPrompt} onclick={copyApprovedPrompt}>
-            Copy Prompt
-          </Button>
+        <div class="flex flex-wrap items-center gap-1">
           <Button size="xs" variant="ghost" icon={ClipboardCopy} onclick={copyRemoteDebugUrl}>
-            Copy link Chrome chính
+            Link Chrome
           </Button>
           <Button size="xs" variant="ghost" icon={Globe} loading={launchingChrome} onclick={launchKounterChrome}>
-            Mở Chrome riêng
+            Chrome riêng
           </Button>
         </div>
       </div>
@@ -1046,440 +1064,333 @@
   {/if}
 
   {#if captureError}
-    <div role="alert" class="shrink-0 border-b border-danger/35 bg-danger-soft px-5 py-2 text-[11.5px] text-danger">
-      {captureError}
+    <div class="shrink-0 border-b border-line px-3.5 py-2">
+      <ErrorBanner compact error={captureError} area="Soi Live CSS" onretry={() => void scanOpenTab(true)} />
     </div>
   {/if}
 
-  <!-- ROW 2: PER-SCREEN RESULT TABS STRIP (Màn 1 | Màn 2 | Màn 3 | Màn 4 | Cả cụm | Modal/State) -->
+  <!-- BAR 2: Unified Screen Tabs + Compact Inline Score (Eliminates redundant Summary Strip!) -->
   {#if allScreens.length > 0}
-    <div class="flex shrink-0 items-center gap-1.5 overflow-x-auto border-b border-line bg-surface/55 px-4 py-2">
-      {#if auditedScreenCount >= 2 || auditByKey[CLUSTER_KEY]?.available}
-        {@const clScore = auditByKey[CLUSTER_KEY]?.specScorePct}
-        <button
-          type="button"
-          onclick={() => selectTab(CLUSTER_KEY)}
-          class={cx(
-            'inline-flex h-8 shrink-0 items-center gap-1.5 rounded-full border px-3 text-[11.5px] font-semibold whitespace-nowrap transition-colors',
-            isClusterView
-              ? 'glass-seg-active text-fg-strong'
-              : 'border-line bg-surface-2/65 text-muted hover:border-line-strong hover:text-fg-strong',
-          )}
-        >
-          <Zap size={12} aria-hidden="true" class="text-orchid" />
-          <span>Cả cụm ({auditByKey[CLUSTER_KEY]?.screenCount ?? auditedScreenCount})</span>
-          {#if typeof clScore === 'number'}
-            <span class={cx('rounded-full border px-1.5 py-0.25 font-mono text-[10px] font-bold', scorePillCls(clScore))}>
-              {clScore.toFixed(0)}%
-            </span>
-          {/if}
-        </button>
-      {/if}
-
-      {#each primaryScreens as scr, idx (scr.id)}
-        {@const isActive = !isClusterView && activeScreen?.id === scr.id}
-        {@const sc = screenTabScore(scr)}
-        <button
-          type="button"
-          onclick={() => selectTab(scr.id)}
-          title={scr.name}
-          class={cx(
-            'inline-flex h-8 shrink-0 items-center gap-1.5 rounded-full border px-3 text-[11.5px] whitespace-nowrap transition-colors',
-            isActive
-              ? 'glass-seg-active font-semibold text-fg-strong'
-              : 'border-line bg-surface-2/55 font-medium text-muted hover:border-line-strong hover:text-fg-strong',
-          )}
-        >
-          <span>Màn {idx + 1}: {shortScreenTitle(scr, idx)}</span>
-          {#if sc !== null}
-            <span class={cx('rounded-full border px-1.5 py-0.25 font-mono text-[10px] font-bold tabular-nums', scorePillCls(sc))}>
-              {sc.toFixed(1)}%
-            </span>
-          {:else}
-            <span class="rounded-full border border-line bg-surface-2 px-1.5 py-0.25 font-mono text-[9.5px] text-subtle">
-              Chưa soi
-            </span>
-          {/if}
-        </button>
-      {/each}
-
-      {#if isSecondaryActive && activeScreen}
-        {@const sc = screenTabScore(activeScreen)}
-        <span class="glass-seg-active inline-flex h-8 shrink-0 items-center gap-1.5 rounded-full border px-3 text-[11.5px] font-semibold whitespace-nowrap text-fg-strong">
-          <span>{activeScreen.stateLabel || activeScreen.componentName || activeScreen.name}</span>
-          {#if sc !== null}
-            <span class={cx('rounded-full border px-1.5 py-0.25 font-mono text-[10px] font-bold', scorePillCls(sc))}>
-              {sc.toFixed(1)}%
-            </span>
-          {/if}
-        </span>
-      {/if}
-
-      {#if secondaryFrames.length > 0}
-        <select
-          value={isSecondaryActive && activeScreen ? activeScreen.id : ''}
-          onchange={(e) => {
-            const v = e.currentTarget.value;
-            if (v) selectTab(v);
-          }}
-          aria-label="Chọn Modal hoặc Trạng thái con"
-          class="ctl ml-auto h-7.5 max-w-[210px] shrink-0 rounded-full px-2.5 text-[11px] text-muted"
-        >
-          <option value="">Modal / Trạng thái ({secondaryFrames.length}) ▾</option>
-          {#each secondaryFrames as sf (sf.id)}
-            <option value={sf.id}>
-              {sf.label}{typeof sf.score === 'number' ? ` (${sf.score.toFixed(0)}%)` : ''}
-            </option>
-          {/each}
-        </select>
-      {/if}
-    </div>
-  {/if}
-
-  <!-- ROW 3: FULL-HEIGHT SELF-CHECK CSS RESULTS BOARD -->
-  <div class="flex min-h-0 flex-1 flex-col overflow-y-auto bg-bg/45 px-5 py-4">
-    <!-- Selected Screen Summary Strip -->
-    {#if activeScreen && !isClusterView}
-      <div class="mb-3 flex flex-wrap items-center justify-between gap-2 rounded-[12px] border border-line/80 bg-surface/65 px-3.5 py-2">
-        <div class="flex min-w-0 flex-wrap items-center gap-2">
-          <span class="truncate text-[13px] font-semibold text-fg-strong">{activeScreen.name}</span>
-          {#if autoMatchedScreenId === activeScreen.id}
-            <span class="rounded-full border border-accent/40 bg-accent-soft px-2 py-0.25 text-[10px] font-medium text-lavender">
-              Tự khớp
-            </span>
-          {/if}
-          {#if isHttpUrl(activeScreen.livePreviewUrl)}
-            <code class="truncate rounded bg-surface-2 px-1.5 py-0.5 font-mono text-[10.5px] text-subtle">
-              {activeScreen.livePreviewUrl}
-            </code>
-          {:else if activeScreen.routeHint}
-            <code class="truncate rounded bg-surface-2 px-1.5 py-0.5 font-mono text-[10.5px] text-subtle">
-              {activeScreen.routeHint}
-            </code>
-          {/if}
-        </div>
-
-        <div class="flex items-center gap-1.5">
-          {#if activeSpecScore !== null}
-            <span class={cx('rounded-full border px-2.5 py-0.5 font-mono text-[11px] font-bold tabular-nums', scorePillCls(activeSpecScore))}>
-              Spec CSS {activeSpecScore.toFixed(1)}%
-            </span>
-          {/if}
-          {#if currentAudit?.available}
-            <span class="rounded-full border border-success/40 bg-success-soft/70 px-2 py-0.5 font-mono text-[11px] font-semibold text-success">
-              ✓ {currentAudit.okCount}
-            </span>
-            <span
-              class={cx(
-                'rounded-full border px-2 py-0.5 font-mono text-[11px] font-semibold',
-                (currentAudit.cssIssueCount ?? currentAudit.issueCount) > 0
-                  ? 'border-danger/45 bg-danger-soft text-danger'
-                  : 'border-success/40 bg-success-soft/70 text-success',
-              )}
-            >
-              ✕ {currentAudit.cssIssueCount ?? currentAudit.issueCount}
-            </span>
-          {/if}
-          <Button
-            size="xs"
-            variant="ghost"
-            icon={RefreshCw}
-            loading={capturingUrl || scanningActive}
-            onclick={rescanCurrentScreen}
-            title="Soi lại riêng màn hình này"
-          >
-            Soi lại
-          </Button>
-        </div>
-      </div>
-    {:else if isClusterView && currentAudit?.available}
-      <div class="mb-3 flex flex-wrap items-center justify-between gap-2 rounded-[12px] border border-accent/35 bg-accent-soft/15 px-3.5 py-2">
-        <div class="flex flex-wrap items-center gap-2">
-          <span class="text-[13px] font-semibold text-fg-strong">
-            Tổng hợp cả cụm ({currentAudit.screenCount} màn chính)
-          </span>
-          {#if (currentAudit.dedupSavedCount ?? 0) > 0}
-            <span class="rounded-full border border-success/40 bg-success-soft/65 px-2 py-0.25 text-[10.5px] font-medium text-success">
-              Đã gộp {currentAudit.dedupSavedCount} lỗi CSS trùng nhau
-            </span>
-          {/if}
-        </div>
-        <div class="flex items-center gap-1.5 font-mono text-[11px] font-semibold">
-          {#if activeSpecScore !== null}
-            <span class={cx('rounded-full border px-2.5 py-0.5 font-bold', scorePillCls(activeSpecScore))}>
-              Spec CSS {activeSpecScore.toFixed(1)}%
-            </span>
-          {/if}
-          <span class="rounded-full border border-success/40 bg-success-soft/70 px-2 py-0.5 text-success">
-            ✓ {currentAudit.okCount}
-          </span>
-          <span class="rounded-full border border-danger/45 bg-danger-soft px-2 py-0.5 text-danger">
-            ✕ {currentAudit.cssIssueCount ?? currentAudit.issueCount}
-          </span>
-        </div>
-      </div>
-    {/if}
-
-    <!-- Optional Visual Image Compare Drawer -->
-    {#if showImageCompare && canShowImage}
-      <div class="mb-4 flex flex-col gap-2.5 rounded-[14px] border border-line bg-surface/75 p-3">
-        <div class="flex items-center justify-between gap-2">
-          <div class="flex items-center gap-1 rounded-full border border-line bg-surface-2/85 p-0.5">
-            {#each [
-              { id: 'split' as const, label: 'Trượt', icon: SlidersHorizontal },
-              { id: 'side' as const, label: 'Song song', icon: Columns2 },
-              { id: 'diff' as const, label: 'Heatmap', icon: Flame },
-            ] as m (m.id)}
-              {@const IconComp = m.icon}
-              <button
-                type="button"
-                onclick={() => (imageMode = m.id)}
-                class={cx(
-                  'inline-flex h-6 items-center gap-1 rounded-full border px-2.5 text-[11px] font-medium transition-colors',
-                  imageMode === m.id ? 'glass-seg-active' : 'border-transparent text-muted hover:text-fg-strong',
-                )}
-              >
-                <IconComp size={11} aria-hidden="true" />
-                {m.label}
-              </button>
-            {/each}
-          </div>
+    <div class="flex h-10 shrink-0 items-center justify-between gap-2 border-b border-line bg-surface/40 px-3.5">
+      <div class="flex min-w-0 flex-1 items-center gap-1 overflow-x-auto">
+        {#if auditedScreenCount >= 2 || auditByKey[CLUSTER_KEY]?.available}
+          {@const clScore = auditByKey[CLUSTER_KEY]?.specScorePct}
           <button
             type="button"
-            onclick={() => (showImageCompare = false)}
-            class="text-[11px] text-muted transition-colors hover:text-fg-strong"
+            onclick={() => selectTab(CLUSTER_KEY)}
+            class={cx(
+              'inline-flex h-7 shrink-0 items-center gap-1.5 rounded-md border px-2.5 text-[11.5px] font-medium whitespace-nowrap transition-colors',
+              isClusterView
+                ? 'border-line-strong bg-fg-strong text-bg'
+                : 'border-transparent text-muted hover:bg-surface-2 hover:text-fg-strong',
+            )}
           >
-            Ẩn ảnh ✕
+            <span>Cả cụm ({auditByKey[CLUSTER_KEY]?.screenCount ?? auditedScreenCount})</span>
+            {#if typeof clScore === 'number'}
+              <span class="font-mono text-[10px] opacity-85 tabular-nums">{clScore.toFixed(0)}%</span>
+            {/if}
           </button>
-        </div>
+        {/if}
 
-        <div class="flex justify-center">
-          {#if imageMode === 'side'}
-            <div class="grid w-full grid-cols-1 gap-3 sm:grid-cols-2">
-              <img src={refUrl} alt="Figma gốc" class="mx-auto max-h-[34vh] rounded-lg border border-accent/35 object-contain" />
-              <img src={liveImgUrl} alt="Live App" class="mx-auto max-h-[34vh] rounded-lg border border-success/35 object-contain" />
-            </div>
-          {:else if imageMode === 'split'}
-            <div class="relative inline-block max-h-[36vh] max-w-full overflow-hidden rounded-lg border border-line-strong bg-black/40">
-              <img src={refUrl} alt="Figma gốc" class="block max-h-[36vh] max-w-full select-none object-contain" draggable="false" />
-              <div class="pointer-events-none absolute inset-0" style={`clip-path: inset(0 0 0 ${splitPct}%);`}>
-                <img src={liveImgUrl} alt="Live App" class="size-full select-none object-contain" draggable="false" />
-              </div>
-              <div class="pointer-events-none absolute top-0 bottom-0 w-[2px] bg-accent" style={`left: ${splitPct}%;`}></div>
-              <input
-                type="range"
-                min="0"
-                max="100"
-                bind:value={splitPct}
-                aria-label="Kéo so sánh ảnh"
-                class="absolute inset-0 h-full w-full cursor-ew-resize opacity-0"
-              />
-            </div>
-          {:else if diffLoading}
-            <p class="py-6 text-[12px] text-muted">Đang tạo Heatmap…</p>
-          {:else if diffResult}
-            <img src={diffResult.heatmapDataUrl} alt="Heatmap" class="max-h-[36vh] rounded-lg border border-danger/45 object-contain" />
-          {/if}
-        </div>
+        {#each primaryScreens as scr, idx (scr.id)}
+          {@const isActive = !isClusterView && activeScreen?.id === scr.id}
+          {@const sc = screenTabScore(scr)}
+          <button
+            type="button"
+            onclick={() => selectTab(scr.id)}
+            title={scr.name}
+            class={cx(
+              'inline-flex h-7 shrink-0 items-center gap-1.5 rounded-md border px-2.5 text-[11.5px] whitespace-nowrap transition-colors',
+              isActive
+                ? 'border-line-strong bg-surface-2 font-medium text-fg-strong'
+                : 'border-transparent text-muted hover:bg-surface-2/70 hover:text-fg-strong',
+            )}
+          >
+            <span>{shortScreenTitle(scr, idx)}</span>
+            {#if sc !== null}
+              <span class={cx('font-mono text-[10.5px] tabular-nums', sc >= 95 ? 'text-success' : sc >= 80 ? 'text-warning' : 'text-danger')}>
+                {sc.toFixed(0)}%
+              </span>
+            {:else}
+              <span class="font-mono text-[10px] opacity-55">—</span>
+            {/if}
+          </button>
+        {/each}
+
+        {#if secondaryFrames.length > 0}
+          <Select
+            inputSize="sm"
+            align="right"
+            minMenuWidth={220}
+            class="max-w-[200px] shrink-0"
+            ariaLabel="Chọn Modal hoặc Trạng thái con"
+            placeholder={`Modal / State (${secondaryFrames.length})`}
+            value={isSecondaryActive && activeScreen ? activeScreen.id : ''}
+            onvaluechange={(v) => {
+              if (v) selectTab(v);
+            }}
+            options={secondaryFrames.map<SelectOption>((sf) => ({
+              value: sf.id,
+              label: `${sf.label}${typeof sf.score === 'number' ? ` (${sf.score.toFixed(0)}%)` : ''}`,
+            }))}
+          />
+        {/if}
       </div>
-    {/if}
 
+      <!-- Inline Compact Score & Rescan (replaces heavy bordered Summary Strip) -->
+      <div class="flex shrink-0 items-center gap-2 text-[11px]">
+        {#if activeSpecScore !== null}
+          <span class={cx('font-mono font-medium tabular-nums', activeSpecScore >= 95 ? 'text-success' : activeSpecScore >= 80 ? 'text-warning' : 'text-danger')}>
+            Spec {activeSpecScore.toFixed(1)}%
+          </span>
+        {/if}
+        {#if isClusterView && (currentAudit?.dedupSavedCount ?? 0) > 0}
+          <span class="hidden text-[10.5px] text-muted sm:inline">gộp {currentAudit?.dedupSavedCount} trùng</span>
+        {:else if activeScreen && autoMatchedScreenId === activeScreen.id}
+          <span class="hidden text-[10.5px] text-muted sm:inline">tự khớp</span>
+        {/if}
+        {#if activeScreen && !isClusterView}
+          <button
+            type="button"
+            disabled={capturingUrl || scanningActive}
+            onclick={rescanCurrentScreen}
+            title="Soi lại riêng màn hình này"
+            class="inline-flex h-6.5 items-center gap-1 rounded-[4px] border border-line bg-bg px-2 text-[10.5px] text-muted transition-colors hover:border-line-strong hover:text-fg-strong disabled:opacity-45"
+          >
+            <RefreshCw size={10.5} class={capturingUrl || scanningActive ? 'animate-spin' : ''} aria-hidden="true" />
+            Soi lại
+          </button>
+        {/if}
+      </div>
+    </div>
+  {/if}
+
+  <!-- Optional Flush Visual Image Compare Pane -->
+  {#if showImageCompare && canShowImage}
+    <div class="shrink-0 border-b border-line bg-surface/35 px-4 py-3">
+      <div class="mb-2.5 flex items-center justify-between gap-2">
+        <div class="inline-flex rounded-md border border-line bg-bg p-0.5">
+          {#each [
+            { id: 'split' as const, label: 'Trượt', icon: SlidersHorizontal },
+            { id: 'side' as const, label: 'Song song', icon: Columns2 },
+            { id: 'diff' as const, label: 'Heatmap', icon: Flame },
+          ] as m (m.id)}
+            {@const IconComp = m.icon}
+            <button
+              type="button"
+              onclick={() => (imageMode = m.id)}
+              class={cx(
+                'inline-flex h-6 items-center gap-1 rounded-[4px] px-2 text-[11px] font-medium transition-colors',
+                imageMode === m.id ? 'bg-fg-strong text-bg' : 'text-muted hover:text-fg-strong',
+              )}
+            >
+              <IconComp size={11} aria-hidden="true" />
+              {m.label}
+            </button>
+          {/each}
+        </div>
+        <span class="text-[10.5px] text-muted">Figma ↔ Live App</span>
+      </div>
+
+      <div class="flex justify-center">
+        {#if imageMode === 'side'}
+          <div class="grid w-full grid-cols-1 gap-3 sm:grid-cols-2">
+            <img src={refUrl} alt="Figma gốc" class="mx-auto max-h-[32vh] rounded-[4px] border border-line object-contain" />
+            <img src={liveImgUrl} alt="Live App" class="mx-auto max-h-[32vh] rounded-[4px] border border-line object-contain" />
+          </div>
+        {:else if imageMode === 'split'}
+          <div class="relative inline-block max-h-[34vh] max-w-full overflow-hidden rounded-[4px] border border-line-strong bg-black/40">
+            <img src={refUrl} alt="Figma gốc" class="block max-h-[34vh] max-w-full select-none object-contain" draggable="false" />
+            <div class="pointer-events-none absolute inset-0" style={`clip-path: inset(0 0 0 ${splitPct}%);`}>
+              <img src={liveImgUrl} alt="Live App" class="size-full select-none object-contain" draggable="false" />
+            </div>
+            <div class="pointer-events-none absolute top-0 bottom-0 w-[2px] bg-fg-strong" style={`left: ${splitPct}%;`}></div>
+            <input
+              type="range"
+              min="0"
+              max="100"
+              bind:value={splitPct}
+              aria-label="Kéo so sánh ảnh"
+              class="absolute inset-0 h-full w-full cursor-ew-resize opacity-0"
+            />
+          </div>
+        {:else if diffLoading}
+          <p class="py-5 text-[11.5px] text-muted">Đang tạo Heatmap…</p>
+        {:else if diffResult}
+          <img src={diffResult.heatmapDataUrl} alt="Heatmap" class="max-h-[34vh] rounded-[4px] border border-danger/45 object-contain" />
+        {/if}
+      </div>
+    </div>
+  {/if}
+
+  <!-- MAIN CONTENT: Full-Height Flat Issue Rows -->
+  <div class="flex min-h-0 flex-1 flex-col overflow-y-auto">
     {#if allScreens.length === 0}
-      <div class="flex flex-1 items-center justify-center text-[13px] text-muted">
+      <div class="flex flex-1 items-center justify-center p-6 text-[12.5px] text-muted">
         Feature này chưa có màn hình Figma nào để soi.
       </div>
     {:else if auditLoading}
-      <div class="flex flex-1 items-center justify-center text-[12.5px] text-muted">
-        Đang tải bảng đối chiếu CSS (Font, Size, Padding/Gap, Màu, Border, Radius & Box-Shadow)…
+      <div class="flex flex-1 items-center justify-center p-6 text-[12px] text-muted">
+        Đang đối chiếu CSS (Font, Size, Padding, Màu, Border, Radius, Shadow)…
       </div>
     {:else if !currentAudit?.available}
-      <div class="mx-auto my-auto flex max-w-lg flex-col items-center gap-4 rounded-[16px] border border-dashed border-line-strong bg-surface/55 p-7 text-center">
-        <span class="flex size-12 items-center justify-center rounded-full border border-accent/35 bg-accent-soft text-orchid">
-          <Camera size={22} aria-hidden="true" />
-        </span>
-        <div class="space-y-1.5">
-          <p class="text-[14.5px] font-semibold text-fg-strong">Màn hình này chưa có kết quả Soi Live</p>
-          <p class="text-[12px] leading-relaxed text-muted">
-            {#if currentAudit?.error}
-              {currentAudit.error}
-            {:else}
-              Bấm <b class="text-fg-strong">Soi ngầm cả cụm</b> để Kounter tự quét tất cả màn chính trên tab nền, hoặc mở đúng màn/modal trên Chrome rồi bấm <b class="text-fg-strong">Soi màn đang mở</b>.
-            {/if}
-          </p>
-        </div>
-        <div class="flex flex-wrap justify-center gap-2">
-          {#if chromeStatus?.running}
-            {#if primaryRouteScreens.length > 0}
-              <Button size="sm" variant="primary" icon={Zap} loading={scanningCluster} onclick={scanCluster}>
-                Soi ngầm cả cụm ({primaryRouteScreens.length} màn)
-              </Button>
-            {/if}
-            <Button size="sm" variant="secondary" icon={Camera} loading={scanningActive} onclick={() => scanOpenTab(true)}>
-              Soi màn đang mở
-            </Button>
-          {:else}
-            <Button size="sm" variant="primary" icon={ClipboardCopy} onclick={copyRemoteDebugUrl}>
-              Copy link kết nối Chrome chính
-            </Button>
-            <Button size="sm" variant="secondary" icon={Globe} loading={launchingChrome} onclick={launchKounterChrome}>
-              Hoặc mở Chrome riêng
-            </Button>
-          {/if}
-        </div>
+      <div class="mx-auto my-auto flex max-w-md flex-col items-center gap-3 p-8 text-center">
+        {#if currentAudit?.error}
+          <ErrorBanner
+            class="w-full text-left"
+            error={currentAudit.error}
+            area="Soi Live CSS"
+            onretry={rescanCurrentScreen}
+          />
+        {:else}
+          <Camera size={22} class="text-muted" aria-hidden="true" />
+          <div class="space-y-1">
+            <p class="text-[13.5px] font-medium text-fg-strong">Màn hình này chưa có kết quả Soi Live</p>
+            <p class="text-[12px] leading-relaxed text-muted">
+              Mở đúng màn hình hoặc modal trên Chrome rồi bấm Soi màn đang mở, hoặc chạy Soi cả cụm.
+            </p>
+          </div>
+        {/if}
       </div>
     {:else}
-      <!-- FULL-WIDTH SELF-CHECK CSS LIST -->
-      <div class="flex flex-col gap-3">
-        <!-- 1-ROW DIMENSION FILTER BAR -->
-        <div class="flex flex-wrap items-center justify-between gap-2">
-          <div class="flex flex-wrap items-center gap-1.5">
+      <!-- Compact 1-Line Dimension Filter Strip -->
+      <div class="flex shrink-0 flex-wrap items-center justify-between gap-2 border-b border-line px-4 py-2">
+        <div class="flex flex-wrap items-center gap-1">
+          <button
+            type="button"
+            onclick={() => (dimFilter = 'all')}
+            class={cx(
+              'rounded-[4px] border px-2 py-0.5 text-[11px] font-medium transition-colors',
+              dimFilter === 'all'
+                ? 'border-line-strong bg-fg-strong text-bg'
+                : 'border-transparent text-muted hover:bg-surface-2 hover:text-fg-strong',
+            )}
+          >
+            Tất cả ({issueChecks.length})
+          </button>
+          {#each dimensionChips as dc (dc.id)}
             <button
               type="button"
-              onclick={() => (dimFilter = 'all')}
+              onclick={() => (dimFilter = dimFilter === dc.id ? 'all' : dc.id)}
               class={cx(
-                'rounded-full border px-2.5 py-0.5 text-[11px] font-semibold transition-colors',
-                dimFilter === 'all'
-                  ? 'border-accent bg-accent-soft text-fg-strong'
-                  : 'border-line bg-surface-2/70 text-muted hover:text-fg-strong',
+                'inline-flex items-center gap-1 rounded-[4px] border px-2 py-0.5 font-mono text-[10.5px] transition-colors',
+                dimFilter === dc.id
+                  ? 'border-line-strong bg-fg-strong text-bg'
+                  : dc.failed > 0
+                    ? 'border-line bg-surface text-fg hover:border-line-strong'
+                    : 'border-transparent text-muted/75 hover:text-fg-strong',
               )}
             >
-              Tất cả ({issueChecks.length})
+              <span>{dc.label}</span>
+              <span class={dimFilter === dc.id ? 'opacity-85' : dc.failed > 0 ? 'text-danger' : 'text-success'}>
+                {dc.failed > 0 ? dc.failed : '✓'}
+              </span>
             </button>
-            {#each dimensionChips as dc (dc.id)}
-              <button
-                type="button"
-                onclick={() => (dimFilter = dimFilter === dc.id ? 'all' : dc.id)}
-                class={cx(
-                  'inline-flex items-center gap-1 rounded-full border px-2.5 py-0.5 font-mono text-[10.5px] font-semibold transition-colors',
-                  dimChipCls(dimFilter === dc.id, dc.failed),
-                )}
-              >
-                <span>{dc.label}</span>
-                <span>{dc.failed > 0 ? `✕${dc.failed}` : '✓'}</span>
-              </button>
-            {/each}
-          </div>
-
-          {#if issueChecks.length > 0}
-            <button
-              type="button"
-              onclick={toggleAllIssues}
-              class="text-[11px] font-medium text-lavender transition-colors hover:underline"
-            >
-              {selectedCount === issueChecks.length ? 'Bỏ chọn tất cả' : 'Chọn tất cả'}
-            </button>
-          {/if}
+          {/each}
         </div>
 
-        <!-- MISMATCH ROWS -->
-        {#if issueChecks.length === 0}
-          <div class="flex items-center gap-3 rounded-[12px] border border-success/40 bg-success-soft/20 px-4 py-3.5 text-success">
-            <CheckCircle2 size={18} aria-hidden="true" class="shrink-0" />
-            <div class="text-[12.5px]">
-              <p class="font-semibold">Chuẩn 100% Figma Spec!</p>
-              <p class="text-[11.5px] text-fg">
-                Không phát hiện sai lệch về Font, Size, Padding/Gap, Màu sắc, Border, Radius hay Box-Shadow.
-              </p>
-            </div>
-          </div>
-        {:else if filteredIssueChecks.length === 0}
-          <div class="rounded-[12px] border border-success/35 bg-success-soft/15 px-4 py-3 text-[12px] text-success">
-            Nhóm thuộc tính này đã chuẩn 100% Figma!
-          </div>
-        {:else}
-          <div class="flex flex-col gap-1.5">
-            {#each filteredIssueChecks as item (item.id)}
-              {@const isChecked = Boolean(activeCheckedMap[item.id])}
-              <label
-                class={cx(
-                  'flex cursor-pointer items-start gap-3 rounded-[11px] border px-3.5 py-2.5 transition-colors',
-                  isChecked
-                    ? 'border-danger/35 bg-surface/90 text-fg-strong'
-                    : 'border-line/70 bg-surface/40 text-muted opacity-65 hover:opacity-100',
-                )}
-              >
-                <input
-                  type="checkbox"
-                  checked={isChecked}
-                  onchange={() => toggleIssueCheck(item.id)}
-                  class="mt-0.5 size-4 shrink-0 accent-accent"
-                />
-                <div class="min-w-0 flex-1">
-                  <div class="flex flex-wrap items-center gap-2">
-                    <span
-                      class={cx(
-                        'rounded-full border px-2 py-0.25 text-[10px] font-semibold',
-                        categoryPillCls(item.category),
-                      )}
-                    >
-                      {categoryTag(item.category)}
-                    </span>
-                    <span class="text-[12.5px] font-semibold text-fg-strong">{item.label}</span>
-                    {#if item.selector}
-                      <code class="rounded bg-surface-2 px-1.5 py-0.25 font-mono text-[10.5px] text-subtle">
-                        {item.selector}
-                      </code>
-                    {/if}
-                    {#if item.screenNames && item.screenNames.length > 1}
-                      <span
-                        class="rounded-full border border-accent/35 bg-accent-soft/60 px-2 py-0.25 text-[10px] font-medium text-lavender"
-                        title={item.screenNames.join(', ')}
-                      >
-                        ở {item.screenNames.length} màn
-                      </span>
-                    {:else if isClusterView && item.screenNames && item.screenNames.length === 1}
-                      <span class="text-[10.5px] text-subtle">· {item.screenNames[0]}</span>
-                    {/if}
-                  </div>
-                  <p class="mt-1 break-words font-mono text-[11.5px] leading-relaxed text-muted">
-                    {item.detail}
-                  </p>
-                </div>
-              </label>
-            {/each}
-          </div>
-        {/if}
-
-        <!-- COLLAPSED OK SECTION -->
-        {#if okChecks.length > 0}
-          <div class="rounded-[11px] border border-success/30 bg-success-soft/10">
-            <button
-              type="button"
-              onclick={() => (showOkChecks = !showOkChecks)}
-              class="flex w-full items-center justify-between gap-2 px-3.5 py-2 text-left text-[12px] font-semibold text-success"
-            >
-              <span class="flex items-center gap-2">
-                <CheckCircle2 size={14} aria-hidden="true" />
-                {okChecks.length} mục đã chuẩn 100% Figma
-              </span>
-              {#if showOkChecks}
-                <ChevronDown size={14} aria-hidden="true" />
-              {:else}
-                <ChevronRight size={14} aria-hidden="true" />
-              {/if}
-            </button>
-
-            {#if showOkChecks}
-              <div class="grid grid-cols-1 gap-1.5 border-t border-success/20 p-3 sm:grid-cols-2">
-                {#each okChecks as okItem (okItem.id)}
-                  <div class="flex items-center justify-between gap-2 rounded-[8px] bg-surface/75 px-2.5 py-1.5 text-[11px]">
-                    <span class="truncate font-medium text-fg">{okItem.label}</span>
-                    <span class="shrink-0 font-mono text-[10px] text-success">{okItem.detail}</span>
-                  </div>
-                {/each}
-              </div>
-            {/if}
-          </div>
+        {#if issueChecks.length > 0}
+          <button
+            type="button"
+            onclick={toggleAllIssues}
+            class="text-[11px] text-muted transition-colors hover:text-fg-strong hover:underline"
+          >
+            {selectedCount === issueChecks.length ? 'Bỏ chọn tất cả' : 'Chọn tất cả'}
+          </button>
         {/if}
       </div>
+
+      <!-- Flat Hairline-Divided Issue Rows -->
+      {#if issueChecks.length === 0}
+        <div class="flex items-center gap-2.5 border-b border-line bg-success-soft/20 px-4 py-3.5 text-success">
+          <CheckCircle2 size={16} aria-hidden="true" class="shrink-0" />
+          <div class="text-[12px]">
+            <span class="font-medium">Chuẩn 100% Figma Spec</span>
+            <span class="ml-1.5 text-muted">— không có sai lệch Font, Size, Padding, Màu, Border, Radius hay Shadow.</span>
+          </div>
+        </div>
+      {:else if filteredIssueChecks.length === 0}
+        <div class="px-4 py-4 text-[12px] text-success">
+          Nhóm thuộc tính này đã đạt chuẩn Figma.
+        </div>
+      {:else}
+        <div class="divide-y divide-line">
+          {#each filteredIssueChecks as item (item.id)}
+            {@const isChecked = Boolean(activeCheckedMap[item.id])}
+            <label
+              class={cx(
+                'flex cursor-pointer items-start gap-3 px-4 py-2.5 transition-colors hover:bg-surface/60',
+                isChecked ? 'bg-bg text-fg-strong' : 'opacity-55 hover:opacity-90',
+              )}
+            >
+              <input
+                type="checkbox"
+                checked={isChecked}
+                onchange={() => toggleIssueCheck(item.id)}
+                class="mt-0.5 size-3.5 shrink-0 accent-fg-strong"
+              />
+              <div class="min-w-0 flex-1">
+                <div class="flex flex-wrap items-center gap-2">
+                  <span class="rounded-[4px] border border-line bg-surface px-1.5 py-px font-mono text-[10px] text-muted">
+                    {categoryTag(item.category)}
+                  </span>
+                  <span class="text-[12.5px] font-medium text-fg-strong">{item.label}</span>
+                  {#if item.selector}
+                    <code class="font-mono text-[10.5px] text-muted">{item.selector}</code>
+                  {/if}
+                  {#if item.screenNames && item.screenNames.length > 1}
+                    <span class="font-mono text-[10px] text-muted" title={item.screenNames.join(', ')}>
+                      · {item.screenNames.length} màn
+                    </span>
+                  {:else if isClusterView && item.screenNames && item.screenNames.length === 1}
+                    <span class="text-[10.5px] text-muted">· {item.screenNames[0]}</span>
+                  {/if}
+                </div>
+                <p class="mt-0.5 break-words font-mono text-[11px] leading-relaxed text-muted">
+                  {item.detail}
+                </p>
+              </div>
+            </label>
+          {/each}
+        </div>
+      {/if}
+
+      <!-- Collapsed OK Section -->
+      {#if okChecks.length > 0}
+        <div class="border-t border-line bg-surface/25">
+          <button
+            type="button"
+            onclick={() => (showOkChecks = !showOkChecks)}
+            class="flex w-full items-center justify-between gap-2 px-4 py-2 text-left text-[11.5px] font-medium text-success transition-colors hover:bg-surface/60"
+          >
+            <span class="flex items-center gap-1.5">
+              <CheckCircle2 size={13} aria-hidden="true" />
+              {okChecks.length} mục đã chuẩn Figma
+            </span>
+            {#if showOkChecks}
+              <ChevronDown size={13} aria-hidden="true" />
+            {:else}
+              <ChevronRight size={13} aria-hidden="true" />
+            {/if}
+          </button>
+
+          {#if showOkChecks}
+            <div class="grid grid-cols-1 gap-x-4 gap-y-1 border-t border-line px-4 py-2.5 sm:grid-cols-2">
+              {#each okChecks as okItem (okItem.id)}
+                <div class="flex items-center justify-between gap-2 py-0.5 text-[11px]">
+                  <span class="truncate text-fg">{okItem.label}</span>
+                  <span class="shrink-0 font-mono text-[10px] text-success">{okItem.detail}</span>
+                </div>
+              {/each}
+            </div>
+          {/if}
+        </div>
+      {/if}
     {/if}
   </div>
 
-  <!-- ROW 4: STICKY ACTION FOOTER -->
-  <footer class="flex shrink-0 items-center gap-2.5 border-t border-line bg-chrome/75 px-5 py-3">
-    <span class="flex size-7 shrink-0 items-center justify-center rounded-full border border-accent/35 bg-accent-soft text-orchid">
-      <MessageSquare size={12.5} aria-hidden="true" />
-    </span>
+  <!-- STICKY ACTION FOOTER -->
+  <footer class="flex shrink-0 items-center gap-2 border-t border-line bg-surface/40 px-3.5 py-2.5">
     <div class="min-w-0 flex-1">
       <Input
         inputSize="sm"
@@ -1492,12 +1403,21 @@
     </div>
     <Button
       size="sm"
+      variant="outline"
+      icon={MessageSquare}
+      onclick={askInChat}
+      title="Đưa danh sách lỗi Live CSS sang Antigravity Chat để phân tích hoặc trao đổi trước khi sửa"
+    >
+      Hỏi Chat
+    </Button>
+    <Button
+      size="sm"
       variant="primary"
-      icon={Sparkles}
+      icon={Wrench}
       loading={sendingAiFix}
       disabled={!canSendFix}
       onclick={sendToAiFix}
-      title="Gửi đúng danh sách lỗi CSS bạn đã tick cho Antigravity tự sửa trực tiếp trong code"
+      title="Gửi đúng danh sách lỗi CSS đã tick cho Antigravity tự sửa trong code"
     >
       {fixButtonLabel()}
     </Button>

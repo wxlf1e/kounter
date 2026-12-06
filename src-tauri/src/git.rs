@@ -42,6 +42,17 @@ fn exec_git(args: &[&str], cwd: &Path) -> Result<String, String> {
     exec_capture("git", &full, cwd)
 }
 
+/// `git stash` must NOT run with `--literal-pathspecs`: git then silently skips untracked files on
+/// `stash push -u` (they would leak onto the target branch) and fails to restore them on `stash pop`.
+fn exec_git_stash(args: &[&str], cwd: &Path) -> Result<String, String> {
+    let mut full: Vec<&str> = Vec::with_capacity(args.len() + 3);
+    full.push("-c");
+    full.push("core.quotepath=false");
+    full.push("stash");
+    full.extend_from_slice(args);
+    exec_capture("git", &full, cwd)
+}
+
 /// Returns `{ currentBranch, branches }` (max 25, newest first) for the given repository.
 pub fn get_git_branches_info(repo_path: &str) -> Value {
     let empty = json!({ "currentBranch": "", "branches": [] });
@@ -156,17 +167,14 @@ fn stat_sig(path: &Path) -> String {
     }
 }
 
-/// Ultra-fast `.git` metadata fingerprint (~30µs, 0 subprocesses when `include_worktree == false`).
-/// Detects commits, amends, checkouts, rebases, resets, staging, pushes, and fetches immediately.
-/// When `include_worktree == true`, also mixes in `git status --porcelain` so unstaged IDE edits
-/// update the working-tree node in real time.
-pub fn compute_repo_git_fingerprint(repo_path: &str, include_worktree: bool) -> String {
+/// Single-pass `.git` metadata & optional working-tree fingerprint so the watcher never stats `.git` twice.
+pub fn compute_repo_git_fingerprints(repo_path: &str, include_worktree: bool) -> (String, String) {
     if repo_path.is_empty() {
-        return String::new();
+        return (String::new(), String::new());
     }
     let repo = Path::new(repo_path);
     let Some(git_dir) = resolve_git_dir(repo) else {
-        return String::new();
+        return (String::new(), String::new());
     };
     let head_path = git_dir.join("HEAD");
     let head_content = std::fs::read_to_string(&head_path)
@@ -174,7 +182,7 @@ pub fn compute_repo_git_fingerprint(repo_path: &str, include_worktree: bool) -> 
         .trim()
         .to_string();
 
-    let mut parts: Vec<String> = Vec::with_capacity(8);
+    let mut parts: Vec<String> = Vec::with_capacity(9);
     parts.push(head_content.clone());
     parts.push(stat_sig(&head_path));
     parts.push(stat_sig(&git_dir.join("logs").join("HEAD")));
@@ -188,18 +196,25 @@ pub fn compute_repo_git_fingerprint(repo_path: &str, include_worktree: bool) -> 
         }
     }
 
-    if include_worktree {
-        let wt = exec_git(&["status", "--porcelain"], repo).unwrap_or_default();
-        // Compact FNV-1a 64-bit digest of working-tree status lines
-        let mut h: u64 = 0xcbf29ce484222325;
-        for b in wt.as_bytes() {
-            h ^= *b as u64;
-            h = h.wrapping_mul(0x100000001b3);
-        }
-        parts.push(format!("wt:{h:016x}"));
+    let meta_fp = parts.join("|");
+    if !include_worktree {
+        return (meta_fp, String::new());
     }
 
-    parts.join("|")
+    let wt = exec_git(&["status", "--porcelain"], repo).unwrap_or_default();
+    let mut h: u64 = 0xcbf29ce484222325;
+    for b in wt.as_bytes() {
+        h ^= *b as u64;
+        h = h.wrapping_mul(0x100000001b3);
+    }
+    let full_fp = format!("{meta_fp}|wt:{h:016x}");
+    (meta_fp, full_fp)
+}
+
+/// Ultra-fast `.git` metadata fingerprint (~30µs, 0 subprocesses when `include_worktree == false`).
+pub fn compute_repo_git_fingerprint(repo_path: &str, include_worktree: bool) -> String {
+    let (meta_fp, full_fp) = compute_repo_git_fingerprints(repo_path, include_worktree);
+    if include_worktree { full_fp } else { meta_fp }
 }
 
 fn parse_ref_decorations(raw: &str, current_branch: &str) -> Vec<Value> {
@@ -249,37 +264,135 @@ fn normalize_porcelain_status(xy: &str) -> &'static str {
 /// Returns VS Code / Antigravity-style interactive Git Graph snapshot for the current branch:
 /// working tree changes, branch commits (with per-commit changed files), outgoing status,
 /// detected clean base ref, and live fingerprint.
+const RASTER_IMAGE_EXTS: &[&str] = &[".png", ".jpg", ".jpeg", ".webp", ".gif", ".ico", ".bmp"];
+
+fn is_raster_image_path(path: &str) -> bool {
+    let lower = path.trim().to_ascii_lowercase();
+    RASTER_IMAGE_EXTS.iter().any(|ext| lower.ends_with(ext))
+}
+
+fn raster_file_size_bytes(repo: &Path, status: &str, rel_path: &str) -> Option<u64> {
+    if status.eq_ignore_ascii_case("D") || !is_raster_image_path(rel_path) {
+        return None;
+    }
+    let clean = rel_path.trim_start_matches("./");
+    if clean.is_empty() {
+        return None;
+    }
+    std::fs::metadata(repo.join(clean)).ok().map(|m| m.len())
+}
+
+/// Returns the active branch name (`HEAD` if detached, or empty on invalid repos).
+pub fn current_branch_name(repo_path: &str) -> String {
+    if repo_path.is_empty() || !Path::new(repo_path).exists() {
+        return String::new();
+    }
+    exec_git(&["rev-parse", "--abbrev-ref", "HEAD"], Path::new(repo_path))
+        .map(|s| s.trim().to_string())
+        .unwrap_or_default()
+}
+
+/// Returns true if `sha` is an existing commit reachable from current `HEAD`.
+pub fn is_ancestor_of_head(repo_path: &str, sha: &str) -> bool {
+    let clean_sha = sha.trim();
+    if repo_path.is_empty() || clean_sha.is_empty() || !Path::new(repo_path).exists() {
+        return false;
+    }
+    exec_git(&["merge-base", "--is-ancestor", clean_sha, "HEAD"], Path::new(repo_path)).is_ok()
+}
+
+/// Resolves the newest commit among `selected_commits` along `--first-parent HEAD`
+/// so per-branch VDI checkpoints only advance to what was actually packed.
+pub fn resolve_newest_selected_commit(
+    repo_path: &str,
+    selected_commits: &[String],
+    include_working_tree: bool,
+) -> String {
+    if repo_path.is_empty() || !Path::new(repo_path).exists() {
+        return String::new();
+    }
+    let cwd = Path::new(repo_path);
+    let head = exec_git(&["rev-parse", "HEAD"], cwd)
+        .map(|s| s.trim().to_string())
+        .unwrap_or_default();
+    if head.is_empty() {
+        return String::new();
+    }
+    if include_working_tree
+        || selected_commits.is_empty()
+        || selected_commits.iter().any(|s| s.trim() == head)
+    {
+        return head;
+    }
+    let picked: HashSet<&str> = selected_commits.iter().map(|s| s.trim()).collect();
+    if let Ok(log_out) = exec_git(&["rev-list", "--first-parent", "-n", "150", "HEAD"], cwd) {
+        for line in log_out.lines() {
+            let sha = line.trim();
+            if picked.contains(sha) {
+                return sha.to_string();
+            }
+        }
+    }
+    selected_commits
+        .first()
+        .map(|s| s.trim().to_string())
+        .unwrap_or(head)
+}
+
+/// Fast interactive Git graph snapshot for the VDI commit tree picker.
 pub fn get_git_graph_info(
     repo_path: &str,
     explicit_base: &str,
     limit: usize,
     last_packed_sha: &str,
 ) -> Value {
-    let empty = json!({
-        "ok": false,
-        "error": "Khong tim thay git repository hop le.",
-        "currentBranch": "",
-        "headSha": "",
-        "headShort": "",
-        "upstreamBranch": "",
-        "baseRef": "",
-        "baseSha": "",
-        "baseShort": "",
-        "outgoingCount": 0,
-        "branchCommitCount": 0,
-        "hasMore": false,
-        "workingTree": { "clean": true, "dirtyCount": 0, "untrackedCount": 0, "files": [] },
-        "commits": [],
-        "fingerprint": "",
-        "preflight": get_git_preflight_info(repo_path),
-    });
+    get_git_graph_info_with_meta(repo_path, explicit_base, limit, last_packed_sha, "")
+}
+
+/// Interactive Git graph snapshot including per-branch checkpoint timestamp & raster image sizes.
+pub fn get_git_graph_info_with_meta(
+    repo_path: &str,
+    explicit_base: &str,
+    limit: usize,
+    last_packed_sha: &str,
+    last_packed_at: &str,
+) -> Value {
+    let empty = || {
+        json!({
+            "ok": false,
+            "error": "Khong tim thay git repository hop le.",
+            "currentBranch": "",
+            "headSha": "",
+            "headShort": "",
+            "upstreamBranch": "",
+            "baseRef": "",
+            "baseSha": "",
+            "baseShort": "",
+            "lastPackedSha": "",
+            "lastPackedAt": "",
+            "outgoingCount": 0,
+            "branchCommitCount": 0,
+            "hasMore": false,
+            "workingTree": { "clean": true, "dirtyCount": 0, "untrackedCount": 0, "files": [] },
+            "commits": [],
+            "fingerprint": "",
+            "preflight": {
+                "ok": false,
+                "currentBranch": "",
+                "headShort": "",
+                "dirtyCount": 0,
+                "untrackedCount": 0,
+                "clean": true,
+            },
+        })
+    };
 
     if repo_path.is_empty() || !Path::new(repo_path).exists() {
-        return empty;
+        return empty();
     }
     let cwd = Path::new(repo_path);
     let Ok(current_branch_raw) = exec_git(&["rev-parse", "--abbrev-ref", "HEAD"], cwd) else {
-        return empty;
+        return empty();
     };
     let current_branch = current_branch_raw.trim().to_string();
     let head_sha = exec_git(&["rev-parse", "HEAD"], cwd)
@@ -366,10 +479,15 @@ pub fn get_git_graph_info(
             dirty_count += 1;
         }
         if wt_files.len() < 200 {
-            wt_files.push(json!({
-                "status": normalize_porcelain_status(xy),
+            let norm_status = normalize_porcelain_status(xy);
+            let mut file_obj = json!({
+                "status": norm_status,
                 "path": display_path,
-            }));
+            });
+            if let Some(sz) = raster_file_size_bytes(cwd, &norm_status, &display_path) {
+                file_obj["sizeBytes"] = json!(sz);
+            }
+            wt_files.push(file_obj);
         }
     }
 
@@ -448,7 +566,11 @@ pub fn get_git_graph_info(
                 };
                 cur.file_count += 1;
                 if cur.files.len() < 120 {
-                    cur.files.push(json!({ "status": status, "path": file_path }));
+                    let mut file_obj = json!({ "status": status, "path": file_path });
+                    if let Some(sz) = raster_file_size_bytes(cwd, &status, &file_path) {
+                        file_obj["sizeBytes"] = json!(sz);
+                    }
+                    cur.files.push(file_obj);
                 }
             }
         }
@@ -498,7 +620,17 @@ pub fn get_git_graph_info(
         "clean": dirty_count == 0 && untracked_count == 0,
     });
 
-    let fingerprint = compute_repo_git_fingerprint(repo_path, true);
+    let (meta_fp, _) = compute_repo_git_fingerprints(repo_path, false);
+    let mut wt_hash: u64 = 0xcbf29ce484222325;
+    for b in status_out.as_bytes() {
+        wt_hash ^= *b as u64;
+        wt_hash = wt_hash.wrapping_mul(0x100000001b3);
+    }
+    let fingerprint = if meta_fp.is_empty() {
+        String::new()
+    } else {
+        format!("{meta_fp}|wt:{wt_hash:016x}")
+    };
 
     json!({
         "ok": true,
@@ -509,6 +641,8 @@ pub fn get_git_graph_info(
         "baseRef": base_ref,
         "baseSha": base_sha,
         "baseShort": base_short,
+        "lastPackedSha": last_packed_sha,
+        "lastPackedAt": last_packed_at,
         "outgoingCount": outgoing_shas.len(),
         "branchCommitCount": branch_shas.len(),
         "hasMore": has_more,
@@ -522,6 +656,498 @@ pub fn get_git_graph_info(
         "fingerprint": fingerprint,
         "preflight": preflight,
     })
+}
+
+/// Validates a git branch name safely in pure Rust, blocking flag injection (`-foo`) and illegal ref chars.
+pub fn validate_branch_name(raw: &str) -> Result<String, String> {
+    let name = raw.trim();
+    if name.is_empty() {
+        return Err("Tên nhánh không được để trống.".to_string());
+    }
+    if name.len() > 180 {
+        return Err("Tên nhánh quá dài (tối đa 180 ký tự).".to_string());
+    }
+    if name.starts_with('-') || name.starts_with('/') || name.ends_with('/') || name.ends_with('.') || name.ends_with(".lock") {
+        return Err(format!("Tên nhánh không hợp lệ: {name}"));
+    }
+    if name.contains("..") || name.contains("@{") || name.contains("//") || name == "@" {
+        return Err(format!("Tên nhánh không hợp lệ: {name}"));
+    }
+    for ch in name.chars() {
+        if ch.is_control() || matches!(ch, ' ' | '\t' | '~' | '^' | ':' | '?' | '*' | '[' | '\\') {
+            return Err(format!("Tên nhánh chứa ký tự không hợp lệ: {name}"));
+        }
+    }
+    Ok(name.to_string())
+}
+
+fn parse_numstat_map(raw: &str) -> std::collections::HashMap<String, (usize, usize)> {
+    let mut map = std::collections::HashMap::new();
+    for line in raw.lines() {
+        let mut parts = line.splitn(3, '\t');
+        let Some(add_s) = parts.next() else { continue };
+        let Some(del_s) = parts.next() else { continue };
+        let Some(path_s) = parts.next() else { continue };
+        let add = add_s.trim().parse::<usize>().unwrap_or(0);
+        let del = del_s.trim().parse::<usize>().unwrap_or(0);
+        let clean = path_s.trim().trim_matches('"').to_string();
+        if !clean.is_empty() {
+            map.insert(clean, (add, del));
+        }
+    }
+    map
+}
+
+fn find_auto_stash_for_branch(cwd: &Path, branch: &str) -> Option<(String, String)> {
+    if branch.is_empty() || branch == "(detached)" || branch == "HEAD" {
+        return None;
+    }
+    let needle = format!("kounter:auto:{branch}");
+    let raw = exec_git(&["stash", "list", "--format=%gd\x1f%gs"], cwd).ok()?;
+    for line in raw.lines() {
+        let Some((ref_name, msg)) = line.split_once('\x1f') else {
+            continue;
+        };
+        if msg.contains(&needle) {
+            return Some((ref_name.trim().to_string(), msg.trim().to_string()));
+        }
+    }
+    None
+}
+
+/// Global always-on Git workspace status: current branch, ahead/behind, all modified/untracked files
+/// (catching even a single space), `whitespaceOnly` detection via `diff` vs `diff -w`, branches list,
+/// and any Kounter auto-stash waiting to be restored for the active branch.
+pub fn get_git_workspace_status(repo_path: &str) -> Value {
+    let empty = json!({
+        "ok": true,
+        "isGitRepo": false,
+        "repoPath": repo_path,
+        "currentBranch": "",
+        "detached": false,
+        "headShort": "",
+        "upstream": "",
+        "ahead": 0,
+        "behind": 0,
+        "clean": true,
+        "dirtyCount": 0,
+        "whitespaceOnlyCount": 0,
+        "files": [],
+        "branches": [],
+        "autoStashForBranch": Value::Null,
+    });
+    if repo_path.trim().is_empty() || !Path::new(repo_path).is_dir() {
+        return empty;
+    }
+    let cwd = Path::new(repo_path);
+    let Ok(porcelain) = exec_git(&["status", "--porcelain=v2", "--branch"], cwd) else {
+        return empty;
+    };
+
+    let mut current_branch = String::new();
+    let mut head_short = String::new();
+    let mut upstream = String::new();
+    let mut ahead: usize = 0;
+    let mut behind: usize = 0;
+    let mut detached = false;
+
+    #[derive(Clone)]
+    struct FileEntry {
+        path: String,
+        status: String,
+        staged: bool,
+        unstaged: bool,
+        untracked: bool,
+    }
+    let mut parsed_files: Vec<FileEntry> = Vec::new();
+    let mut has_unstaged_tracked = false;
+    let mut has_staged_tracked = false;
+
+    for line in porcelain.lines() {
+        if let Some(rest) = line.strip_prefix("# branch.oid ") {
+            let oid = rest.trim();
+            if oid != "(initial)" {
+                head_short = oid.chars().take(7).collect();
+            }
+        } else if let Some(rest) = line.strip_prefix("# branch.head ") {
+            let h = rest.trim();
+            if h == "(detached)" {
+                detached = true;
+                current_branch = if head_short.is_empty() { "HEAD".into() } else { format!("detached@{head_short}") };
+            } else {
+                current_branch = h.to_string();
+            }
+        } else if let Some(rest) = line.strip_prefix("# branch.upstream ") {
+            upstream = rest.trim().to_string();
+        } else if let Some(rest) = line.strip_prefix("# branch.ab ") {
+            for tok in rest.split_whitespace() {
+                if let Some(a) = tok.strip_prefix('+') {
+                    ahead = a.parse::<usize>().unwrap_or(0);
+                } else if let Some(b) = tok.strip_prefix('-') {
+                    behind = b.parse::<usize>().unwrap_or(0);
+                }
+            }
+        } else if let Some(rest) = line.strip_prefix("1 ") {
+            // Ordinary changed entry: `1 <XY> <sub> <mH> <mI> <mW> <hH> <hI> <path>`
+            let parts: Vec<&str> = rest.splitn(8, ' ').collect();
+            if parts.len() == 8 {
+                let xy = parts[0];
+                let x = xy.chars().next().unwrap_or('.');
+                let y = xy.chars().nth(1).unwrap_or('.');
+                let staged = x != '.';
+                let unstaged = y != '.';
+                if staged {
+                    has_staged_tracked = true;
+                }
+                if unstaged {
+                    has_unstaged_tracked = true;
+                }
+                let st = if x == 'D' || y == 'D' {
+                    "D"
+                } else if x == 'A' {
+                    "A"
+                } else {
+                    "M"
+                };
+                parsed_files.push(FileEntry {
+                    path: parts[7].trim().to_string(),
+                    status: st.to_string(),
+                    staged,
+                    unstaged,
+                    untracked: false,
+                });
+            }
+        } else if let Some(rest) = line.strip_prefix("2 ") {
+            // Renamed/copied entry: path is tab-separated `<new>\t<old>` at field 9
+            let parts: Vec<&str> = rest.splitn(9, ' ').collect();
+            if parts.len() == 9 {
+                let xy = parts[0];
+                let x = xy.chars().next().unwrap_or('.');
+                let y = xy.chars().nth(1).unwrap_or('.');
+                let new_path = parts[8].split('\t').next().unwrap_or(parts[8]).trim().to_string();
+                let staged = x != '.';
+                let unstaged = y != '.';
+                if staged {
+                    has_staged_tracked = true;
+                }
+                if unstaged {
+                    has_unstaged_tracked = true;
+                }
+                parsed_files.push(FileEntry {
+                    path: new_path,
+                    status: "R".to_string(),
+                    staged,
+                    unstaged,
+                    untracked: false,
+                });
+            }
+        } else if let Some(rest) = line.strip_prefix("u ") {
+            // Unmerged conflict entry
+            let parts: Vec<&str> = rest.splitn(10, ' ').collect();
+            if parts.len() == 10 {
+                parsed_files.push(FileEntry {
+                    path: parts[9].trim().to_string(),
+                    status: "U".to_string(),
+                    staged: false,
+                    unstaged: true,
+                    untracked: false,
+                });
+            }
+        } else if let Some(rest) = line.strip_prefix("? ") {
+            let p = rest.trim().to_string();
+            if !p.is_empty() {
+                parsed_files.push(FileEntry {
+                    path: p,
+                    status: "?".to_string(),
+                    staged: false,
+                    unstaged: false,
+                    untracked: true,
+                });
+            }
+        }
+    }
+
+    let unstaged_raw = if has_unstaged_tracked {
+        parse_numstat_map(&exec_git(&["diff", "--numstat"], cwd).unwrap_or_default())
+    } else {
+        std::collections::HashMap::new()
+    };
+    let unstaged_nowsp = if has_unstaged_tracked {
+        parse_numstat_map(&exec_git(&["diff", "-w", "--numstat"], cwd).unwrap_or_default())
+    } else {
+        std::collections::HashMap::new()
+    };
+    let staged_raw = if has_staged_tracked {
+        parse_numstat_map(&exec_git(&["diff", "--cached", "--numstat"], cwd).unwrap_or_default())
+    } else {
+        std::collections::HashMap::new()
+    };
+    let staged_nowsp = if has_staged_tracked {
+        parse_numstat_map(&exec_git(&["diff", "--cached", "-w", "--numstat"], cwd).unwrap_or_default())
+    } else {
+        std::collections::HashMap::new()
+    };
+
+    let mut whitespace_only_count: usize = 0;
+    let files_json: Vec<Value> = parsed_files
+        .iter()
+        .take(250)
+        .map(|f| {
+            let (ua, ud) = unstaged_raw.get(&f.path).copied().unwrap_or((0, 0));
+            let (sa, sd) = staged_raw.get(&f.path).copied().unwrap_or((0, 0));
+            let (unwa, unwd) = unstaged_nowsp.get(&f.path).copied().unwrap_or((0, 0));
+            let (snwa, snwd) = staged_nowsp.get(&f.path).copied().unwrap_or((0, 0));
+            let total_add = ua + sa;
+            let total_del = ud + sd;
+            let total_nowsp = unwa + unwd + snwa + snwd;
+            let ws_only = !f.untracked
+                && f.status == "M"
+                && (total_add + total_del) > 0
+                && total_nowsp == 0;
+            if ws_only {
+                whitespace_only_count += 1;
+            }
+            json!({
+                "path": f.path,
+                "status": f.status,
+                "staged": f.staged,
+                "unstaged": f.unstaged,
+                "untracked": f.untracked,
+                "additions": total_add,
+                "deletions": total_del,
+                "whitespaceOnly": ws_only,
+            })
+        })
+        .collect();
+
+    // Branch list (local first, then remote origin branches, newest committerdate first)
+    let mut branches_json: Vec<Value> = Vec::new();
+    let mut seen_b: HashSet<String> = HashSet::new();
+    if let Ok(raw_b) = exec_git(
+        &[
+            "for-each-ref",
+            "--sort=-committerdate",
+            "--format=%(refname:short)\x1f%(refname)\x1f%(objectname:short)\x1f%(committerdate:relative)",
+            "refs/heads",
+            "refs/remotes/origin",
+        ],
+        cwd,
+    ) {
+        for line in raw_b.lines() {
+            let parts: Vec<&str> = line.split('\x1f').collect();
+            if parts.len() < 4 {
+                continue;
+            }
+            let name = parts[0].trim();
+            let full_ref = parts[1].trim();
+            if name.is_empty() || name == "origin/HEAD" || name == "origin" {
+                continue;
+            }
+            if !seen_b.insert(name.to_string()) {
+                continue;
+            }
+            let is_remote = full_ref.starts_with("refs/remotes/");
+            branches_json.push(json!({
+                "name": name,
+                "isRemote": is_remote,
+                "isCurrent": !is_remote && name == current_branch,
+                "headShort": parts[2].trim(),
+                "relTime": parts[3].trim(),
+            }));
+            if branches_json.len() >= 60 {
+                break;
+            }
+        }
+    }
+
+    let auto_stash = find_auto_stash_for_branch(cwd, &current_branch)
+        .map(|(r, m)| json!({ "ref": r, "message": m }))
+        .unwrap_or(Value::Null);
+
+    json!({
+        "ok": true,
+        "isGitRepo": true,
+        "repoPath": repo_path,
+        "currentBranch": current_branch,
+        "detached": detached,
+        "headShort": head_short,
+        "upstream": upstream,
+        "ahead": ahead,
+        "behind": behind,
+        "clean": parsed_files.is_empty(),
+        "dirtyCount": parsed_files.len(),
+        "whitespaceOnlyCount": whitespace_only_count,
+        "files": files_json,
+        "branches": branches_json,
+        "autoStashForBranch": auto_stash,
+    })
+}
+
+/// Safely switches or creates a Git branch with explicit dirty-tree handling:
+/// `dirty_strategy`: `"block"` (default), `"auto-stash"` (`kounter:auto:<from>`), or `"carry"`.
+pub fn switch_git_branch(
+    repo_path: &str,
+    target_branch: &str,
+    create_new: bool,
+    base_ref: Option<&str>,
+    dirty_strategy: &str,
+) -> Result<Value, String> {
+    if repo_path.trim().is_empty() || !Path::new(repo_path).is_dir() {
+        return Err("Thư mục Repo không tồn tại.".to_string());
+    }
+    let clean_target = validate_branch_name(target_branch)?;
+    let cwd = Path::new(repo_path);
+    let from_branch = exec_git(&["rev-parse", "--abbrev-ref", "HEAD"], cwd)
+        .map(|s| s.trim().to_string())
+        .map_err(|e| format!("Không thể đọc nhánh hiện tại: {e}"))?;
+
+    if !create_new && clean_target == from_branch {
+        let head_sha = exec_git(&["rev-parse", "--short", "HEAD"], cwd)
+            .map(|s| s.trim().to_string())
+            .unwrap_or_default();
+        return Ok(json!({
+            "ok": true,
+            "switched": false,
+            "fromBranch": from_branch,
+            "toBranch": clean_target,
+            "headSha": head_sha,
+            "stashedFrom": false,
+            "hasAutoStash": false,
+            "autoStashRef": Value::Null,
+        }));
+    }
+
+    let status_out = exec_git(&["status", "--porcelain"], cwd).unwrap_or_default();
+    let is_dirty = status_out.lines().any(|l| !l.trim().is_empty());
+    let mut stashed_from = false;
+
+    if is_dirty {
+        match dirty_strategy {
+            "auto-stash" => {
+                let msg = format!("kounter:auto:{from_branch}");
+                exec_git_stash(&["push", "-u", "-m", &msg], cwd)
+                    .map_err(|e| format!("Không thể tự động stash thay đổi hiện tại: {e}"))?;
+                stashed_from = true;
+            }
+            "carry" => {
+                // Allow git checkout to carry compatible uncommitted changes
+            }
+            _ => {
+                let dirty_cnt = status_out.lines().filter(|l| !l.trim().is_empty()).count();
+                return Ok(json!({
+                    "ok": true,
+                    "switched": false,
+                    "needsDirtyAction": true,
+                    "dirtyCount": dirty_cnt,
+                    "fromBranch": from_branch,
+                    "targetBranch": clean_target,
+                    "message": format!("Đang có {dirty_cnt} file thay đổi chưa commit trên nhánh {from_branch}. Hãy chọn Tự động Stash, Mang sang nhánh mới, hoặc Hủy."),
+                }));
+            }
+        }
+    }
+
+    let checkout_res = if create_new {
+        if let Some(base) = base_ref.map(str::trim).filter(|s| !s.is_empty()) {
+            let valid_base = validate_branch_name(base)?;
+            exec_git(&["checkout", "-b", &clean_target, &valid_base], cwd)
+        } else {
+            exec_git(&["checkout", "-b", &clean_target], cwd)
+        }
+    } else if let Some(local_name) = clean_target.strip_prefix("origin/") {
+        let local_ref = format!("refs/heads/{local_name}");
+        if exec_git(&["show-ref", "--verify", "--quiet", &local_ref], cwd).is_ok() {
+            exec_git(&["checkout", local_name], cwd)
+        } else {
+            exec_git(&["checkout", "--track", &clean_target], cwd)
+        }
+    } else {
+        exec_git(&["checkout", &clean_target], cwd)
+    };
+
+    if let Err(err) = checkout_res {
+        // If we auto-stashed right before a failed checkout, pop the stash back so the user loses nothing!
+        if stashed_from {
+            let _ = exec_git_stash(&["pop"], cwd);
+        }
+        return Err(format!("Không thể chuyển sang nhánh {clean_target}: {err}"));
+    }
+
+    let to_branch = exec_git(&["rev-parse", "--abbrev-ref", "HEAD"], cwd)
+        .map(|s| s.trim().to_string())
+        .unwrap_or_else(|_| clean_target.clone());
+    let head_sha = exec_git(&["rev-parse", "--short", "HEAD"], cwd)
+        .map(|s| s.trim().to_string())
+        .unwrap_or_default();
+    let auto_stash = find_auto_stash_for_branch(cwd, &to_branch);
+
+    Ok(json!({
+        "ok": true,
+        "switched": true,
+        "fromBranch": from_branch,
+        "toBranch": to_branch,
+        "headSha": head_sha,
+        "stashedFrom": stashed_from,
+        "hasAutoStash": auto_stash.is_some(),
+        "autoStashRef": auto_stash.as_ref().map(|(r, _)| json!(r)).unwrap_or(Value::Null),
+        "autoStashMessage": auto_stash.as_ref().map(|(_, m)| json!(m)).unwrap_or(Value::Null),
+    }))
+}
+
+/// Pops a validated `stash@{N}` entry back onto the active branch.
+pub fn pop_git_stash(repo_path: &str, stash_ref: &str) -> Result<Value, String> {
+    if repo_path.trim().is_empty() || !Path::new(repo_path).is_dir() {
+        return Err("Thư mục Repo không tồn tại.".to_string());
+    }
+    let trimmed = stash_ref.trim();
+    let valid_ref = trimmed
+        .strip_prefix("stash@{")
+        .and_then(|s| s.strip_suffix('}'))
+        .map(|num| !num.is_empty() && num.chars().all(|c| c.is_ascii_digit()))
+        .unwrap_or(false);
+    if !valid_ref {
+        return Err(format!("Tham chiếu stash không hợp lệ: {trimmed}"));
+    }
+    let cwd = Path::new(repo_path);
+    exec_git_stash(&["pop", trimmed], cwd)
+        .map_err(|e| format!("Không thể khôi phục {trimmed} (có thể bị xung đột): {e}"))?;
+    Ok(json!({ "ok": true, "popped": trimmed }))
+}
+
+/// Discards all unstaged tracked files whose changes are purely whitespace (e.g. accidental space edits).
+pub fn discard_whitespace_only_files(repo_path: &str) -> Result<Value, String> {
+    if repo_path.trim().is_empty() || !Path::new(repo_path).is_dir() {
+        return Err("Thư mục Repo không tồn tại.".to_string());
+    }
+    let cwd = Path::new(repo_path);
+    let raw = parse_numstat_map(&exec_git(&["diff", "--numstat"], cwd).unwrap_or_default());
+    let nowsp = parse_numstat_map(&exec_git(&["diff", "-w", "--numstat"], cwd).unwrap_or_default());
+    let mut targets: Vec<String> = raw
+        .iter()
+        .filter_map(|(path, (a, d))| {
+            if (*a + *d) == 0 {
+                return None;
+            }
+            let (na, nd) = nowsp.get(path).copied().unwrap_or((0, 0));
+            if na + nd == 0 {
+                Some(path.clone())
+            } else {
+                None
+            }
+        })
+        .collect();
+    targets.sort();
+    if targets.is_empty() {
+        return Ok(json!({ "ok": true, "discarded": [], "count": 0 }));
+    }
+    let mut args: Vec<&str> = Vec::with_capacity(targets.len() + 2);
+    args.push("checkout");
+    args.push("--");
+    for t in &targets {
+        args.push(t.as_str());
+    }
+    exec_git(&args, cwd).map_err(|e| format!("Không thể hoàn tác file chỉ đổi khoảng trắng: {e}"))?;
+    Ok(json!({ "ok": true, "discarded": targets, "count": targets.len() }))
 }
 
 #[cfg(test)]
@@ -598,5 +1224,188 @@ mod tests {
         assert_eq!(commits2[0]["inBranch"], true);
         assert_eq!(commits2[0]["fileCount"], 2);
         assert_eq!(commits2[1]["isBase"], true);
+    }
+
+    fn init_guard_repo() -> tempfile::TempDir {
+        let tmp = tempfile::tempdir().unwrap();
+        let repo = tmp.path();
+        exec_capture("git", &["init", "-b", "master"], repo).unwrap();
+        exec_capture("git", &["config", "user.email", "test@example.com"], repo).unwrap();
+        exec_capture("git", &["config", "user.name", "Tester"], repo).unwrap();
+        std::fs::write(repo.join("app.ts"), "export const a = 1;\nexport const b = 2;\n").unwrap();
+        std::fs::write(repo.join("lib.ts"), "export const lib = true;\n").unwrap();
+        exec_capture("git", &["add", "-A"], repo).unwrap();
+        exec_capture("git", &["commit", "-m", "init"], repo).unwrap();
+        tmp
+    }
+
+    #[test]
+    fn validate_branch_name_accepts_valid_and_rejects_injection() {
+        assert_eq!(validate_branch_name("  feat/oa/v2 ").unwrap(), "feat/oa/v2");
+        assert!(validate_branch_name("release-1.2.3").is_ok());
+        for bad in [
+            "", "   ", "--force", "-b", "a..b", "a b", "x@{1}", "@", "feat/", "/feat", "a//b", "a.lock", "a.",
+            "a~1", "a^", "a:b", "a?", "a*", "a[b", "a\\b", "a\tb",
+        ] {
+            assert!(validate_branch_name(bad).is_err(), "should reject {bad:?}");
+        }
+        assert!(validate_branch_name(&"x".repeat(181)).is_err());
+    }
+
+    #[test]
+    fn workspace_status_flags_single_space_edit_as_whitespace_only() {
+        let tmp = init_guard_repo();
+        let repo = tmp.path().to_string_lossy().to_string();
+
+        let clean = get_git_workspace_status(&repo);
+        assert_eq!(clean["isGitRepo"], true);
+        assert_eq!(clean["clean"], true);
+        assert_eq!(clean["currentBranch"], "master");
+
+        // Danger case: a single trailing space must NEVER be invisible
+        std::fs::write(tmp.path().join("app.ts"), "export const a = 1; \nexport const b = 2;\n").unwrap();
+        let ws = get_git_workspace_status(&repo);
+        assert_eq!(ws["clean"], false);
+        assert_eq!(ws["dirtyCount"], 1);
+        assert_eq!(ws["whitespaceOnlyCount"], 1);
+        assert_eq!(ws["files"][0]["path"], "app.ts");
+        assert_eq!(ws["files"][0]["whitespaceOnly"], true);
+
+        // Real code edit on another file is NOT whitespace-only
+        std::fs::write(tmp.path().join("lib.ts"), "export const lib = false;\n").unwrap();
+        let mixed = get_git_workspace_status(&repo);
+        assert_eq!(mixed["dirtyCount"], 2);
+        assert_eq!(mixed["whitespaceOnlyCount"], 1);
+        let lib = mixed["files"].as_array().unwrap().iter().find(|f| f["path"] == "lib.ts").unwrap();
+        assert_eq!(lib["whitespaceOnly"], false);
+
+        // Discard only touches the whitespace-only file
+        let res = discard_whitespace_only_files(&repo).unwrap();
+        assert_eq!(res["count"], 1);
+        assert_eq!(res["discarded"][0], "app.ts");
+        let after = get_git_workspace_status(&repo);
+        assert_eq!(after["dirtyCount"], 1);
+        assert_eq!(after["files"][0]["path"], "lib.ts");
+        assert_eq!(
+            std::fs::read_to_string(tmp.path().join("lib.ts")).unwrap(),
+            "export const lib = false;\n"
+        );
+
+        // Nothing whitespace-only left -> no-op
+        assert_eq!(discard_whitespace_only_files(&repo).unwrap()["count"], 0);
+    }
+
+    #[test]
+    fn workspace_status_handles_missing_and_non_git_dirs() {
+        assert_eq!(get_git_workspace_status("")["isGitRepo"], false);
+        assert_eq!(get_git_workspace_status("/definitely/not/here")["isGitRepo"], false);
+        let plain = tempfile::tempdir().unwrap();
+        let st = get_git_workspace_status(&plain.path().to_string_lossy());
+        assert_eq!(st["isGitRepo"], false);
+        assert_eq!(st["clean"], true);
+    }
+
+    #[test]
+    fn switch_branch_blocks_dirty_then_auto_stashes_and_restores() {
+        let tmp = init_guard_repo();
+        let repo = tmp.path().to_string_lossy().to_string();
+        exec_capture("git", &["branch", "feat/x"], tmp.path()).unwrap();
+
+        // Same branch -> no-op
+        let same = switch_git_branch(&repo, "master", false, None, "block").unwrap();
+        assert_eq!(same["switched"], false);
+
+        // Invalid name -> rejected before touching git
+        assert!(switch_git_branch(&repo, "--orphan", false, None, "block").is_err());
+        // Missing repo
+        assert!(switch_git_branch("", "feat/x", false, None, "block").is_err());
+
+        // Dirty + block -> asks the user, does not switch
+        std::fs::write(tmp.path().join("app.ts"), "export const a = 99;\n").unwrap();
+        std::fs::write(tmp.path().join("new.ts"), "untracked\n").unwrap();
+        let blocked = switch_git_branch(&repo, "feat/x", false, None, "block").unwrap();
+        assert_eq!(blocked["needsDirtyAction"], true);
+        assert_eq!(blocked["dirtyCount"], 2);
+        assert_eq!(get_git_workspace_status(&repo)["currentBranch"], "master");
+
+        // auto-stash -> clean switch, untracked files stashed too
+        let sw = switch_git_branch(&repo, "feat/x", false, None, "auto-stash").unwrap();
+        assert_eq!(sw["switched"], true);
+        assert_eq!(sw["stashedFrom"], true);
+        assert_eq!(sw["toBranch"], "feat/x");
+        let on_x = get_git_workspace_status(&repo);
+        assert_eq!(on_x["clean"], true, "unexpected dirty files: {}", on_x["files"]);
+        assert!(!tmp.path().join("new.ts").exists());
+
+        // Back to master -> auto-stash is offered for restore
+        let back = switch_git_branch(&repo, "master", false, None, "block").unwrap();
+        assert_eq!(back["hasAutoStash"], true);
+        let stash_ref = back["autoStashRef"].as_str().unwrap().to_string();
+        assert!(pop_git_stash(&repo, "stash@{abc}").is_err());
+        assert!(pop_git_stash(&repo, "HEAD; rm -rf /").is_err());
+        pop_git_stash(&repo, &stash_ref).unwrap();
+        assert_eq!(std::fs::read_to_string(tmp.path().join("app.ts")).unwrap(), "export const a = 99;\n");
+        assert!(tmp.path().join("new.ts").exists());
+        assert!(get_git_workspace_status(&repo)["autoStashForBranch"].is_null());
+    }
+
+    #[test]
+    fn switch_branch_creates_new_and_rolls_back_on_failure() {
+        let tmp = init_guard_repo();
+        let repo = tmp.path().to_string_lossy().to_string();
+
+        let created = switch_git_branch(&repo, "feat/new-ui", true, Some("master"), "block").unwrap();
+        assert_eq!(created["switched"], true);
+        assert_eq!(created["toBranch"], "feat/new-ui");
+
+        // Checkout of a missing branch fails, and the auto-stash is restored so nothing is lost
+        std::fs::write(tmp.path().join("lib.ts"), "export const lib = 'keep';\n").unwrap();
+        let err = switch_git_branch(&repo, "does-not-exist", false, None, "auto-stash");
+        assert!(err.is_err());
+        assert_eq!(
+            std::fs::read_to_string(tmp.path().join("lib.ts")).unwrap(),
+            "export const lib = 'keep';\n"
+        );
+        let st = get_git_workspace_status(&repo);
+        assert_eq!(st["currentBranch"], "feat/new-ui");
+        assert_eq!(st["dirtyCount"], 1);
+    }
+
+    #[test]
+    fn graph_meta_includes_image_size_and_resolves_newest_selected_commit() {
+        let tmp = init_guard_repo();
+        let repo = tmp.path();
+        let repo_str = repo.to_string_lossy().to_string();
+
+        exec_capture("git", &["checkout", "-b", "feat/vdi-meta"], repo).unwrap();
+        let c1_bytes = [0x89u8, 0x50, 0x4E, 0x47, 1, 2, 3, 4];
+        std::fs::write(repo.join("hero.png"), c1_bytes).unwrap();
+        exec_capture("git", &["add", "-A"], repo).unwrap();
+        exec_capture("git", &["commit", "-m", "feat: add png"], repo).unwrap();
+        let sha1 = exec_git(&["rev-parse", "HEAD"], repo).unwrap().trim().to_string();
+
+        std::fs::write(repo.join("lib.ts"), "export const lib = 'v2';\n").unwrap();
+        exec_capture("git", &["add", "-A"], repo).unwrap();
+        exec_capture("git", &["commit", "-m", "chore: update lib"], repo).unwrap();
+        let sha2 = exec_git(&["rev-parse", "HEAD"], repo).unwrap().trim().to_string();
+
+        // When only older commit `sha1` is packed, resolve_newest_selected_commit returns `sha1`, NOT HEAD (`sha2`).
+        assert_eq!(
+            resolve_newest_selected_commit(&repo_str, std::slice::from_ref(&sha1), false),
+            sha1
+        );
+        assert_eq!(
+            resolve_newest_selected_commit(&repo_str, std::slice::from_ref(&sha1), true),
+            sha2
+        );
+
+        let graph = get_git_graph_info_with_meta(&repo_str, "", 20, &sha1, "2026-12-06T10:00:00Z");
+        assert_eq!(graph["lastPackedSha"], sha1);
+        assert_eq!(graph["lastPackedAt"], "2026-12-06T10:00:00Z");
+        let commits = graph["commits"].as_array().unwrap();
+        let png_commit = commits.iter().find(|c| c["sha"] == sha1).unwrap();
+        assert_eq!(png_commit["isLastPacked"], true);
+        let png_file = png_commit["files"].as_array().unwrap().iter().find(|f| f["path"] == "hero.png").unwrap();
+        assert_eq!(png_file["sizeBytes"], c1_bytes.len() as u64);
     }
 }

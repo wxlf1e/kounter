@@ -8,15 +8,28 @@
     GitBranch,
     GitCommitHorizontal,
     GitMerge,
+    Image as ImageIcon,
     Minus,
     PackageCheck,
     RefreshCw,
     Sparkles,
     Target,
   } from '@lucide/svelte';
-  import type { GitGraphCommit, GitGraphResponse } from '../types';
+  import type { GitGraphCommit, GitGraphResponse, VdiAutoFollowMode } from '../types';
+  import { formatKb } from '../utils';
+  import { buildCommitGraphLayout, type CommitGraphRowMeta } from '../vdiHelpers';
+  import ErrorBanner from './ui/ErrorBanner.svelte';
+  import Select, { type SelectOption } from './ui/Select.svelte';
 
-  export type AutoFollowMode = 'manual' | 'branch' | 'outgoing' | 'head' | 'since-last-pack';
+  export type AutoFollowMode = VdiAutoFollowMode;
+
+  const BASE_REF_OPTIONS: SelectOption[] = [
+    { value: '', label: 'Base: Tự động' },
+    { value: 'origin/master', label: 'origin/master' },
+    { value: 'master', label: 'master' },
+    { value: 'origin/develop', label: 'origin/develop' },
+    { value: 'origin/features', label: 'origin/features' },
+  ];
 
   interface Props {
     graph: GitGraphResponse | null;
@@ -59,21 +72,41 @@
 
   const branchCommits = $derived(commits.filter((c) => c.inBranch));
   const outgoingCommits = $derived(commits.filter((c) => c.isOutgoing));
-  const lastPackedIdx = $derived(commits.findIndex((c) => c.isLastPacked));
+  const showOutgoingPill = $derived(
+    outgoingCommits.length > 0 && outgoingCommits.length !== branchCommits.length,
+  );
+
+  const layout = $derived.by(() => {
+    if (!graph) return { hasFork: false, lastPackedIdx: -1, rows: [] as CommitGraphRowMeta[] };
+    return buildCommitGraphLayout(graph);
+  });
+
+  const lastPackedIdx = $derived(layout.lastPackedIdx);
   const sinceLastPackCommits = $derived(lastPackedIdx > 0 ? commits.slice(0, lastPackedIdx) : []);
+  const isUpToDate = $derived(lastPackedIdx === 0 && wtCount === 0);
+
+  const railWidth = $derived(layout.hasFork ? 34 : 22);
+  const baseLaneX = $derived(layout.hasFork ? 10 : 11);
+  const branchLaneX = 24;
+  const topLane = $derived<0 | 1>(layout.rows[0]?.lane ?? 0);
 
   /** Target list for the master bulk-select checkbox: all branch commits (or all loaded commits if on base). */
   const bulkTargetCommits = $derived(branchCommits.length > 0 ? branchCommits : commits);
   const bulkSelectedCount = $derived(bulkTargetCommits.filter((c) => selectedSet.has(c.sha)).length);
   const bulkTotalCount = $derived(bulkTargetCommits.length + (wtCount > 0 ? 1 : 0));
   const bulkCheckedCount = $derived(bulkSelectedCount + (wtCount > 0 && includeWorkingTree ? 1 : 0));
-  const bulkState = $derived<'all' | 'partial' | 'none'>(
-    bulkTotalCount > 0 && bulkCheckedCount >= bulkTotalCount
-      ? 'all'
-      : selectedShas.length > 0 || includeWorkingTree
-        ? 'partial'
-        : 'none',
-  );
+
+  const bulkState = $derived.by<'all' | 'partial' | 'none'>(() => {
+    if (bulkTotalCount > 0 && bulkCheckedCount >= bulkTotalCount) return 'all';
+    if (selectedShas.length > 0 || includeWorkingTree) return 'partial';
+    return 'none';
+  });
+
+  const bulkAriaChecked = $derived.by<'true' | 'mixed' | 'false'>(() => {
+    if (bulkState === 'all') return 'true';
+    if (bulkState === 'partial') return 'mixed';
+    return 'false';
+  });
 
   /** Detect whether current selection forms a single contiguous slice or non-contiguous cherry-picks. */
   const selectionInfo = $derived.by(() => {
@@ -133,6 +166,63 @@
       label,
     };
   });
+
+  function laneX(lane: 0 | 1): number {
+    if (layout.hasFork && lane === 1) return branchLaneX;
+    return baseLaneX;
+  }
+
+  function zoneRailColor(zone: CommitGraphRowMeta['zone']): { stroke: string; opacity: number } {
+    if (zone === 'unpacked') return { stroke: 'var(--fg-strong)', opacity: 0.85 };
+    if (zone === 'packed') return { stroke: 'var(--line-strong)', opacity: 0.85 };
+    return { stroke: 'var(--line)', opacity: 0.9 };
+  }
+
+  function rowContainerClass(isSelected: boolean, zone: CommitGraphRowMeta['zone']): string {
+    if (isSelected) return 'bg-surface-2/85 hover:bg-surface-2';
+    if (zone === 'unpacked') return 'hover:bg-surface-2/60';
+    return 'opacity-75 hover:bg-surface-2/50 hover:opacity-100';
+  }
+
+  function wtCircleStroke(): string {
+    if (includeWorkingTree) return 'var(--fg-strong)';
+    if (wtCount > 0) return 'var(--warning)';
+    return 'var(--fg-subtle)';
+  }
+
+  function wtCheckboxClass(): string {
+    if (wtCount === 0) return 'border-line/50 bg-surface/35 opacity-45';
+    if (includeWorkingTree) return 'border-primary-bg bg-primary-bg text-primary-fg';
+    return 'border-line-strong bg-surface/80 text-transparent group-hover:border-fg-strong/70';
+  }
+
+  function wtCountBadgeClass(isOpen: boolean): string {
+    if (isOpen) return 'border-warning bg-warning-soft text-warning';
+    return 'border-warning/45 bg-warning-soft text-warning hover:border-warning';
+  }
+
+  function presetButtonClass(active: boolean, tone: 'neutral' | 'success'): string {
+    if (active && tone === 'success') return 'border-success/60 bg-success-soft text-success';
+    if (active) return 'border-fg-strong/70 bg-surface-2 text-fg-strong';
+    return 'border-line bg-surface text-muted hover:border-line-strong hover:text-fg-strong';
+  }
+
+  function formatCheckpointStamp(iso?: string): string {
+    if (!iso) return '';
+    const d = new Date(iso);
+    if (Number.isNaN(d.getTime())) return '';
+    const hh = String(d.getHours()).padStart(2, '0');
+    const mm = String(d.getMinutes()).padStart(2, '0');
+    const dd = String(d.getDate()).padStart(2, '0');
+    const mo = String(d.getMonth() + 1).padStart(2, '0');
+    const now = new Date();
+    const isToday =
+      d.getFullYear() === now.getFullYear() &&
+      d.getMonth() === now.getMonth() &&
+      d.getDate() === now.getDate();
+    if (isToday) return `${hh}:${mm}`;
+    return `${dd}/${mo} ${hh}:${mm}`;
+  }
 
   function toggleBulkAll(): void {
     lastClickedIdx = null;
@@ -261,20 +351,17 @@
 
 <svelte:window onpointerup={endDragPick} onpointercancel={endDragPick} />
 
-<div class="flex flex-col gap-2">
-  <!-- Top control bar: Live status + Base ref selector + Refresh -->
-  <div class="flex flex-wrap items-center justify-between gap-2">
+<div class="flex min-h-0 flex-1 flex-col gap-2">
+  <!-- Top control bar: Live sync badge + Base ref selector + Refresh -->
+  <div class="flex shrink-0 flex-wrap items-center justify-between gap-2">
     <div class="flex items-center gap-2">
       <span
         class="inline-flex items-center gap-1.5 rounded-full border px-2 py-0.5 text-[10px] font-semibold transition-colors {justSynced
           ? 'border-success/60 bg-success-soft text-success'
-          : 'border-success/30 bg-success-soft/60 text-success'}"
-        title="Tự động đồng bộ realtime khi commit, đổi nhánh hoặc sửa file trong IDE Antigravity"
+          : 'border-success/35 bg-success-soft/60 text-success'}"
+        title="Tự động đồng bộ khi commit, đổi nhánh hoặc sửa file trong IDE"
       >
-        <span class="relative flex size-1.5">
-          <span class="absolute inline-flex h-full w-full animate-ping rounded-full bg-success opacity-75"></span>
-          <span class="relative inline-flex size-1.5 rounded-full bg-success"></span>
-        </span>
+        <span class="size-1.5 rounded-full bg-success"></span>
         {justSynced ? 'Vừa đồng bộ IDE' : 'Live IDE'}
       </span>
       {#if graph?.baseRef}
@@ -285,24 +372,23 @@
     </div>
 
     <div class="flex items-center gap-1.5">
-      <select
-        aria-label="Nhánh gốc so sánh"
+      <Select
+        inputSize="xs"
+        mono
+        align="right"
+        minMenuWidth={160}
+        class="w-[144px]"
+        ariaLabel="Nhánh gốc so sánh"
+        options={BASE_REF_OPTIONS}
         value={baseRef}
-        onchange={(e) => onBaseRefChange((e.currentTarget as HTMLSelectElement).value)}
-        class="h-6.5 rounded-[8px] border border-line bg-surface-2/85 px-2 text-[10.5px] text-fg outline-none transition-colors hover:border-line-strong focus:border-accent"
-      >
-        <option value="">Base: Tự động</option>
-        <option value="origin/master">origin/master</option>
-        <option value="master">master</option>
-        <option value="origin/develop">origin/develop</option>
-        <option value="origin/features">origin/features</option>
-      </select>
+        onvaluechange={(val) => onBaseRefChange(val)}
+      />
       <button
         type="button"
         onclick={onRefresh}
         disabled={loading}
         title="Làm mới cây Git ngay"
-        class="inline-flex size-6.5 items-center justify-center rounded-[8px] border border-line bg-surface-2/85 text-muted transition-colors hover:border-accent/55 hover:text-fg-strong disabled:opacity-50"
+        class="inline-flex size-6.5 items-center justify-center rounded-md border border-line bg-bg text-muted transition-colors hover:border-line-strong hover:bg-surface-2 hover:text-fg-strong disabled:opacity-50"
       >
         <RefreshCw size={11.5} class={loading ? 'animate-spin' : ''} />
       </button>
@@ -310,90 +396,93 @@
   </div>
 
   <!-- Quick pick preset pills -->
-  <div class="flex flex-wrap items-center gap-1.5">
-    {#if outgoingCommits.length > 0 || wtCount > 0}
+  <div class="flex shrink-0 flex-wrap items-center gap-1.5">
+    {#if lastPackedIdx >= 0}
       <button
         type="button"
-        onclick={() => pickPreset('outgoing')}
-        class="inline-flex items-center gap-1 rounded-full border px-2.5 py-0.5 text-[10.5px] font-medium transition-colors {autoFollow ===
-        'outgoing'
-          ? 'border-[#3b82f6]/70 bg-[#3b82f6]/18 text-[#60a5fa]'
-          : 'border-line bg-surface-2/65 text-muted hover:border-[#3b82f6]/50 hover:text-fg-strong'}"
+        onclick={() => pickPreset('since-last-pack')}
+        class="inline-flex items-center gap-1 rounded-full border px-2.5 py-0.5 text-[10.5px] font-medium transition-colors {presetButtonClass(
+          autoFollow === 'since-last-pack',
+          'success',
+        )}"
+        title="Chỉ chọn các commit mới kể từ lần đóng gói VDI gần nhất trên nhánh này"
       >
-        Outgoing ({outgoingCommits.length}{wtCount > 0 ? '+WT' : ''})
+        <Sparkles size={10} /> Mới từ lần trước ({sinceLastPackCommits.length}{wtCount > 0 ? '+WT' : ''})
       </button>
     {/if}
     {#if branchCommits.length > 0}
       <button
         type="button"
         onclick={() => pickPreset('branch')}
-        class="inline-flex items-center gap-1 rounded-full border px-2.5 py-0.5 text-[10.5px] font-medium transition-colors {autoFollow ===
-        'branch'
-          ? 'border-[#3b82f6]/70 bg-[#3b82f6]/18 text-[#60a5fa]'
-          : 'border-line bg-surface-2/65 text-muted hover:border-[#3b82f6]/50 hover:text-fg-strong'}"
+        class="inline-flex items-center gap-1 rounded-full border px-2.5 py-0.5 text-[10.5px] font-medium transition-colors {presetButtonClass(
+          autoFollow === 'branch',
+          'neutral',
+        )}"
       >
         Cả nhánh ({branchCommits.length}{wtCount > 0 ? '+WT' : ''})
+      </button>
+    {/if}
+    {#if showOutgoingPill}
+      <button
+        type="button"
+        onclick={() => pickPreset('outgoing')}
+        class="inline-flex items-center gap-1 rounded-full border px-2.5 py-0.5 text-[10.5px] font-medium transition-colors {presetButtonClass(
+          autoFollow === 'outgoing',
+          'neutral',
+        )}"
+      >
+        Outgoing ({outgoingCommits.length}{wtCount > 0 ? '+WT' : ''})
       </button>
     {/if}
     {#if commits.length > 0}
       <button
         type="button"
         onclick={() => pickPreset('head')}
-        class="inline-flex items-center gap-1 rounded-full border px-2.5 py-0.5 text-[10.5px] font-medium transition-colors {autoFollow ===
-        'head'
-          ? 'border-[#3b82f6]/70 bg-[#3b82f6]/18 text-[#60a5fa]'
-          : 'border-line bg-surface-2/65 text-muted hover:border-[#3b82f6]/50 hover:text-fg-strong'}"
+        class="inline-flex items-center gap-1 rounded-full border px-2.5 py-0.5 text-[10.5px] font-medium transition-colors {presetButtonClass(
+          autoFollow === 'head',
+          'neutral',
+        )}"
       >
         HEAD (1)
       </button>
     {/if}
-    {#if sinceLastPackCommits.length > 0}
-      <button
-        type="button"
-        onclick={() => pickPreset('since-last-pack')}
-        class="inline-flex items-center gap-1 rounded-full border px-2.5 py-0.5 text-[10.5px] font-medium transition-colors {autoFollow ===
-        'since-last-pack'
-          ? 'border-success/60 bg-success-soft text-success'
-          : 'border-line bg-surface-2/65 text-muted hover:border-success/50 hover:text-fg-strong'}"
-        title="Chọn toàn bộ commit mới kể từ lần đóng gói VDI gần nhất"
-      >
-        <Sparkles size={10} /> Sau lần gói trước ({sinceLastPackCommits.length})
-      </button>
-    {/if}
   </div>
 
-  <!-- VS Code / Antigravity Source Control Git Graph Tree -->
-  <div class="clay-well overflow-hidden rounded-[12px] border border-line/85">
+  <!-- Full-height Flat Matte Vector SVG Commit Graph -->
+  <div class="flex min-h-0 flex-1 flex-col overflow-hidden rounded-[8px] border border-line bg-bg">
     {#if error && !graph}
-      <div class="px-3 py-4 text-center text-[11.5px] text-danger">{error}</div>
+      <div class="p-3">
+        <ErrorBanner compact {error} area="Cây Git VDI" onretry={onRefresh} />
+      </div>
     {:else if loading && !graph}
-      <div class="flex items-center justify-center gap-2 px-3 py-6 text-[11.5px] text-muted">
-        <RefreshCw size={13} class="animate-spin text-[#3b82f6]" /> Đang đọc cây Git…
+      <div class="flex flex-1 items-center justify-center gap-2 px-3 py-8 text-[11.5px] text-muted">
+        <RefreshCw size={13} class="animate-spin text-fg-strong" /> Đang đọc cây commit…
       </div>
     {:else if !graph || commits.length === 0}
-      <div class="px-3 py-5 text-center text-[11.5px] text-muted">Chưa có commit nào trong repository.</div>
+      <div class="flex flex-1 items-center justify-center px-3 py-8 text-center text-[11.5px] text-muted">
+        Chưa có commit nào trong repository.
+      </div>
     {:else}
-      <!-- Bulk Select-All / Select-None Sticky Header Bar (aligned with commit checkboxes!) -->
-      <div class="flex items-center justify-between gap-2 border-b border-line/85 bg-surface-2/65 px-2.5 py-1.5 select-none">
+      <!-- Bulk Select-All / Select-None Sticky Header -->
+      <div class="flex shrink-0 items-center justify-between gap-2 border-b border-line bg-surface px-2.5 py-1.5 select-none">
         <button
           type="button"
           onclick={toggleBulkAll}
-          aria-checked={bulkState === 'all' ? 'true' : bulkState === 'partial' ? 'mixed' : 'false'}
+          aria-checked={bulkAriaChecked}
           role="checkbox"
           class="group flex min-w-0 items-center gap-2 text-left"
           title={bulkState === 'all'
             ? 'Bỏ chọn tất cả commit'
             : `Chọn toàn bộ ${bulkTargetCommits.length} commit của nhánh`}
         >
-          <!-- Spacer matching the left graph rail width (w-4.5) so checkboxes align vertically -->
-          <span class="flex w-4.5 shrink-0 items-center justify-center">
-            <GitBranch size={12} class="text-[#60a5fa]" />
+          <span class="flex shrink-0 items-center justify-center" style={`width: ${railWidth}px`}>
+            <GitBranch size={12} class="text-fg-strong" />
           </span>
           <span
-            class="flex size-4 shrink-0 items-center justify-center rounded-[4.5px] border transition-colors {bulkState !==
+            class="flex size-4 shrink-0 items-center justify-center rounded-[4px] border transition-colors {bulkState !==
             'none'
-              ? 'border-[#3b82f6] bg-[#3b82f6] text-white'
-              : 'border-line-strong bg-surface/85 text-transparent group-hover:border-[#3b82f6]'}"
+              ? 'border-primary-bg bg-primary-bg text-primary-fg'
+              : 'border-line-strong bg-bg text-transparent group-hover:border-fg-strong'}"
           >
             {#if bulkState === 'all'}
               <Check size={10.5} strokeWidth={3} />
@@ -412,21 +501,20 @@
           </span>
         </button>
 
-        <div class="flex shrink-0 items-center gap-1.5">
-          {#if selectedShas.length > 0 || includeWorkingTree}
-            <button
-              type="button"
-              onclick={() => pickPreset('manual')}
-              class="rounded-full border border-line bg-surface/80 px-2 py-0.5 text-[10px] font-medium text-muted transition-colors hover:border-danger/50 hover:text-danger"
-            >
-              Bỏ chọn hết
-            </button>
-          {/if}
-        </div>
+        {#if selectedShas.length > 0 || includeWorkingTree}
+          <button
+            type="button"
+            onclick={() => pickPreset('manual')}
+            class="shrink-0 rounded-full border border-line bg-bg px-2 py-0.5 text-[10px] font-medium text-muted transition-colors hover:border-danger/50 hover:text-danger"
+          >
+            Bỏ chọn hết
+          </button>
+        {/if}
       </div>
 
-      <div class="max-h-[390px] overflow-y-auto py-1">
-        <!-- Row 0: Outgoing Changes / Working Tree (dashed hollow ring, just like VS Code!) -->
+      <!-- Single Scroll Container for Graph Rows -->
+      <div class="min-h-0 flex-1 overflow-y-auto py-1">
+        <!-- Row 0: Working Tree -->
         <div
           role="button"
           tabindex="0"
@@ -439,31 +527,38 @@
             }
           }}
           class="group flex min-h-[30px] cursor-pointer items-center gap-2 px-2.5 py-1 text-left transition-colors select-none {includeWorkingTree
-            ? 'bg-[#3b82f6]/14'
-            : 'hover:bg-surface-2/65'}"
+            ? 'bg-surface-2/85'
+            : 'hover:bg-surface-2/55'}"
           title={wtCount > 0
             ? 'Bấm để chọn/bỏ chọn các file chưa commit (Working Tree)'
-            : 'Working tree sạch — bấm để chọn nhanh toàn bộ commit Outgoing'}
+            : 'Working tree sạch'}
         >
-          <!-- Left Git Rail: dashed circle + bottom blue stem -->
-          <span class="relative flex h-6 w-4.5 shrink-0 items-center justify-center">
-            <span class="absolute top-1/2 bottom-[-8px] left-1/2 w-[1.75px] -translate-x-1/2 bg-[#3b82f6]/75"></span>
-            <span
-              class="relative z-10 size-[11px] rounded-full border-[1.75px] border-dashed bg-bg transition-colors {includeWorkingTree
-                ? 'border-[#3b82f6] shadow-[0_0_0_2px_rgba(59,130,246,0.28)]'
-                : wtCount > 0
-                  ? 'border-warning'
-                  : 'border-subtle/80'}"
-            ></span>
+          <!-- Vector SVG Rail for Working Tree -->
+          <span class="relative flex h-7 shrink-0 items-center justify-center" style={`width: ${railWidth}px`}>
+            <svg class="pointer-events-none absolute inset-0 h-full w-full" aria-hidden="true">
+              <line
+                x1={laneX(topLane)}
+                y1="14"
+                x2={laneX(topLane)}
+                y2="100%"
+                stroke={wtCount > 0 ? 'var(--fg-strong)' : 'var(--line-strong)'}
+                stroke-width="2"
+                stroke-opacity={wtCount > 0 ? 0.85 : 0.7}
+              />
+              <circle
+                cx={laneX(topLane)}
+                cy="14"
+                r="5.25"
+                fill="var(--bg)"
+                stroke={wtCircleStroke()}
+                stroke-width="1.75"
+                stroke-dasharray="2.5 2"
+              />
+            </svg>
           </span>
 
-          <!-- Checkbox (aligned with bulk & commit checkboxes) -->
           <span
-            class="flex size-4 shrink-0 items-center justify-center rounded-[4.5px] border transition-colors {wtCount === 0
-              ? 'border-line/50 bg-surface/35 opacity-45'
-              : includeWorkingTree
-                ? 'border-[#3b82f6] bg-[#3b82f6] text-white'
-                : 'border-line-strong bg-surface/80 text-transparent group-hover:border-[#3b82f6]/70'}"
+            class="flex size-4 shrink-0 items-center justify-center rounded-[4px] border transition-colors {wtCheckboxClass()}"
           >
             {#if wtCount > 0 && includeWorkingTree}
               <Check size={10.5} strokeWidth={3} />
@@ -471,7 +566,7 @@
           </span>
 
           <span class="min-w-0 flex-1 truncate text-[12px] font-medium {wtCount > 0 ? 'text-fg-strong' : 'text-muted'}">
-            {wtCount > 0 ? 'Outgoing Changes (Working Tree)' : 'Outgoing Changes'}
+            {wtCount > 0 ? 'Thay đổi chưa commit (Working Tree)' : 'Working Tree sạch'}
             <span class="ml-1.5 font-mono text-[10.5px] font-normal text-subtle">{graph.currentBranch}</span>
           </span>
 
@@ -479,7 +574,9 @@
             <button
               type="button"
               onclick={(e) => toggleExpand('__wt__', e)}
-              class="inline-flex h-5 shrink-0 items-center gap-0.5 rounded-full border border-warning/45 bg-warning-soft px-1.5 text-[10px] font-semibold text-warning hover:border-warning"
+              class="inline-flex h-5 shrink-0 items-center gap-0.5 rounded-full border px-1.5 text-[10px] font-semibold transition-colors {wtCountBadgeClass(
+                Boolean(expandedKeys['__wt__']),
+              )}"
               title="Xem các file chưa commit"
             >
               {wtCount} file
@@ -489,54 +586,149 @@
                 <ChevronRight size={10} />
               {/if}
             </button>
-          {:else if outgoingCommits.length > 0}
-            <span class="shrink-0 rounded-full border border-[#3b82f6]/35 bg-[#3b82f6]/12 px-1.5 py-0.2 text-[10px] font-medium text-[#60a5fa] tabular-nums">
-              {outgoingCommits.length}↑
-            </span>
           {/if}
         </div>
 
         <!-- Expanded Working Tree file list -->
         {#if wtCount > 0 && expandedKeys['__wt__']}
-          <div class="relative flex pl-2.5 pr-2.5">
-            <span class="relative w-4.5 shrink-0">
-              <span class="absolute top-0 bottom-0 left-1/2 w-[1.75px] -translate-x-1/2 bg-[#3b82f6]/75"></span>
+          <div class="relative flex px-2.5">
+            <span class="relative shrink-0" style={`width: ${railWidth}px`}>
+              <svg class="pointer-events-none absolute inset-0 h-full w-full" aria-hidden="true">
+                <line
+                  x1={laneX(topLane)}
+                  y1="0"
+                  x2={laneX(topLane)}
+                  y2="100%"
+                  stroke="var(--fg-strong)"
+                  stroke-width="2"
+                  stroke-opacity="0.7"
+                />
+              </svg>
             </span>
-            <div class="my-1 ml-2 flex-1 rounded-[8px] border border-line/80 bg-surface/75 px-2.5 py-1.5">
+            <div class="my-1 ml-2 flex-1 rounded-[6px] border border-line bg-surface px-2.5 py-1.5">
               {#each wt.files as f (f.path)}
                 <div class="flex items-center gap-1.5 py-0.5 font-mono text-[10.5px]">
                   <span class="inline-flex w-4.5 shrink-0 justify-center rounded border text-[9px] font-bold {statusBadgeClass(f.status)}">
                     {f.status}
                   </span>
-                  <span class="min-w-0 truncate text-fg/90" title={f.path}>{f.path}</span>
+                  <span class="min-w-0 flex-1 truncate text-fg" title={f.path}>{f.path}</span>
+                  {#if typeof f.sizeBytes === 'number' && f.sizeBytes > 0}
+                    <span class="shrink-0 text-[9.5px] text-success tabular-nums">{formatKb(f.sizeBytes)}</span>
+                  {/if}
                 </div>
               {/each}
             </div>
           </div>
         {/if}
 
-        <!-- Commit Rows (2-line readable layout: full-width subject on line 1, pills & SHA on line 2!) -->
+        <!-- Calm up-to-date banner when HEAD equals last packed checkpoint and Working Tree is clean -->
+        {#if isUpToDate}
+          <div class="flex items-center gap-2 px-2.5 py-1.5 select-none">
+            <span class="relative flex h-6 shrink-0 items-center justify-center" style={`width: ${railWidth}px`}>
+              <svg class="pointer-events-none absolute inset-0 h-full w-full" aria-hidden="true">
+                <line
+                  x1={laneX(layout.rows[0]?.lane ?? 0)}
+                  y1="0"
+                  x2={laneX(layout.rows[0]?.lane ?? 0)}
+                  y2="100%"
+                  stroke="var(--success)"
+                  stroke-width="2"
+                  stroke-opacity="0.65"
+                />
+              </svg>
+            </span>
+            <div class="flex min-w-0 flex-1 items-center justify-between gap-2 rounded-[6px] border border-success/35 bg-success-soft/60 px-2.5 py-1.5">
+              <span class="truncate text-[11px] font-medium text-success">
+                Nhánh này đã khớp với lần đóng gói VDI gần nhất
+                {#if formatCheckpointStamp(graph.lastPackedAt)}
+                  ({formatCheckpointStamp(graph.lastPackedAt)})
+                {/if}
+              </span>
+              {#if branchCommits.length > 0}
+                <button
+                  type="button"
+                  onclick={() => pickPreset('branch')}
+                  class="shrink-0 rounded-[4px] border border-success/45 bg-bg px-2 py-0.5 text-[10.5px] font-medium text-fg-strong transition-colors hover:border-success"
+                >
+                  Chọn lại cả nhánh
+                </button>
+              {/if}
+            </div>
+          </div>
+        {/if}
+
+        <!-- Commit Rows -->
         {#each commits as c, idx (c.sha)}
+          {@const rowMeta = layout.rows[idx]}
           {@const isSelected = selectedSet.has(c.sha)}
           {@const isExpanded = Boolean(expandedKeys[c.sha])}
           {@const isLast = idx === commits.length - 1}
-          {@const isActiveBlue = c.isHead || c.inBranch || c.isOutgoing}
-          {@const nextIsActiveBlue = !isLast && (commits[idx + 1].inBranch || commits[idx + 1].isOutgoing)}
+          {@const myX = laneX(rowMeta.lane)}
+          {@const railStyle = zoneRailColor(rowMeta.zone)}
+          {@const nextZone = !isLast ? layout.rows[idx + 1].zone : rowMeta.zone}
+          {@const nextRailStyle = zoneRailColor(nextZone)}
 
-          <!-- Subtle base branch cut-line divider right before the detected clean base commit -->
-          {#if c.isBase && idx > 0}
-            <div class="flex items-center gap-2 px-2.5 py-1.5 select-none">
-              <span class="relative flex h-4 w-4.5 shrink-0 items-center justify-center">
-                <span class="absolute top-[-6px] bottom-[-6px] left-1/2 w-[1.75px] -translate-x-1/2 bg-line-strong/80"></span>
+          <!-- Fork Bézier Curve / Base Branch Divider -->
+          {#if rowMeta.showBaseDividerAbove}
+            <div class="flex h-[26px] items-center gap-2 px-2.5 select-none">
+              <span class="relative h-full shrink-0" style={`width: ${railWidth}px`}>
+                <svg class="pointer-events-none block h-full w-full" aria-hidden="true">
+                  {#if rowMeta.isForkCurveRow}
+                    <path
+                      d={`M ${branchLaneX} 0 C ${branchLaneX} 13, ${baseLaneX} 13, ${baseLaneX} 26`}
+                      fill="none"
+                      stroke="var(--line-strong)"
+                      stroke-width="2"
+                    />
+                  {:else}
+                    <line
+                      x1={baseLaneX}
+                      y1="0"
+                      x2={baseLaneX}
+                      y2="26"
+                      stroke="var(--line)"
+                      stroke-width="2"
+                    />
+                  {/if}
+                </svg>
               </span>
-              <div class="h-px flex-1 bg-line/80"></div>
-              <span class="inline-flex items-center gap-1 rounded-full border border-line bg-surface-2/80 px-2 py-0.2 font-mono text-[9.5px] font-medium text-subtle">
+              <div class="h-px flex-1 bg-line"></div>
+              <span class="inline-flex items-center gap-1 rounded-full border border-line bg-surface px-2 py-0.5 font-mono text-[9.5px] font-medium text-subtle">
                 <GitBranch size={9} /> Nhánh gốc: {graph.baseRef || c.shortSha}
               </span>
-              <div class="h-px flex-1 bg-line/80"></div>
+              <div class="h-px flex-1 bg-line"></div>
             </div>
           {/if}
 
+          <!-- Green Horizontal VDI Checkpoint Divider (splits unpacked above from already-packed below) -->
+          {#if rowMeta.showCheckpointDividerAbove}
+            <div class="flex h-[24px] items-center gap-2 px-2.5 select-none">
+              <span class="relative h-full shrink-0" style={`width: ${railWidth}px`}>
+                <svg class="pointer-events-none block h-full w-full" aria-hidden="true">
+                  <line
+                    x1={myX}
+                    y1="0"
+                    x2={myX}
+                    y2="24"
+                    stroke="var(--success)"
+                    stroke-width="2"
+                    stroke-opacity="0.75"
+                  />
+                </svg>
+              </span>
+              <div class="h-px flex-1 border-t border-dashed border-success/55"></div>
+              <span class="inline-flex items-center gap-1 rounded-full border border-success/45 bg-success-soft px-2 py-0.5 text-[10px] font-semibold text-success">
+                <PackageCheck size={10} />
+                Đã đóng gói VDI tới đây · <code class="font-mono">{c.shortSha}</code>
+                {#if formatCheckpointStamp(graph.lastPackedAt)}
+                  <span class="opacity-80">· {formatCheckpointStamp(graph.lastPackedAt)}</span>
+                {/if}
+              </span>
+              <div class="h-px flex-1 border-t border-dashed border-success/55"></div>
+            </div>
+          {/if}
+
+          <!-- Commit Row -->
           <div
             role="button"
             tabindex="0"
@@ -548,96 +740,150 @@
                 toggleCommit(c, idx, e as unknown as MouseEvent);
               }
             }}
-            class="group relative flex cursor-pointer items-stretch gap-2 border-b border-line/30 px-2.5 py-1.5 text-left transition-colors select-none last:border-b-0 {isSelected
-              ? 'bg-[#3b82f6]/14 hover:bg-[#3b82f6]/19'
-              : 'hover:bg-surface-2/60'} {!isActiveBlue && !isSelected ? 'opacity-70 hover:opacity-100' : ''}"
+            class="group relative flex cursor-pointer items-stretch gap-2 border-b border-line/35 px-2.5 py-1.5 text-left transition-colors select-none last:border-b-0 {rowContainerClass(
+              isSelected,
+              rowMeta.zone,
+            )}"
             title={`${c.shortSha} · ${c.subject}\nTác giả: ${c.author} (${c.relTime})\nClick: chọn/bỏ · Kéo chuột qua ô tick để chọn hàng loạt · Shift+Click: chọn cả dải`}
           >
-            <!-- Left Git Graph Rail (continuous vertical blue line spanning full row height) -->
-            <span class="relative flex w-4.5 shrink-0 items-start justify-center pt-[5px]">
-              <!-- Top connector -->
-              <span
-                class="absolute top-[-7px] h-[16px] left-1/2 w-[1.75px] -translate-x-1/2 {isActiveBlue || c.isBase
-                  ? 'bg-[#3b82f6]/80'
-                  : 'bg-line-strong/75'}"
-              ></span>
-              <!-- Bottom connector -->
-              {#if !isLast}
-                <span
-                  class="absolute top-[11px] bottom-[-7px] left-1/2 w-[1.75px] -translate-x-1/2 {nextIsActiveBlue ||
-                  (isActiveBlue && commits[idx + 1]?.isBase)
-                    ? 'bg-[#3b82f6]/80'
-                    : 'bg-line-strong/75'}"
-                ></span>
-              {/if}
+            <!-- Vector SVG Rail Column (unbroken top-to-bottom trunk + top-aligned crisp node) -->
+            <span class="relative shrink-0" style={`width: ${railWidth}px`}>
+              <!-- Continuous Vertical Trunk Lines -->
+              <svg class="pointer-events-none absolute inset-0 h-full w-full" aria-hidden="true">
+                <line
+                  x1={myX}
+                  y1="0"
+                  x2={myX}
+                  y2="14"
+                  stroke={railStyle.stroke}
+                  stroke-width="2"
+                  stroke-opacity={railStyle.opacity}
+                />
+                {#if !isLast}
+                  <line
+                    x1={myX}
+                    y1="14"
+                    x2={myX}
+                    y2="100%"
+                    stroke={nextRailStyle.stroke}
+                    stroke-width="2"
+                    stroke-opacity={nextRailStyle.opacity}
+                  />
+                {/if}
+              </svg>
 
-              <!-- Node circle -->
-              {#if c.isHead}
-                <span
-                  class="relative z-10 size-[11px] rounded-full border-[2.5px] border-[#3b82f6] bg-bg {isSelected
-                    ? 'shadow-[0_0_0_2.5px_rgba(59,130,246,0.34)]'
-                    : ''}"
-                ></span>
-              {:else if isActiveBlue}
-                <span
-                  class="relative z-10 mt-[1px] size-[8.5px] rounded-full bg-[#3b82f6] {isSelected
-                    ? 'ring-2 ring-[#60a5fa]/55 ring-offset-1 ring-offset-bg'
-                    : ''}"
-                ></span>
-              {:else}
-                <span
-                  class="relative z-10 mt-[1px] size-[8px] rounded-full border-[1.75px] bg-bg {isSelected
-                    ? 'border-[#3b82f6] bg-[#3b82f6]'
-                    : 'border-subtle/80'}"
-                ></span>
-              {/if}
+              <!-- Fixed-aspect Node Circle + Merge Arc at y=14 -->
+              <svg
+                width={railWidth}
+                height="28"
+                viewBox={`0 0 ${railWidth} 28`}
+                class="pointer-events-none relative z-10 block"
+                aria-hidden="true"
+              >
+                {#if c.isMerge}
+                  <path
+                    d={`M ${myX + 7} 3 C ${myX + 7} 11, ${myX} 11, ${myX} 14`}
+                    fill="none"
+                    stroke="var(--fg-muted)"
+                    stroke-width="1.5"
+                    stroke-linecap="round"
+                  />
+                {/if}
+
+                {#if c.isHead}
+                  <circle
+                    cx={myX}
+                    cy="14"
+                    r="5.75"
+                    fill="var(--bg)"
+                    stroke="var(--fg-strong)"
+                    stroke-width="2"
+                  />
+                  <circle cx={myX} cy="14" r="2.5" fill="var(--fg-strong)" />
+                {:else if rowMeta.zone === 'unpacked'}
+                  <circle
+                    cx={myX}
+                    cy="14"
+                    r="4.25"
+                    fill="var(--fg-strong)"
+                    stroke="var(--bg)"
+                    stroke-width="1.5"
+                  />
+                {:else if rowMeta.zone === 'packed'}
+                  <circle
+                    cx={myX}
+                    cy="14"
+                    r="4"
+                    fill="var(--bg)"
+                    stroke={c.isLastPacked ? 'var(--success)' : 'var(--line-strong)'}
+                    stroke-width="2"
+                  />
+                {:else}
+                  <circle
+                    cx={myX}
+                    cy="14"
+                    r="3.75"
+                    fill="var(--bg)"
+                    stroke="var(--line-strong)"
+                    stroke-width="1.75"
+                  />
+                {/if}
+              </svg>
             </span>
 
-            <!-- Commit pick checkbox (supports press-and-drag bulk ticking!) -->
+            <!-- Commit pick checkbox (supports press-and-drag bulk ticking) -->
             <span
               onpointerdown={(e) => startDragPick(c, idx, e)}
               onclick={(e) => {
                 if (!e.shiftKey) e.stopPropagation();
               }}
               role="presentation"
-              class="mt-[2px] flex size-4 shrink-0 items-center justify-center rounded-[4.5px] border transition-colors {isSelected
-                ? 'border-[#3b82f6] bg-[#3b82f6] text-white'
-                : 'border-line-strong/90 bg-surface/75 text-transparent group-hover:border-[#3b82f6]/75'}"
+              class="mt-[4px] flex size-4 shrink-0 items-center justify-center rounded-[4px] border transition-colors {isSelected
+                ? 'border-primary-bg bg-primary-bg text-primary-fg'
+                : 'border-line-strong bg-bg text-transparent group-hover:border-fg-strong/80'}"
             >
               <Check size={10.5} strokeWidth={3} />
             </span>
 
-            <!-- Main 2-line content: Line 1 = Full readable subject, Line 2 = Badges + SHA + Author + Time -->
-            <div class="flex min-w-0 flex-1 flex-col gap-1">
-              <!-- Line 1: Full-width commit message (wraps cleanly up to 2 lines, zero badge crowding!) -->
+            <!-- Main 2-line content: Line 1 = subject + image/file badges; Line 2 = refs + SHA + time + author -->
+            <div class="flex min-w-0 flex-1 flex-col gap-1 pt-[1px]">
               <div class="flex items-start justify-between gap-2">
                 <div class="flex min-w-0 flex-1 items-start gap-1.5">
                   {#if c.isMerge}
-                    <GitMerge size={11.5} class="mt-0.5 shrink-0 text-orchid" aria-label="Merge commit" />
+                    <GitMerge size={11.5} class="mt-0.5 shrink-0 text-muted" aria-label="Merge commit" />
                   {/if}
                   <span
-                    class="line-clamp-2 min-w-0 flex-1 break-words text-[12px] leading-[1.35] {c.isHead
+                    class="line-clamp-2 min-w-0 flex-1 break-words text-[12px] leading-[1.35] {c.isHead || isSelected
                       ? 'font-semibold text-fg-strong'
-                      : isSelected
-                        ? 'font-medium text-fg-strong'
-                        : 'text-fg/92'}"
+                      : 'text-fg'}"
                   >
                     {c.subject}
                   </span>
                 </div>
 
-                <!-- File count toggle button -->
-                <button
-                  type="button"
-                  onclick={(e) => toggleExpand(c.sha, e)}
-                  class="mt-[1px] inline-flex h-5 shrink-0 items-center gap-0.5 rounded-[6px] border px-1.5 font-mono text-[10px] transition-colors {isExpanded
-                    ? 'border-[#3b82f6]/55 bg-[#3b82f6]/15 text-[#60a5fa]'
-                    : 'border-line bg-surface/75 text-muted hover:border-line-strong hover:text-fg-strong'}"
-                  title={`Xem ${c.fileCount} file thay đổi trong commit ${c.shortSha}`}
-                >
-                  <FileCode2 size={10} />
-                  <span class="tabular-nums">{c.fileCount}</span>
-                </button>
+                <div class="flex shrink-0 items-center gap-1 pt-[1px]">
+                  {#if rowMeta.imageCount > 0}
+                    <span
+                      class="inline-flex h-5 items-center gap-1 rounded-[5px] border border-success/40 bg-success-soft px-1.5 text-[10px] font-medium text-success"
+                      title={`Commit có ${rowMeta.imageCount} ảnh${rowMeta.imageBytes > 0 ? ` (${formatKb(rowMeta.imageBytes)})` : ''} — giữ nguyên gốc 100% SHA-256`}
+                    >
+                      <ImageIcon size={10} />
+                      <span class="tabular-nums">{rowMeta.imageCount}</span>
+                    </span>
+                  {/if}
+
+                  <button
+                    type="button"
+                    onclick={(e) => toggleExpand(c.sha, e)}
+                    class="inline-flex h-5 shrink-0 items-center gap-0.5 rounded-[5px] border px-1.5 font-mono text-[10px] transition-colors {isExpanded
+                      ? 'border-fg-strong/60 bg-surface-2 text-fg-strong'
+                      : 'border-line bg-surface text-muted hover:border-line-strong hover:text-fg-strong'}"
+                    title={`Xem ${c.fileCount} file thay đổi trong commit ${c.shortSha}`}
+                  >
+                    <FileCode2 size={10} />
+                    <span class="tabular-nums">{c.fileCount}</span>
+                  </button>
+                </div>
               </div>
 
               <!-- Line 2: Branch/tag pills + short SHA + time + author + quick "↑ Đến HEAD" -->
@@ -645,22 +891,22 @@
                 {#each c.refs.slice(0, 3) as r (r.name)}
                   {#if r.kind === 'head'}
                     <span
-                      class="inline-flex max-w-[190px] items-center gap-1 rounded-full bg-[#2563eb] px-2 py-0.2 font-mono text-[9.5px] font-semibold text-white shadow-xs"
+                      class="inline-flex max-w-[190px] items-center gap-1 rounded-full bg-primary-bg px-2 py-0.2 font-mono text-[9.5px] font-semibold text-primary-fg"
                       title={r.name}
                     >
-                      <Target size={9.5} class="shrink-0 opacity-90" />
+                      <Target size={9.5} class="shrink-0" />
                       <span class="truncate">{r.name}</span>
                     </span>
                   {:else if r.kind === 'remote'}
                     <span
-                      class="inline-flex max-w-[165px] items-center rounded-full border border-[#3b82f6]/40 bg-[#3b82f6]/12 px-1.5 py-0.2 font-mono text-[9.5px] font-medium text-[#60a5fa]"
+                      class="inline-flex max-w-[165px] items-center rounded-full border border-line-strong bg-surface-2 px-1.5 py-0.2 font-mono text-[9.5px] font-medium text-fg"
                       title={r.name}
                     >
                       <span class="truncate">{r.name}</span>
                     </span>
                   {:else}
                     <span
-                      class="inline-flex max-w-[140px] items-center rounded-full border border-line-strong bg-surface-2 px-1.5 py-0.2 font-mono text-[9.5px] text-muted"
+                      class="inline-flex max-w-[140px] items-center rounded-full border border-line bg-surface px-1.5 py-0.2 font-mono text-[9.5px] text-muted"
                       title={r.name}
                     >
                       <span class="truncate">{r.name}</span>
@@ -668,16 +914,16 @@
                   {/if}
                 {/each}
 
-                {#if c.isLastPacked}
+                {#if c.isLastPacked && !rowMeta.showCheckpointDividerAbove}
                   <span
                     class="inline-flex items-center gap-0.5 rounded-full border border-success/40 bg-success-soft px-1.5 py-0.2 text-[9.5px] font-semibold text-success"
-                    title="HEAD tại lần đóng gói VDI gần nhất"
+                    title="Mốc đã đóng gói VDI gần nhất"
                   >
                     <PackageCheck size={9.5} /> Đã gói
                   </span>
                 {/if}
 
-                <span class="font-mono text-subtle/95">{c.shortSha}</span>
+                <span class="font-mono text-subtle">{c.shortSha}</span>
                 <span aria-hidden="true">·</span>
                 <span>{compactTime(c.relTime)}</span>
                 {#if c.author}
@@ -689,7 +935,7 @@
                   <button
                     type="button"
                     onclick={(e) => selectFromHereToHead(idx, e)}
-                    class="ml-auto inline-flex items-center gap-0.5 rounded-full border border-transparent px-1.5 py-0.2 text-[9.5px] font-medium text-[#60a5fa] opacity-0 transition-opacity group-hover:opacity-100 hover:border-[#3b82f6]/45 hover:bg-[#3b82f6]/12 focus:opacity-100"
+                    class="ml-auto inline-flex items-center gap-0.5 rounded-full border border-transparent px-1.5 py-0.2 text-[9.5px] font-medium text-fg opacity-0 transition-opacity group-hover:opacity-100 hover:border-line-strong hover:bg-surface-2 focus:opacity-100"
                     title={`Chọn nhanh toàn bộ ${idx + 1} commit từ ${c.shortSha} lên đến HEAD`}
                   >
                     <ArrowUpToLine size={9.5} /> Đến HEAD ({idx + 1})
@@ -699,25 +945,30 @@
             </div>
           </div>
 
-          <!-- Inline expandable changed files drawer (keeps vertical rail unbroken!) -->
+          <!-- Inline expandable changed files drawer (keeps vertical SVG rail unbroken!) -->
           {#if isExpanded}
-            <div class="relative flex pl-2.5 pr-2.5">
-              <span class="relative w-4.5 shrink-0">
+            <div class="relative flex px-2.5">
+              <span class="relative shrink-0" style={`width: ${railWidth}px`}>
                 {#if !isLast}
-                  <span
-                    class="absolute top-0 bottom-0 left-1/2 w-[1.75px] -translate-x-1/2 {nextIsActiveBlue ||
-                    (isActiveBlue && commits[idx + 1]?.isBase)
-                      ? 'bg-[#3b82f6]/80'
-                      : 'bg-line-strong/75'}"
-                  ></span>
+                  <svg class="pointer-events-none absolute inset-0 h-full w-full" aria-hidden="true">
+                    <line
+                      x1={myX}
+                      y1="0"
+                      x2={myX}
+                      y2="100%"
+                      stroke={nextRailStyle.stroke}
+                      stroke-width="2"
+                      stroke-opacity={nextRailStyle.opacity}
+                    />
+                  </svg>
                 {/if}
               </span>
-              <div class="my-1 ml-2 flex-1 rounded-[8px] border border-line/80 bg-surface/75 px-2.5 py-1.5">
+              <div class="my-1 ml-2 flex-1 rounded-[6px] border border-line bg-surface px-2.5 py-1.5">
                 <div class="mb-1 text-[10.5px] font-medium text-fg-strong break-words">{c.subject}</div>
                 {#if c.files.length === 0}
                   <div class="text-[10.5px] text-subtle">Không có thay đổi file.</div>
                 {:else}
-                  <div class="max-h-[150px] overflow-y-auto">
+                  <div class="max-h-[160px] overflow-y-auto">
                     {#each c.files as f (`${c.sha}:${f.path}`)}
                       <div class="flex items-center gap-1.5 py-0.5 font-mono text-[10.5px]">
                         <span
@@ -727,7 +978,10 @@
                         >
                           {f.status}
                         </span>
-                        <span class="min-w-0 truncate text-fg/90" title={f.path}>{f.path}</span>
+                        <span class="min-w-0 flex-1 truncate text-fg" title={f.path}>{f.path}</span>
+                        {#if typeof f.sizeBytes === 'number' && f.sizeBytes > 0}
+                          <span class="shrink-0 text-[9.5px] text-success tabular-nums">{formatKb(f.sizeBytes)}</span>
+                        {/if}
                       </div>
                     {/each}
                   </div>
@@ -743,7 +997,7 @@
               type="button"
               onclick={onLoadMore}
               disabled={loading}
-              class="rounded-full border border-line bg-surface-2/80 px-3 py-1 text-[10.5px] font-medium text-muted transition-colors hover:border-accent/55 hover:text-fg-strong disabled:opacity-50"
+              class="rounded-full border border-line bg-surface px-3 py-1 text-[10.5px] font-medium text-muted transition-colors hover:border-line-strong hover:text-fg-strong disabled:opacity-50"
             >
               Tải thêm commit cũ hơn…
             </button>
@@ -755,19 +1009,17 @@
 
   <!-- Live selection summary strip -->
   <div
-    class="flex flex-wrap items-center justify-between gap-2 rounded-[10px] border px-2.5 py-1.5 text-[11px] {selectionInfo.empty
+    class="flex shrink-0 flex-wrap items-center justify-between gap-2 rounded-[8px] border px-2.5 py-1.5 text-[11px] {selectionInfo.empty
       ? 'border-warning/35 bg-warning-soft/50 text-warning'
-      : selectionInfo.contiguous
-        ? 'border-[#3b82f6]/35 bg-[#3b82f6]/10 text-fg-strong'
-        : 'border-orchid/40 bg-accent-soft/75 text-fg-strong'}"
+      : 'border-line bg-surface text-fg-strong'}"
   >
     <span class="flex min-w-0 items-center gap-1.5">
-      <GitCommitHorizontal size={13} class="shrink-0 text-[#60a5fa]" />
+      <GitCommitHorizontal size={13} class="shrink-0 text-fg-strong" />
       <span class="truncate font-medium" title={selectionInfo.label}>{selectionInfo.label}</span>
     </span>
     <div class="flex shrink-0 items-center gap-2 text-[10px] text-subtle">
       {#if !selectionInfo.empty && selectionInfo.fileCount > 0}
-        <span class="rounded-full border border-line bg-surface/80 px-1.5 py-0.2 font-mono font-medium text-fg tabular-nums">
+        <span class="rounded-full border border-line bg-bg px-1.5 py-0.2 font-mono font-medium text-fg tabular-nums">
           ~{selectionInfo.fileCount} file
         </span>
       {/if}

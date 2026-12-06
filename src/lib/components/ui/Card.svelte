@@ -18,22 +18,20 @@
 
 <section class={cx('lunor-card flex min-w-0 flex-col', klass)}>
   {#if title || actions}
-    <header class="flex min-h-13 items-center justify-between gap-3 border-b border-line px-4.5 py-2.5">
-      <div class="flex min-w-0 items-center gap-2.5">
+    <header class="flex min-h-11 items-center justify-between gap-3 border-b border-line px-4 py-2">
+      <div class="flex min-w-0 items-center gap-2">
         {#if Icon}
-          <span class="flex size-7 shrink-0 items-center justify-center rounded-full border border-accent/25 bg-accent-soft text-orchid">
-            <Icon size={14} strokeWidth={1.9} />
-          </span>
+          <Icon size={14} strokeWidth={1.85} class="shrink-0 text-muted" />
         {/if}
         <div class="min-w-0">
-          {#if title}<h3 class="truncate text-[13.5px] font-semibold tracking-tight text-fg-strong">{title}</h3>{/if}
-          {#if subtitle}<p class="truncate text-2xs text-muted">{subtitle}</p>{/if}
+          {#if title}<h3 class="font-title truncate text-[14px] text-fg-strong">{title}</h3>{/if}
+          {#if subtitle}<p class="truncate text-[11px] text-muted">{subtitle}</p>{/if}
         </div>
       </div>
       {#if actions}<div class="flex shrink-0 items-center gap-1.5">{@render actions()}</div>{/if}
     </header>
   {/if}
-  <div class={cx('flex min-h-0 flex-1 flex-col gap-3.5 p-4.5', bodyClass)}>
+  <div class={cx('flex min-h-0 flex-1 flex-col gap-3 p-4', bodyClass)}>
     {@render children()}
   </div>
 </section>

@@ -3,16 +3,20 @@
   import {
     Bell,
     Bot,
+    Bug,
     ClipboardCopy,
     Code,
+    Code2,
     CornerDownLeft,
     FileJson,
     FileText,
+    GitBranch,
     Workflow,
     Layers,
     MessageSquarePlus,
     Moon,
     PackageOpen,
+    PanelRight,
     Play,
     Plus,
     ScanSearch,
@@ -21,9 +25,11 @@
     SlidersHorizontal,
     Square,
     Sun,
+    Terminal,
     Trash2,
   } from '@lucide/svelte';
   import { copyAntigravityContext, importNewBundle, openAnnotator, packVdi, runCode, runPlan } from '../commands';
+  import { gitStore } from '../stores/git.svelte';
   import { tasks } from '../stores/tasks.svelte';
   import { ui } from '../stores/ui.svelte';
   import type { TabId } from '../types';
@@ -49,11 +55,13 @@
   const running = $derived(tasks.isRunning);
 
   const tabCmds: { id: TabId; label: string; icon: LucideIcon }[] = [
-    { id: 'inputs', label: 'Figma → Code (Giao diện 100%)', icon: Layers },
-    { id: 'live', label: 'Soi Live CSS (Kết quả từng màn & AI Fix)', icon: ScanSearch },
-    { id: 'vdi', label: 'Đóng gói VDI', icon: PackageOpen },
-    { id: 'tlgp', label: 'Tài liệu TLGP', icon: FileText },
-    { id: 'bizflow', label: 'Sơ đồ nghiệp vụ (TLNV ↔ code)', icon: Workflow },
+    { id: 'bugfix', label: 'Fix Bug (Soi FE/BE · Sửa bug · Bản đồ)', icon: Bug },
+    { id: 'bizflow', label: 'Hiểu nghiệp vụ (Sổ tay TLNV · Sơ đồ trực quan)', icon: Workflow },
+    { id: 'vdi', label: 'Đóng gói VDI (Cây commit SVG · Băng chuyền copy)', icon: PackageOpen },
+    { id: 'inputs', label: 'Figma → Code (Khi làm feature mới)', icon: Layers },
+    { id: 'live', label: 'Soi Live CSS (Đối chiếu parity giao diện)', icon: ScanSearch },
+    { id: 'tlgp', label: 'Tài liệu TLGP (Xuất Word / Google Docs)', icon: FileText },
+    { id: 'code', label: 'Xem nhanh Code & Diff (Code Workbench)', icon: Code2 },
   ];
 
   const commands = $derived.by<Cmd[]>(() => {
@@ -105,6 +113,35 @@
     });
     list.push({ id: 'import', group: 'Lệnh', label: 'Import màn hình Figma (.json)', icon: FileJson, keywords: 'bundle figma', run: importNewBundle });
 
+    if (gitStore.isGitRepo) {
+      list.push({
+        id: 'git-switch-branch',
+        group: 'Lệnh',
+        label: `Chuyển nhánh Git (đang ở ${gitStore.currentBranch})`,
+        icon: GitBranch,
+        keywords: 'git branch switch checkout nhanh',
+        run: () => gitStore.openPopover('branches'),
+      });
+      list.push({
+        id: 'git-changes',
+        group: 'Lệnh',
+        label: `Kiểm tra thay đổi Git (${gitStore.dirtyCount} file${gitStore.whitespaceOnlyCount > 0 ? ` · ${gitStore.whitespaceOnlyCount} space` : ''})`,
+        icon: GitBranch,
+        keywords: 'git status dirty diff whitespace space',
+        run: () => gitStore.openPopover('changes'),
+      });
+      if (gitStore.whitespaceOnlyCount > 0) {
+        list.push({
+          id: 'git-discard-ws',
+          group: 'Lệnh',
+          label: `Hoàn tác ${gitStore.whitespaceOnlyCount} file chỉ đổi khoảng trắng (space)`,
+          icon: GitBranch,
+          keywords: 'discard revert whitespace space git',
+          run: () => void gitStore.discardWhitespaceOnly(),
+        });
+      }
+    }
+
     if (hasTask) {
       list.push({ id: 'vdi', group: 'Lệnh', label: 'Đóng gói VDI ngay (.ps1)', icon: PackageOpen, keywords: 'pack vdi ps1', run: packVdi });
       list.push({ id: 'annot', group: 'Lệnh', label: 'Mở khung khoanh vùng & đánh số TLGP', icon: ScanSearch, keywords: 'tlgp annotator', run: openAnnotator });
@@ -131,7 +168,7 @@
           id: `tab-${t.id}`,
           group: 'Điều hướng',
           label: `Chuyển sang ${t.label}`,
-          hint: `${modKey}${i + 1}`,
+          hint: t.id === 'code' ? undefined : `${modKey}${i + 1}`,
           icon: t.icon,
           keywords: 'tab module',
           run: () => ui.setTab(t.id),
@@ -151,6 +188,26 @@
     }
 
     list.push({
+      id: 'toggle-terminal',
+      group: 'Giao diện',
+      label: ui.terminalOpen ? 'Ẩn Terminal nhúng' : 'Mở Terminal nhúng (zsh / bash)',
+      hint: 'Ctrl+`',
+      icon: Terminal,
+      keywords: 'terminal shell bash zsh pty console',
+      run: () => ui.toggleTerminal(),
+    });
+    list.push({
+      id: 'toggle-chat-dock',
+      group: 'Giao diện',
+      label: ui.agentDocked ? 'Chuyển Chat sang dạng ngăn phủ (Drawer)' : 'Ghim Chat chia đôi màn hình (Docked Split)',
+      icon: PanelRight,
+      keywords: 'split dock chat pane drawer',
+      run: () => {
+        ui.toggleAgentDocked();
+        ui.agentDrawerOpen = true;
+      },
+    });
+    list.push({
       id: 'notif',
       group: 'Giao diện',
       label: 'Mở Trung tâm Thông báo',
@@ -161,19 +218,20 @@
     list.push({
       id: 'theme',
       group: 'Giao diện',
-      label: ui.theme === 'dark' ? 'Chuyển sang Alabaster Sáng' : 'Chuyển sang Obsidian Cam',
+      label: ui.theme === 'dark' ? 'Chuyển nhanh sang Ivory (Sáng)' : 'Chuyển nhanh sang Default (Tối)',
       icon: ui.theme === 'dark' ? Sun : Moon,
-      keywords: 'theme dark light glass cam den',
+      keywords: 'theme dark light sang toi',
       run: () => ui.toggleTheme(),
     });
     list.push({
       id: 'config',
       group: 'Giao diện',
-      label: ui.configCollapsed ? 'Hiện thanh cấu hình Repo / Model' : 'Ẩn thanh cấu hình Repo / Model',
+      label: 'Cấu hình Repo đích / Effort / Model / Auto-approve',
       icon: SlidersHorizontal,
-      run: () => ui.toggleConfig(),
+      keywords: 'repo effort model auto approve config cau hinh',
+      run: () => ui.openSettings('workspace'),
     });
-    list.push({ id: 'settings', group: 'Giao diện', label: 'Cài đặt & Hiệu năng', hint: `${modKey},`, icon: Settings, run: () => (ui.settingsOpen = true) });
+    list.push({ id: 'settings', group: 'Giao diện', label: 'Cài đặt', hint: `${modKey},`, icon: Settings, run: () => ui.openSettings('appearance') });
     return list;
   });
 
@@ -220,9 +278,9 @@
   }
 </script>
 
-<Dialog open={ui.paletteOpen} onclose={close} label="Bảng lệnh Kounter" position="top" class="w-[600px] max-w-[92vw] overflow-hidden">
-  <div class="flex items-center gap-2.5 border-b border-line px-4 transition-colors focus-within:border-accent/65 focus-within:bg-accent-soft/20">
-    <Search size={15} aria-hidden="true" class="shrink-0 text-orchid" />
+<Dialog open={ui.paletteOpen} onclose={close} label="Bảng lệnh Kounter" position="top" class="w-[580px] max-w-[92vw] overflow-hidden">
+  <div class="flex items-center gap-2.5 border-b border-line bg-bg px-3.5">
+    <Search size={14} aria-hidden="true" class="shrink-0 text-muted" />
     <input
       bind:value={query}
       onkeydown={onKey}
@@ -234,18 +292,18 @@
       aria-activedescendant={results[activeIdx] ? `cmd-${results[activeIdx].id}` : undefined}
       spellcheck="false"
       autocomplete="off"
-      class="h-12 flex-1 rounded-md bg-transparent px-1 text-[13.5px] text-fg-strong placeholder:text-subtle focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent/45"
+      class="h-11 flex-1 bg-transparent px-1 text-[12.5px] text-fg-strong placeholder:text-muted/70"
     />
     <Kbd>esc</Kbd>
   </div>
-  <div bind:this={listEl} id="palette-list" role="listbox" aria-label="Kết quả" class="max-h-[56vh] overflow-y-auto p-2">
+  <div bind:this={listEl} id="palette-list" role="listbox" aria-label="Kết quả" class="max-h-[56vh] overflow-y-auto bg-surface p-1.5">
     {#if results.length === 0}
-      <p class="px-3 py-8 text-center text-[12px] text-subtle">Không tìm thấy lệnh phù hợp.</p>
+      <p class="px-3 py-8 text-center text-[11.5px] text-muted">Không tìm thấy lệnh phù hợp.</p>
     {/if}
     {#each results as cmd, i (cmd.id)}
       {@const Icon = cmd.icon}
       {#if !query.trim() && (i === 0 || results[i - 1].group !== cmd.group)}
-        <div class="px-2.5 pt-2.5 pb-1 text-[10px] font-semibold tracking-wider text-subtle uppercase">{cmd.group}</div>
+        <div class="px-2 pt-2 pb-1 text-[10px] tracking-widest text-muted/75 uppercase">{cmd.group}</div>
       {/if}
       <button
         type="button"
@@ -257,14 +315,14 @@
         onmousemove={() => (activeIdx = i)}
         onclick={() => exec(cmd)}
         class={cx(
-          'flex h-9.5 w-full items-center gap-2.5 rounded-[11px] px-3 text-left text-[12.5px] transition-colors',
-          i === activeIdx ? 'lunor-nav-active text-fg-strong' : 'border border-transparent text-fg/85',
+          'flex h-8.5 w-full items-center gap-2.5 rounded-md px-2.5 text-left text-[12px] transition-colors',
+          i === activeIdx ? 'bg-surface-2 text-fg-strong' : 'text-fg/85 hover:bg-surface-2/60',
         )}
       >
-        <Icon size={14} class={i === activeIdx ? 'text-orchid' : 'text-muted'} />
+        <Icon size={13} class={i === activeIdx ? 'text-fg-strong' : 'text-muted'} />
         <span class="min-w-0 flex-1 truncate">{cmd.label}</span>
-        {#if cmd.hint}<span class="shrink-0 font-mono text-2xs text-subtle">{cmd.hint}</span>{/if}
-        {#if i === activeIdx}<CornerDownLeft size={12} class="shrink-0 text-orchid" />{/if}
+        {#if cmd.hint}<span class="shrink-0 text-[10.5px] text-muted">{cmd.hint}</span>{/if}
+        {#if i === activeIdx}<CornerDownLeft size={11} class="shrink-0 text-muted" />{/if}
       </button>
     {/each}
   </div>

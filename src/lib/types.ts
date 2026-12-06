@@ -1,8 +1,104 @@
 // Shapes mirror the legacy Node server (task.json on disk) — see ARCHITECTURE.md.
 
 export type TaskStatus = 'idle' | 'running' | 'done' | 'error' | (string & {});
-export type RunMode = 'plan' | 'accept-edits' | (string & {});
+export type RunMode = 'plan' | 'accept-edits' | 'auto' | 'default' | (string & {});
 export type Effort = 'low' | 'medium' | 'high' | 'xhigh' | 'max';
+export type AgyTransport = 'acp' | 'headless';
+
+export interface AcpToolCall {
+  id: string;
+  title: string;
+  kind?: string;
+  status?: 'pending' | 'in_progress' | 'completed' | 'failed' | string;
+  inputPreview?: string;
+  outputPreview?: string;
+  locations?: string[];
+}
+
+export interface AcpPlanEntry {
+  content: string;
+  priority?: string;
+  status?: 'pending' | 'in_progress' | 'completed' | string;
+}
+
+export interface AcpPermissionOption {
+  optionId: string;
+  name: string;
+  kind?: 'allow_once' | 'allow_always' | 'reject_once' | 'reject_always' | string;
+}
+
+export interface AcpPermissionRequest {
+  taskId: string;
+  runId: string;
+  requestId: string;
+  toolTitle: string;
+  toolKind?: string;
+  inputPreview?: string;
+  locations?: string[];
+  options: AcpPermissionOption[];
+}
+
+export interface AcpSlashCommand {
+  name: string;
+  description?: string;
+}
+
+export interface AcpContextUsage {
+  used: number;
+  size: number;
+}
+
+export interface AcpConfigOption {
+  id: string;
+  name: string;
+  category?: string;
+  type?: string;
+  currentValue?: string;
+  options?: { value: string; name: string; description?: string }[];
+}
+
+export interface AgyModelOption {
+  id: string;
+  name: string;
+  baseModel: string;
+  effort?: string | null;
+}
+
+export interface AgyBaseModel {
+  id: string;
+  name: string;
+  efforts: string[];
+}
+
+export interface AgyQuotaItem {
+  group: string;
+  window: '5h' | 'weekly' | 'other' | string;
+  windowLabel: string;
+  remainingPct: number;
+  resetAt: string;
+}
+
+export interface AgyCapabilitiesResponse {
+  ok: boolean;
+  installed: boolean;
+  acpSupported: boolean;
+  version: string;
+  bin: string;
+  transport: AgyTransport;
+  sandbox: boolean;
+  models: AgyModelOption[];
+  baseModels: AgyBaseModel[];
+  quota: AgyQuotaItem[];
+  modes: { id: string; name: string; description?: string }[];
+  fetchedAt?: string;
+}
+
+export interface PromptImageAttachment {
+  name?: string;
+  mimeType: string;
+  base64: string;
+  previewUrl?: string;
+}
 
 export interface ScreenAsset {
   fileName: string;
@@ -161,7 +257,18 @@ export interface InspectedAssetItem {
   screenGroups?: string[];
   occurrences: number;
   reusedRepoRelPath?: string | null;
+  suggestedHtmlCss?: boolean;
+  htmlCssKind?: string | null;
+  htmlCssReason?: string | null;
+  colorDuplicateCount?: number;
   warnings: string[];
+}
+
+export interface ExistingRepoAssetFile {
+  relPath: string;
+  dir: string;
+  fileName: string;
+  sha256: string;
 }
 
 export interface InspectAssetsResponse {
@@ -171,9 +278,40 @@ export interface InspectAssetsResponse {
   dedupSavedCount: number;
   reusedRepoCount: number;
   warningCount: number;
+  htmlCssCount?: number;
+  colorDuplicateGroupsCount?: number;
   iconCount: number;
   imageCount: number;
   items: InspectedAssetItem[];
+  existingRepoFiles?: ExistingRepoAssetFile[];
+  detectedDirs?: {
+    iconDir?: string;
+    imageDir?: string;
+    iconSubdirs?: string[];
+    imageSubdirs?: string[];
+  };
+}
+
+export interface RepoSvgItem {
+  relPath: string;
+  dir: string;
+  fileName: string;
+  sha256: string;
+  sizeBytes: number;
+  width?: number | null;
+  height?: number | null;
+  viewBox?: string | null;
+  svgContent?: string | null;
+  duplicatePaths: string[];
+}
+
+export interface RepoSvgsResponse {
+  ok: boolean;
+  totalCount: number;
+  duplicateGroupsCount: number;
+  duplicateFilesCount: number;
+  dirs: string[];
+  items: RepoSvgItem[];
   detectedDirs?: {
     iconDir?: string;
     imageDir?: string;
@@ -218,22 +356,6 @@ export interface ExecutionWave {
   primaryIds: string[];
   screenIds: string[];
   screenCount: number;
-}
-
-export interface StateDiffResponse {
-  ok: boolean;
-  baseScreenId: string;
-  baseScreenName: string;
-  variantChanges: string[];
-  styleChanges: string[];
-  assetChanges: string[];
-  addedTexts: string[];
-  removedTexts: string[];
-  addedNodes: string[];
-  removedNodes: string[];
-  newAssets: string[];
-  sharedAssetCount: number;
-  totalChangeCount: number;
 }
 
 export interface AutoClusterResponse {
@@ -339,9 +461,41 @@ export interface RunUsage {
   [key: string]: unknown;
 }
 
+export interface RunCheckpoint {
+  preTree: string;
+  postTree?: string;
+  branch?: string;
+  headSha?: string;
+  createdAt?: string;
+  filesChanged?: number;
+  additions?: number;
+  deletions?: number;
+  changedFiles?: string[];
+}
+
+export interface CheckpointPreviewFile {
+  path: string;
+  action: 'restore' | 'delete' | 'recreate' | (string & {});
+  additions: number;
+  deletions: number;
+}
+
+export interface CheckpointPreviewResponse {
+  ok: boolean;
+  currentBranch: string;
+  checkpointBranch: string;
+  branchMismatch: boolean;
+  totalChanges: number;
+  restoreCount: number;
+  deleteCount: number;
+  recreateCount: number;
+  files: CheckpointPreviewFile[];
+}
+
 export interface Run {
   runId: string;
   agentProvider?: string;
+  transport?: 'acp' | 'headless' | string;
   mode: RunMode;
   startedAt: string;
   finishedAt?: string;
@@ -350,6 +504,9 @@ export interface Run {
   userMessage?: string;
   promptPreview?: string;
   responseText?: string;
+  thinkingText?: string;
+  toolCalls?: AcpToolCall[];
+  planEntries?: AcpPlanEntry[];
   durationSeconds?: number;
   usage?: RunUsage;
   exitCode?: number | null;
@@ -357,6 +514,8 @@ export interface Run {
   error?: string;
   stderr?: string;
   deniedActions?: unknown[];
+  /** Non-destructive Git tree snapshot captured right before/after this prompt turn. */
+  checkpoint?: RunCheckpoint | null;
 }
 
 export type TlgpGdocsInsertMode = 'upsert_module' | 'replace_section' | 'append_section' | 'append';
@@ -453,11 +612,15 @@ export interface Task {
   id: string;
   title: string;
   repoPath: string;
+  /** Optional Git branch bound to this Feature for Branch-Aware Workspace sync. */
+  gitBranch?: string;
   mode: RunMode;
   model: string;
   effort: Effort | string;
   autoApprove: boolean;
   conversationId: string | null;
+  /** Index into `runs` where the active chat session begins (set when starting "+ Chat mới"). */
+  chatSessionStartIdx?: number;
   status: TaskStatus;
   screens: Screen[];
   tlnvFiles: DocFile[];
@@ -475,6 +638,8 @@ export interface Task {
   tlgpConfig?: Partial<TlgpConfig>;
   tlgpSkillConfig?: TlgpSkillConfig;
   tlgpAnnotatorUrl?: string;
+  /** Lightweight Fix Bug counter badge synced from bugfix/bugs.json. */
+  bugfixSummary?: BugfixSummary;
   /** Bumped by the backend whenever `bizflow/bizflow.json` changes (parse / AI map / save). */
   bizflowUpdatedAt?: string;
   runs: Run[];
@@ -487,6 +652,7 @@ export type TaskPatch = Partial<
     Task,
     | 'title'
     | 'repoPath'
+    | 'gitBranch'
     | 'mode'
     | 'model'
     | 'effort'
@@ -504,6 +670,7 @@ export type TaskPatch = Partial<
     | 'tlgpConfig'
     | 'tlgpSkillConfig'
     | 'conversationId'
+    | 'chatSessionStartIdx'
   >
 >;
 
@@ -606,6 +773,7 @@ export interface GitGraphRef {
 export interface GitGraphFile {
   status: string;
   path: string;
+  sizeBytes?: number;
 }
 
 export interface GitGraphCommit {
@@ -634,6 +802,8 @@ export interface GitGraphWorkingTree {
   files: GitGraphFile[];
 }
 
+export type VdiAutoFollowMode = 'manual' | 'branch' | 'outgoing' | 'head' | 'since-last-pack';
+
 export interface GitGraphResponse {
   ok: boolean;
   error?: string;
@@ -644,6 +814,8 @@ export interface GitGraphResponse {
   baseRef: string;
   baseSha: string;
   baseShort: string;
+  lastPackedSha?: string;
+  lastPackedAt?: string;
   outgoingCount: number;
   branchCommitCount: number;
   hasMore: boolean;
@@ -734,12 +906,6 @@ export interface TlgpInfoResponse {
   files: ToolFile[];
   autoAnnotated?: TlgpAutoAnnotatedGroup[];
   history?: TlgpHistoryEntry[];
-}
-export interface AnnotatorResponse {
-  ok: boolean;
-  url: string;
-  alreadyRunning?: boolean;
-  task?: Task;
 }
 
 export type TlgpPillCorner = 'top_left' | 'top_right' | 'bottom_left' | 'bottom_right';
@@ -980,6 +1146,155 @@ export interface AppSettings {
   agyBin: string;
   agentProvider?: AgentProvider;
   customAgentArgs?: string;
+  agyTransport?: AgyTransport;
+  agySandbox?: boolean;
+  agyAgent?: string;
+}
+
+export interface AgyConversationItem {
+  id: string;
+  size: string;
+  modified: string;
+  status: string;
+  title: string;
+}
+
+export interface AgyConversationsResponse {
+  ok: boolean;
+  totalCount: number;
+  totalSize: string;
+  conversations: AgyConversationItem[];
+}
+
+export interface AgyMcpServer {
+  name: string;
+  type: string;
+  status: string;
+  enabled: boolean;
+  target: string;
+}
+
+export interface AgyPluginInfo {
+  name: string;
+  enabled: boolean;
+  version?: string;
+  source?: string;
+  path?: string;
+  skills?: string[];
+  mcpServers?: string[];
+  agents?: string[];
+  rules?: string[];
+  hooks?: string[];
+}
+
+export interface AgyExtensionsResponse {
+  ok: boolean;
+  mcpServers: AgyMcpServer[];
+  plugins: AgyPluginInfo[];
+  agents: string[];
+  selectedAgent: string;
+}
+
+export interface AgyRemoteControlStatus {
+  ok: boolean;
+  running: boolean;
+  instanceName: string;
+  url: string;
+  raw: string;
+  actionOutput?: string;
+}
+
+export interface RepoChangedFile {
+  relPath: string;
+  status: 'modified' | 'added' | 'deleted' | 'renamed' | 'untracked' | (string & {});
+  additions: number;
+  deletions: number;
+}
+
+export interface RepoDiffResponse {
+  ok: boolean;
+  files: RepoChangedFile[];
+  selectedFile: string | null;
+  diff: string;
+}
+
+export interface RepoTreeEntry {
+  name: string;
+  relPath: string;
+  isDir: boolean;
+  sizeBytes: number;
+  gitStatus?: 'modified' | 'added' | 'deleted' | 'untracked' | string | null;
+}
+
+export interface RepoFileResponse {
+  ok: boolean;
+  relPath: string;
+  binary: boolean;
+  sizeBytes: number;
+  content: string;
+  headContent?: string | null;
+  gitStatus?: string | null;
+  isGitRepo?: boolean;
+  lineCount: number;
+  language: string;
+}
+
+export interface GitWorkspaceFile {
+  path: string;
+  status: 'M' | 'A' | 'D' | 'R' | 'U' | '?' | (string & {});
+  staged: boolean;
+  unstaged: boolean;
+  untracked: boolean;
+  additions: number;
+  deletions: number;
+  whitespaceOnly: boolean;
+}
+
+export interface GitBranchRef {
+  name: string;
+  isRemote: boolean;
+  isCurrent: boolean;
+  headShort: string;
+  relTime: string;
+}
+
+export interface GitAutoStash {
+  ref: string;
+  message: string;
+}
+
+export interface GitWorkspaceStatus {
+  ok: boolean;
+  isGitRepo: boolean;
+  repoPath: string;
+  currentBranch: string;
+  detached: boolean;
+  headShort: string;
+  upstream: string;
+  ahead: number;
+  behind: number;
+  clean: boolean;
+  dirtyCount: number;
+  whitespaceOnlyCount: number;
+  files: GitWorkspaceFile[];
+  branches: GitBranchRef[];
+  autoStashForBranch: GitAutoStash | null;
+}
+
+export interface GitSwitchResult {
+  ok: boolean;
+  switched: boolean;
+  needsDirtyAction?: boolean;
+  dirtyCount?: number;
+  fromBranch?: string;
+  toBranch?: string;
+  targetBranch?: string;
+  headSha?: string;
+  stashedFrom?: boolean;
+  hasAutoStash?: boolean;
+  autoStashRef?: string | null;
+  autoStashMessage?: string | null;
+  message?: string;
 }
 
 export interface EnvCheckItem {
@@ -1002,6 +1317,16 @@ export interface EnvCheckResponse {
 export interface AgyPayload {
   event?: string;
   text?: string;
+  text_delta?: string;
+  tool?: AcpToolCall;
+  entries?: AcpPlanEntry[];
+  used?: number;
+  size?: number;
+  commands?: AcpSlashCommand[];
+  sessionId?: string;
+  transport?: string;
+  tier?: { name?: string; id?: string } | null;
+  configOptions?: AcpConfigOption[];
   step_update?: {
     text_delta?: string;
     step_type?: string;
@@ -1018,12 +1343,391 @@ export type StudioEvent =
   | { event: 'studio-focus'; data: { taskId?: string | null; tab?: TabId; task?: Task } }
   | { event: 'agy-event'; data: { taskId: string; runId: string; payload: AgyPayload } }
   | { event: 'agy-done'; data: { taskId: string; runId: string; code?: number | null; signal?: string | null; status?: string; error?: string } }
+  | { event: 'agy-permission'; data: AcpPermissionRequest }
+  | { event: 'agy-permission-resolved'; data: { taskId: string; requestId: string } }
   | { event: 'bridge-status'; data: { online: boolean; port: number; error?: string } }
   | { event: 'settings-updated'; data: { settings: AppSettings; defaultRepoPath: string } }
   | { event: 'git-updated'; data: { repoPath: string; fingerprint: string; ts: string } }
+  | {
+      event: 'branch-switched';
+      data: { repoPath: string; fromBranch: string; toBranch: string; headSha: string; hasAutoStash?: boolean; ts: string };
+    }
+  | { event: 'terminal-data'; data: { termId: string; dataB64: string } }
+  | { event: 'terminal-exit'; data: { termId: string } }
   | {
       event: 'gdocs-auth';
       data: { phase: string; authUrl?: string; message?: string; status?: TlgpStatus };
     };
 
-export type TabId = 'inputs' | 'live' | 'vdi' | 'tlgp' | 'bizflow';
+export interface BugfixSummary {
+  total: number;
+  open: number;
+  readyToTest: number;
+  done: number;
+  failed: number;
+  committed: number;
+  activeCount: number;
+  beIssueCount?: number;
+}
+
+export type BugStatus =
+  | 'open'
+  | 'tracing'
+  | 'fixing'
+  | 'ready_to_test'
+  | 'done'
+  | 'failed'
+  | 'be_issue'
+  | 'committed';
+export type BugTraceVerdict = 'fe' | 'be' | 'both' | 'need_network' | 'mixed';
+export type BugCategory = 'ui-style' | 'logic-state' | 'api-data' | 'navigation-guard' | 'i18n-text' | (string & {});
+export type BugBatchStrategy = 'fast' | 'smart-waves' | 'sequential' | 'plan-only';
+
+export interface GraphSymbol {
+  name: string;
+  kind: string;
+  line: number;
+  file: string;
+}
+
+export interface GraphNode {
+  id: string;
+  kind: 'route' | 'component' | 'store' | 'service' | 'model' | 'i18n' | 'bug' | (string & {});
+  label: string;
+  relPath: string;
+  files: string[];
+  selector?: string;
+  classNames: string[];
+  symbols: GraphSymbol[];
+  i18nKeys: string[];
+  gitTouched: boolean;
+  summary: string;
+  aiNote?: string;
+  vaultNoteRel: string;
+  communityId?: number;
+  communityLabel?: string;
+  degree?: number;
+  godScore?: number;
+  isGodNode?: boolean;
+}
+
+export interface GraphEdge {
+  id: string;
+  from: string;
+  to: string;
+  kind: string;
+  label: string;
+  confidence?: 'EXTRACTED' | 'INFERRED' | 'AMBIGUOUS' | (string & {});
+  line?: number;
+  symbol?: string;
+  isBridge?: boolean;
+}
+
+export interface GraphCommunity {
+  id: number;
+  label: string;
+  nodeIds: string[];
+  size: number;
+  godNodeId?: string;
+  colorIdx: number;
+}
+
+export interface GraphReport {
+  communities: GraphCommunity[];
+  godNodes: string[];
+  bridges: string[];
+  extractedEdgeCount: number;
+  inferredEdgeCount: number;
+  cacheHits: number;
+  cacheMisses: number;
+}
+
+export interface FeatureGraphPayload {
+  scopeDir: string;
+  headSha: string;
+  builtAt: string;
+  buildMs: number;
+  featureDirs: string[];
+  nodeCount: number;
+  edgeCount: number;
+  i18nCount: number;
+  fileCount: number;
+  vaultDir: string;
+  aiEnrichedAt?: string;
+  allScopedFiles: string[];
+  communities?: GraphCommunity[];
+  report?: GraphReport;
+  nodes: GraphNode[];
+  edges: GraphEdge[];
+}
+
+export interface BugAttachment {
+  fileName: string;
+  relPath: string;
+  mimeType: string;
+  label: string;
+  addedAt: string;
+}
+
+export interface BugAttempt {
+  attemptNo: number;
+  runId: string;
+  startedAt: string;
+  finishedAt?: string;
+  outcome: string;
+  rootCause: string;
+  summary: string;
+  selfTestHint: string;
+  changedFiles: string[];
+  failNote: string;
+  failAttachments: BugAttachment[];
+}
+
+export interface BugCandidateFile {
+  relPath: string;
+  nodeId?: string;
+  score: number;
+  reasons: string[];
+  matchedLines: number[];
+  matchedSymbols: string[];
+  pinned: boolean;
+  excluded: boolean;
+}
+
+export interface BugTraceResult {
+  verdict: BugTraceVerdict | string;
+  verdictHeadline: string;
+  uiLocation: string;
+  codePath: string;
+  codeFile?: string | null;
+  codeLine?: number | null;
+  apiEndpoint: string;
+  apiFields: string;
+  explanation: string[];
+  handoffMessage: string;
+  networkNeededHint?: string | null;
+  tracedAt: string;
+}
+
+export interface BugFixBrief {
+  whatChanged: string[];
+  localTestSteps: string[];
+  testerReply: string;
+  updatedAt: string;
+}
+
+export interface BugItem {
+  id: string;
+  title: string;
+  ht: string;
+  mm: string;
+  category: BugCategory;
+  status: BugStatus;
+  extraContext: string;
+  linkedScreenId?: string;
+  attachments: BugAttachment[];
+  candidates: BugCandidateFile[];
+  matchedNodeIds: string[];
+  blastRadiusNodeIds: string[];
+  matchedI18nKeys: string[];
+  attempts: BugAttempt[];
+  changedFiles: string[];
+  rootCause?: string;
+  selfTestHint?: string;
+  latestFailNote?: string;
+  failAttachments: BugAttachment[];
+  commitHash?: string;
+  commitMessage?: string;
+  networkSnippet?: string;
+  trace?: BugTraceResult | null;
+  fixBrief?: BugFixBrief | null;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface BugInvariant {
+  id: string;
+  bugId: string;
+  rule: string;
+  files: string[];
+  createdAt: string;
+}
+
+export interface BugfixWorkspace {
+  scopeDir: string;
+  strategy: BugBatchStrategy | string;
+  nextSeq: number;
+  bugs: BugItem[];
+  invariants: BugInvariant[];
+  lastRunId?: string;
+}
+
+export interface BugConflictGroup {
+  bugIds: string[];
+  sharedFiles: string[];
+  sharedStores: string[];
+  reason: string;
+}
+
+export interface BugWavePlan {
+  waveIndex: number;
+  bugIds: string[];
+  reason: string;
+}
+
+export interface BatchConflictReport {
+  conflicts: BugConflictGroup[];
+  waves: BugWavePlan[];
+}
+
+export interface BugfixStateResponse {
+  ok: boolean;
+  workspace: BugfixWorkspace;
+  graph: FeatureGraphPayload;
+  conflicts: BatchConflictReport;
+  dirtyFiles: string[];
+}
+
+export interface ParsedBugDraft {
+  title: string;
+  ht: string;
+  mm: string;
+  category: BugCategory;
+  extraContext: string;
+}
+
+export interface CommitOverlapWarning {
+  file: string;
+  blockingBugs: string[];
+}
+
+export interface CommitPreviewResponse {
+  ok: boolean;
+  bugIds: string[];
+  cleanFiles: string[];
+  overlappingFiles: CommitOverlapWarning[];
+  otherDirtyFiles: string[];
+  allDirtyCount: number;
+  suggestedMessage: string;
+}
+
+export interface CommitExecuteResponse {
+  ok: boolean;
+  commitHash: string;
+  commitMessage: string;
+  committedFiles: string[];
+  workspace: BugfixWorkspace;
+}
+
+export interface CodeGraphSearchUsedBy {
+  nodeId: string;
+  label: string;
+  relPath: string;
+  kind: string;
+  usageFile?: string;
+  usageLine?: number;
+}
+
+export interface CodeGraphSearchHit {
+  kind: 'i18n' | 'text' | 'symbol' | 'node';
+  id: string;
+  title: string;
+  subtitle: string;
+  file: string;
+  line: number;
+  snippet: string;
+  primaryNodeId?: string | null;
+  usedBy: CodeGraphSearchUsedBy[];
+  sharedCount: number;
+  score: number;
+}
+
+export interface CodeGraphSearchResponse {
+  ok: boolean;
+  query: string;
+  total: number;
+  hits: CodeGraphSearchHit[];
+}
+
+export interface ComponentInspectText {
+  text: string;
+  key: string;
+  i18nLine: number;
+  htmlLine: number;
+  kind: 'i18n' | 'placeholder' | 'attr' | 'literal';
+  sharedCount: number;
+}
+
+export interface ComponentInspectAction {
+  event: string;
+  handler: string;
+  rawExpr: string;
+  htmlLine: number;
+  tsLine: number;
+  label: string;
+}
+
+export interface ComponentInspectApi {
+  method: string;
+  url: string;
+  serviceName: string;
+  serviceFile: string;
+  serviceLine: number;
+  responseType: string;
+  fields: string[];
+}
+
+export interface ComponentInspectResponse {
+  ok: boolean;
+  nodeId: string;
+  label: string;
+  selector: string;
+  tsFile: string;
+  htmlFile: string;
+  scssFile: string;
+  texts: ComponentInspectText[];
+  actions: ComponentInspectAction[];
+  apis: ComponentInspectApi[];
+}
+
+export interface BugDiffLine {
+  kind: 'hunk' | 'add' | 'del' | 'ctx';
+  text: string;
+  oldLine: number | null;
+  newLine: number | null;
+}
+
+export interface BugFileDiff {
+  relPath: string;
+  status: 'modified' | 'added' | 'deleted' | 'clean' | 'missing';
+  additions: number;
+  deletions: number;
+  truncated: boolean;
+  lines: BugDiffLine[];
+}
+
+export interface BugDiffResponse {
+  ok: boolean;
+  totalAdditions: number;
+  totalDeletions: number;
+  dirtyCount: number;
+  files: BugFileDiff[];
+}
+
+export interface BugRevertSharedFile {
+  file: string;
+  otherBugIds: string[];
+}
+
+export interface BugRevertResponse {
+  ok: boolean;
+  needsConfirm: boolean;
+  uniqueFiles: string[];
+  sharedFiles: BugRevertSharedFile[];
+  revertedFiles: string[];
+  skippedSharedFiles: string[];
+  workspace?: BugfixWorkspace;
+  dirtyFiles?: string[];
+}
+
+export type TabId = 'inputs' | 'live' | 'bugfix' | 'code' | 'vdi' | 'tlgp' | 'bizflow';

@@ -1,36 +1,24 @@
 <script lang="ts">
   import {
     AlertTriangle,
-    Copy,
-    FileCode2,
-    FolderSearch,
+    CheckCircle2,
+    ChevronRight,
     GitBranch,
-    GitCommitHorizontal,
     History,
+    MessageSquare,
     PackageOpen,
-    RefreshCw,
     RotateCcw,
-    SlidersHorizontal,
-    Terminal,
-    Trash2,
-    Zap,
   } from '@lucide/svelte';
   import { onMount, untrack } from 'svelte';
   import { api } from '../api';
   import VdiGitGraph, { type AutoFollowMode } from '../components/VdiGitGraph.svelte';
-  import VdiResult from '../components/VdiResult.svelte';
+  import VdiTransferRelay from '../components/VdiTransferRelay.svelte';
   import Button from '../components/ui/Button.svelte';
-  import Card from '../components/ui/Card.svelte';
-  import CodeViewer from '../components/ui/CodeViewer.svelte';
-  import EmptyState from '../components/ui/EmptyState.svelte';
   import Field from '../components/ui/Field.svelte';
-  import FileRow from '../components/ui/FileRow.svelte';
-  import IconButton from '../components/ui/IconButton.svelte';
-  import Input from '../components/ui/Input.svelte';
-  import Skeleton from '../components/ui/Skeleton.svelte';
   import Textarea from '../components/ui/Textarea.svelte';
   import Toggle from '../components/ui/Toggle.svelte';
   import { copyText } from '../native';
+  import { gitStore } from '../stores/git.svelte';
   import { tasks } from '../stores/tasks.svelte';
   import { toasts } from '../stores/toasts.svelte';
   import { ui } from '../stores/ui.svelte';
@@ -40,25 +28,26 @@
     VdiContentResponse,
     VdiFile,
     VdiHistoryEntry,
-    VdiOutput,
     VdiPackResult,
     VdiPreflightInfo,
-    VdiScope,
   } from '../types';
   import { errMessage, formatDateTime, formatKb } from '../utils';
+  import {
+    buildChainedPowerShellCommand,
+    buildRelaySteps,
+    computeSmartInitialSelection,
+    summarizeSelectionAssets,
+  } from '../vdiHelpers';
 
   let { task }: { task: Task } = $props();
   const taskId = $derived(task.id);
 
-  const DEFAULT_CMD =
-    'powershell -ExecutionPolicy Bypass -File .\\vdi-apply.ps1; if ($LASTEXITCODE -eq 0) { Remove-Item .\\vdi-apply.ps1 -Force }';
-
-  let scope = $state<VdiScope>('commits');
   let baseRef = $state('');
-  let customRange = $state('');
-  let includePng = $state(false);
+  let includePng = $state(true);
   let excludeDocs = $state(true);
   let extraExcludes = $state('');
+  let historyOpen = $state(false);
+  let showScriptCode = $state(false);
 
   // Interactive Git Graph state
   let gitGraph = $state<GitGraphResponse | null>(null);
@@ -89,7 +78,10 @@
     content: '',
     sizeBytes: 0,
   });
-  let cmdText = $state(DEFAULT_CMD);
+
+  // Clipboard relay tracking
+  let copiedFiles = $state<Set<string>>(new Set());
+  let cmdCopied = $state(false);
 
   const previewMeta = $derived(
     preview.content
@@ -97,13 +89,90 @@
       : '',
   );
 
-  const canPack = $derived(
-    scope === 'commits'
-      ? selectedShas.length > 0 || includeWorkingTree
-      : scope === 'custom'
-        ? customRange.trim().length > 0
-        : true,
+  const canPack = $derived(selectedShas.length > 0 || includeWorkingTree);
+
+  const selectionAssets = $derived(
+    summarizeSelectionAssets(
+      gitGraph?.commits ?? [],
+      selectedShas,
+      includeWorkingTree,
+      gitGraph?.workingTree?.files ?? [],
+    ),
   );
+
+  const relaySteps = $derived.by(() => {
+    if (files.length > 0) {
+      return buildRelaySteps(
+        files.map((f) => ({ fileName: f.name, absPath: f.absPath, sizeBytes: f.sizeBytes })),
+      );
+    }
+    const outputs = result?.outputs ?? [];
+    if (outputs.length > 0) {
+      return buildRelaySteps(outputs);
+    }
+    return [];
+  });
+
+  const cmdText = $derived(buildChainedPowerShellCommand(relaySteps.map((s) => s.fileName)));
+
+  function askAiAboutVdi(): void {
+    const branch = preflight?.currentBranch || gitGraph?.currentBranch || '(chưa xác định)';
+    const effectiveBase = baseRef.trim() || gitGraph?.baseRef || 'master';
+    const commitBySha = new Map((gitGraph?.commits ?? []).map((c) => [c.sha, c]));
+    const pickedCommits = selectedShas
+      .map((sha) => commitBySha.get(sha))
+      .filter((c): c is NonNullable<typeof c> => Boolean(c));
+
+    const lines: string[] = [
+      `Mình đang chuẩn bị đóng gói VDI cho Feature "${task.title}":`,
+      `- Nhánh hiện tại: ${branch} (so với mốc: ${effectiveBase})`,
+    ];
+
+    if (pickedCommits.length > 0) {
+      lines.push(`- Các commit đã chọn (${pickedCommits.length}):`);
+      for (const c of pickedCommits.slice(0, 10)) {
+        lines.push(`  • ${c.shortSha} — ${c.subject} (${c.fileCount} file)`);
+      }
+    } else if (selectedShas.length > 0) {
+      lines.push(
+        `- Đã chọn ${selectedShas.length} commit: ${selectedShas.slice(0, 8).map((s) => s.slice(0, 7)).join(', ')}`,
+      );
+    }
+
+    if (includeWorkingTree) {
+      const dirty = gitGraph?.workingTree?.dirtyCount ?? 0;
+      const untracked = gitGraph?.workingTree?.untrackedCount ?? 0;
+      lines.push(`- Kèm thay đổi chưa commit (Working Tree: ${dirty} sửa, ${untracked} mới)`);
+    }
+
+    if (selectionAssets.imageCount > 0) {
+      lines.push(
+        `- Hình ảnh trong phạm vi: ${selectionAssets.imageCount} ảnh (${includePng ? 'đóng gói lossless SHA-256' : 'đang bỏ qua'})`,
+      );
+    }
+
+    if (packError) {
+      lines.push(`- Lỗi đóng gói gần nhất: ${packError}`);
+    } else if (result?.ok) {
+      const total = result.counts?.total ?? 0;
+      lines.push(
+        `- Gói VDI gần nhất: ${result.scope?.label ?? 'OK'} (${total} file, self-test: ${result.selfTestPassed ? 'PASS' : 'chưa rõ'})`,
+      );
+    }
+
+    lines.push(
+      '',
+      'Hãy kiểm tra giúp mình phạm vi thay đổi trước khi gửi sang VDI (có file thừa/debug, nguy cơ xung đột hay thiếu file nào không) và gợi ý lưu ý khi áp dụng trên VDI.',
+    );
+
+    ui.sendToAgentChat({
+      contextLabel: `VDI · ${branch}`,
+      sourceTab: 'vdi',
+      mode: 'plan',
+      directChat: true,
+      prompt: lines.join('\n'),
+    });
+  }
 
   function computeFollowSelection(
     g: GitGraphResponse,
@@ -129,9 +198,8 @@
       return { shas: g.commits[0] ? [g.commits[0].sha] : [], includeWt: false, nextMode: 'head' };
     }
     if (mode === 'since-last-pack') {
-      const idx = g.commits.findIndex((c) => c.isLastPacked);
-      const shas = idx > 0 ? g.commits.slice(0, idx).map((c) => c.sha) : [];
-      return { shas, includeWt: wtDirty, nextMode: 'since-last-pack' };
+      const smart = computeSmartInitialSelection(g);
+      return { shas: smart.shas, includeWt: smart.includeWt, nextMode: smart.mode };
     }
     // Manual: keep still-existing manually picked SHAs intact
     const valid = new Set(g.commits.map((c) => c.sha));
@@ -147,7 +215,9 @@
     }, 2600);
   }
 
-  async function refreshGitGraph(opts: { silent?: boolean; fromIdeEvent?: boolean; resetSelection?: boolean } = {}): Promise<void> {
+  async function refreshGitGraph(
+    opts: { silent?: boolean; fromIdeEvent?: boolean; resetSelection?: boolean; afterPack?: boolean } = {},
+  ): Promise<void> {
     if (!opts.silent) gitLoading = true;
     gitError = null;
     try {
@@ -170,12 +240,12 @@
       lastGraphBranch = data.currentBranch;
       lastGraphFingerprint = data.fingerprint;
 
-      if (!graphInitialized || opts.resetSelection || branchSwitched) {
+      if (!graphInitialized || opts.resetSelection || branchSwitched || opts.afterPack) {
         graphInitialized = true;
-        const init = computeFollowSelection(data, 'branch');
-        selectedShas = init.shas;
-        includeWorkingTree = init.includeWt;
-        autoFollow = init.nextMode;
+        const smart = computeSmartInitialSelection(data);
+        selectedShas = smart.shas;
+        includeWorkingTree = smart.includeWt;
+        autoFollow = smart.mode;
         if (branchSwitched) {
           toasts.show(`IDE đã chuyển sang nhánh ${data.currentBranch}`, 'neutral', 2600, { silentLog: true });
           void refreshFiles({ keepPreview: true });
@@ -200,7 +270,7 @@
 
   function handleBaseRefChange(nextBase: string): void {
     baseRef = nextBase;
-    void refreshGitGraph({ resetSelection: autoFollow === 'branch' });
+    void refreshGitGraph({ resetSelection: autoFollow === 'branch' || autoFollow === 'since-last-pack' });
   }
 
   function handleSelectionChange(shas: string[], includeWt: boolean, mode: AutoFollowMode): void {
@@ -217,17 +287,12 @@
   function applyHistoryPreset(item: VdiHistoryEntry): void {
     const o = item.options;
     if (!o) return;
-    if (o.scope === 'commits' || o.scope === 'custom') {
-      scope = o.scope;
-    } else if (o.scope === 'branch') {
-      scope = 'commits';
+    if (o.scope === 'branch') {
       autoFollow = 'branch';
     } else if (o.scope === 'latest') {
-      scope = 'commits';
       autoFollow = 'since-last-pack';
     }
     baseRef = o.baseRef ?? '';
-    customRange = o.customRange ?? '';
     if (Array.isArray(o.selectedCommits) && o.selectedCommits.length > 0) {
       selectedShas = [...o.selectedCommits];
       includeWorkingTree = Boolean(o.includeWorkingTree);
@@ -241,7 +306,7 @@
       selectedShas = next.shas;
       includeWorkingTree = next.includeWt;
     }
-    includePng = Boolean(o.includePng);
+    includePng = o.includePng !== false;
     excludeDocs = o.excludeDocs !== false;
     extraExcludes = o.extraExcludes ?? '';
     toasts.show('Đã nạp lại cấu hình đóng gói VDI từ lịch sử.', 'neutral', 2400, { silentLog: true });
@@ -280,33 +345,63 @@
     }
   }
 
-  function buildCmd(outputs: VdiOutput[]): string {
-    return outputs
-      .map(
-        (o) =>
-          `powershell -ExecutionPolicy Bypass -File .\\${o.fileName}; if ($LASTEXITCODE -eq 0) { Remove-Item .\\${o.fileName} -Force }`,
-      )
-      .join('\n');
+  async function copyFileByName(fileName: string, quiet = false): Promise<boolean> {
+    try {
+      await api(`/api/tasks/${taskId}/vdi-copy`, { method: 'POST', body: { fileName } });
+      await loadContent(fileName).catch(() => {});
+      copiedFiles = new Set([...copiedFiles, fileName]);
+      if (!quiet) toasts.success(`Đã copy ${fileName} vào clipboard!`);
+      return true;
+    } catch (err) {
+      const outputFallback = (result?.outputs ?? []).find((o) => o.fileName === fileName);
+      if (outputFallback?.content) {
+        await copyText(outputFallback.content);
+        copiedFiles = new Set([...copiedFiles, fileName]);
+        if (!quiet) toasts.success(`Đã copy ${fileName} vào clipboard!`);
+        return true;
+      }
+      if (!quiet) toasts.error(errMessage(err));
+      return false;
+    }
+  }
+
+  async function deleteFileByName(fileName: string): Promise<void> {
+    const ok = await ui.confirm({
+      title: 'Xóa file?',
+      message: `Xóa file ${fileName} khỏi repo?`,
+      confirmLabel: 'Xóa',
+      danger: true,
+    });
+    if (!ok) return;
+    await tasks.guard(async () => {
+      await api(`/api/tasks/${taskId}/vdi-file`, { method: 'DELETE', body: { fileName } });
+      const nextCopied = new Set(copiedFiles);
+      nextCopied.delete(fileName);
+      copiedFiles = nextCopied;
+      await refreshFiles();
+    });
   }
 
   async function pack(): Promise<void> {
     if (packing) return;
-    if (scope === 'commits' && selectedShas.length === 0 && !includeWorkingTree) {
+    if (selectedShas.length === 0 && !includeWorkingTree) {
       toasts.error('Vui lòng chọn ít nhất 1 commit hoặc Working Tree trên cây Git.');
       return;
     }
     packing = true;
     packError = null;
+    copiedFiles = new Set();
+    cmdCopied = false;
     const t0 = performance.now();
     try {
       const res = await api<VdiPackResult>(`/api/tasks/${taskId}/vdi-pack`, {
         method: 'POST',
         body: {
-          scope,
+          scope: 'commits',
           baseRef: baseRef.trim(),
-          customRange: customRange.trim(),
-          selectedCommits: scope === 'commits' ? selectedShas : [],
-          includeWorkingTree: scope === 'commits' ? includeWorkingTree : false,
+          customRange: '',
+          selectedCommits: selectedShas,
+          includeWorkingTree,
           includePng,
           excludeDocs,
           extraExcludes: extraExcludes.trim(),
@@ -316,17 +411,39 @@
       result = res;
       if (res.preflight) preflight = res.preflight;
       if (res.history) history = res.history;
+      if (Array.isArray(res.vdiFiles)) files = res.vdiFiles;
+
       const outputs = res.outputs ?? [];
+      const steps = buildRelaySteps(outputs);
       if (outputs.length > 0) {
-        const main = outputs.find((o) => o.fileName === 'vdi-apply.ps1') ?? outputs[0];
-        preview = { fileName: main.fileName, content: main.content, sizeBytes: main.sizeBytes };
-        cmdText = buildCmd(outputs);
+        const firstStepName = steps[0]?.fileName ?? outputs[0].fileName;
+        const firstOutput = outputs.find((o) => o.fileName === firstStepName) ?? outputs[0];
+        preview = {
+          fileName: firstOutput.fileName,
+          content: firstOutput.content,
+          sizeBytes: firstOutput.sizeBytes,
+        };
       }
+
+      let autoCopiedFirst = false;
+      if (steps.length > 0) {
+        autoCopiedFirst = await copyFileByName(steps[0].fileName, true);
+      }
+
       await Promise.all([
         refreshFiles({ keepPreview: outputs.length > 0 }),
-        refreshGitGraph({ silent: true }),
+        refreshGitGraph({ silent: true, afterPack: true }),
       ]);
-      toasts.success(`Đã tạo ${outputs.map((o) => o.fileName).join(', ') || 'gói VDI'} (${elapsedMs}ms)!`);
+
+      if (autoCopiedFirst && steps.length === 1) {
+        toasts.success(`Đã đóng gói & tự copy ${steps[0].fileName} vào clipboard (${elapsedMs}ms)!`);
+      } else if (autoCopiedFirst && steps.length > 1) {
+        toasts.success(
+          `Đã tạo ${steps.length} mảnh & tự copy mảnh 1 (${steps[0].fileName}) vào clipboard!`,
+        );
+      } else {
+        toasts.success(`Đã tạo ${outputs.map((o) => o.fileName).join(', ') || 'gói VDI'} (${elapsedMs}ms)!`);
+      }
     } catch (err) {
       packError = errMessage(err);
       result = null;
@@ -336,45 +453,28 @@
     }
   }
 
-  async function copyFile(f: VdiFile): Promise<void> {
-    await tasks.guard(async () => {
-      await api(`/api/tasks/${taskId}/vdi-copy`, { method: 'POST', body: { fileName: f.name } });
-      await loadContent(f.name);
-      toasts.success(`Đã copy ${f.name} (${formatKb(f.sizeBytes)}) vào clipboard!`);
-    });
-  }
-
-  async function deleteFile(f: VdiFile): Promise<void> {
-    const ok = await ui.confirm({
-      title: 'Xóa file?',
-      message: `Xóa file ${f.name} khỏi repo?`,
-      confirmLabel: 'Xóa',
-      danger: true,
-    });
-    if (!ok) return;
-    await tasks.guard(async () => {
-      await api(`/api/tasks/${taskId}/vdi-file`, { method: 'DELETE', body: { fileName: f.name } });
-      await refreshFiles();
-    });
-  }
-
   /** Prefer backend pbcopy (byte-exact), fall back to the clipboard plugin. */
   async function copyPreview(): Promise<void> {
     if (preview.fileName) {
-      try {
-        await api(`/api/tasks/${taskId}/vdi-copy`, { method: 'POST', body: { fileName: preview.fileName } });
-        toasts.success(`Đã copy text ${preview.fileName} vào clipboard!`);
-        return;
-      } catch {
-        // fall back below
-      }
+      const ok = await copyFileByName(preview.fileName);
+      if (ok) return;
     }
     await copyText(preview.content);
     toasts.success(`Đã copy text ${preview.fileName || '.ps1'} vào clipboard!`);
   }
 
+  async function selectPreview(fileName: string): Promise<void> {
+    try {
+      await loadContent(fileName);
+      showScriptCode = true;
+    } catch (err) {
+      toasts.error(errMessage(err));
+    }
+  }
+
   async function copyCmd(): Promise<void> {
     await copyText(cmdText);
+    cmdCopied = true;
     toasts.success('Đã copy lệnh PowerShell VDI vào clipboard!');
   }
 
@@ -387,6 +487,8 @@
     untrack(() => {
       result = null;
       packError = null;
+      copiedFiles = new Set();
+      cmdCopied = false;
       graphInitialized = false;
       lastGraphFingerprint = '';
       lastGraphBranch = '';
@@ -402,6 +504,19 @@
     if (tick === 0) return;
     untrack(() => {
       void refreshGitGraph({ silent: true, fromIdeEvent: true });
+    });
+  });
+
+  // Reset stale commit SHAs & recompute smart selection immediately on branch switch
+  let lastVdiBranchTick = gitStore.branchSwitchTick;
+  $effect(() => {
+    const bTick = gitStore.branchSwitchTick;
+    if (bTick === lastVdiBranchTick) return;
+    lastVdiBranchTick = bTick;
+    untrack(() => {
+      selectedShas = [];
+      graphInitialized = false;
+      void refreshGitGraph({ silent: false, fromIdeEvent: true });
     });
   });
 
@@ -428,88 +543,88 @@
   });
 </script>
 
-<div class="flex min-h-0 flex-col gap-3 min-[1180px]:h-full">
-  <!-- Dark Fintech Claymorphism VDI Safety Hero Header Strip -->
-  <div class="clay-card-hero flex shrink-0 flex-wrap items-center justify-between gap-3 px-4.5 py-3.5">
-    <div class="flex items-center gap-3">
-      <span class="glass-orb-active flex size-10 shrink-0 items-center justify-center rounded-full">
-        <PackageOpen size={18} aria-hidden="true" />
-      </span>
-      <div>
-        <h2 class="text-[15px] font-semibold tracking-tight text-fg-strong">
-          Đóng gói sang VDI — Universal Non-Destructive
-        </h2>
-        <p class="text-[11.5px] text-muted">
-          Pick từng commit trực quan theo cây Git realtime với IDE · Bảo toàn 100% code đồng nghiệp &amp; EOL gốc trên Windows VDI
-        </p>
-      </div>
-    </div>
-    <div class="flex flex-wrap items-center gap-1.5">
+<div class="flex min-h-0 flex-col bg-bg @min-[920px]:h-full">
+  <!-- Minimal Toolbar -->
+  <div class="flex h-10 shrink-0 items-center justify-between gap-2 border-b border-line px-4">
+    <div class="flex min-w-0 items-center gap-2">
       {#if preflight?.ok}
         <span
-          class="clay-subcard inline-flex items-center gap-1.5 rounded-full px-3 py-1 font-mono text-[10.5px] font-medium text-fg-strong"
+          class="inline-flex items-center gap-1.5 truncate font-mono text-[11.5px] text-muted"
           title={`HEAD: ${preflight.headShort}`}
         >
-          <GitBranch size={11} aria-hidden="true" class="text-orchid" />
-          {preflight.currentBranch}
+          <GitBranch size={12} aria-hidden="true" class="shrink-0" />
+          <span class="truncate font-medium text-fg-strong">{preflight.currentBranch}</span>
           {#if preflight.headShort}
-            <span class="text-subtle">@{preflight.headShort}</span>
+            <span class="opacity-65">@{preflight.headShort}</span>
           {/if}
         </span>
-        {#if preflight.clean}
-          <span class="rounded-full border border-success/40 bg-success-soft px-2.5 py-1 text-[10.5px] font-semibold text-success">
-            Working tree sạch
-          </span>
-        {:else}
-          <span
-            class="rounded-full border border-warning/40 bg-warning-soft px-2.5 py-1 text-[10.5px] font-semibold text-warning"
-            title={`${preflight.dirtyCount} file đã sửa · ${preflight.untrackedCount} file mới chưa track`}
-          >
-            {preflight.dirtyCount + preflight.untrackedCount} file chưa commit
-          </span>
-        {/if}
+      {:else}
+        <span class="text-[11.5px] font-medium text-muted">Đóng gói VDI</span>
       {/if}
-      <span class="rounded-full border border-success/35 bg-success-soft px-2.5 py-1 text-[10.5px] font-semibold text-success">
-        Atomic 2-Phase
-      </span>
-      <span class="rounded-full border border-accent/40 bg-accent-soft px-2.5 py-1 text-[10.5px] font-semibold text-lavender">
-        ≤ 145KB Chunk + SHA-256
-      </span>
+    </div>
+
+    <div class="flex shrink-0 items-center gap-2">
+      <Button
+        size="xs"
+        variant="outline"
+        icon={MessageSquare}
+        title="Gửi ngữ cảnh nhánh, commit & trạng thái đóng gói VDI sang Antigravity Chat"
+        onclick={askAiAboutVdi}
+      >
+        Hỏi AI
+      </Button>
+      {#if history.length > 0}
+        <button
+          type="button"
+          onclick={() => (historyOpen = !historyOpen)}
+          class="inline-flex h-7 items-center gap-1.5 rounded-md border px-2.5 text-[11px] transition-colors {historyOpen
+            ? 'border-line-strong bg-surface-2 text-fg-strong'
+            : 'border-line bg-surface text-muted hover:text-fg-strong'}"
+        >
+          <History size={11} aria-hidden="true" />
+          Lịch sử ({Math.min(5, history.length)})
+        </button>
+      {/if}
     </div>
   </div>
 
-  <div class="grid min-h-0 flex-1 grid-cols-1 gap-3 min-[1180px]:grid-cols-[minmax(420px,0.98fr)_minmax(0,1.02fr)]">
-    <!-- Left: Interactive Git Tree Scope + options -->
-    <Card
-      title="Phạm vi đóng gói"
-      subtitle="Chọn từng commit trực tiếp trên cây Git (tự đồng bộ IDE realtime)"
-      icon={PackageOpen}
-      class="min-h-0 overflow-auto"
-    >
-      {#snippet actions()}
-        <div class="inline-flex rounded-[9px] border border-line bg-surface-2/80 p-0.5 text-[10.5px]">
-          <button
-            type="button"
-            onclick={() => (scope = 'commits')}
-            class="inline-flex items-center gap-1 rounded-[7px] px-2.5 py-1 font-medium transition-colors {scope === 'commits'
-              ? 'bg-[#2563eb] text-white shadow-xs'
-              : 'text-muted hover:text-fg-strong'}"
-          >
-            <GitCommitHorizontal size={11} /> Cây Git
-          </button>
-          <button
-            type="button"
-            onclick={() => (scope = 'custom')}
-            class="inline-flex items-center gap-1 rounded-[7px] px-2.5 py-1 font-medium transition-colors {scope === 'custom'
-              ? 'bg-[#2563eb] text-white shadow-xs'
-              : 'text-muted hover:text-fg-strong'}"
-          >
-            <SlidersHorizontal size={11} /> Dải thủ công
-          </button>
-        </div>
-      {/snippet}
+  <!-- Collapsible Recent History Strip -->
+  {#if historyOpen && history.length > 0}
+    <div class="shrink-0 border-b border-line bg-surface/50 px-4 py-2.5">
+      <div class="flex flex-col gap-1">
+        {#each history.slice(0, 5) as item (item.id)}
+          <div class="flex items-center justify-between gap-2 rounded-[4px] px-2 py-1 hover:bg-surface-2/60">
+            <div class="flex min-w-0 flex-1 items-center gap-2">
+              <span class="truncate font-mono text-[11px] text-fg-strong">
+                {item.scopeLabel || item.branch || 'VDI Pack'}
+              </span>
+              <span class="shrink-0 text-[10.5px] text-muted tabular-nums">{item.totalFiles ?? 0} file</span>
+              <span class="hidden truncate text-[10.5px] text-muted/75 md:inline">
+                {formatDateTime(item.timestamp)}
+              </span>
+            </div>
+            <button
+              type="button"
+              onclick={() => {
+                applyHistoryPreset(item);
+                historyOpen = false;
+              }}
+              title="Nạp lại cấu hình đóng gói này"
+              class="inline-flex h-6 shrink-0 items-center gap-1 rounded-[4px] border border-line bg-bg px-2 text-[10.5px] text-muted transition-colors hover:border-line-strong hover:text-fg-strong"
+            >
+              <RotateCcw size={10} /> Dùng lại
+            </button>
+          </div>
+        {/each}
+      </div>
+    </div>
+  {/if}
 
-      {#if scope === 'commits'}
+  <!-- Flush 2-Pane Split: Left Vector Commit Tree (55%) + Right Transfer Relay (45%) -->
+  <div class="grid min-h-0 flex-1 grid-cols-1 divide-y divide-line @min-[900px]:grid-cols-[minmax(360px,1.15fr)_minmax(320px,0.85fr)] @min-[900px]:divide-x @min-[900px]:divide-y-0">
+    <!-- Left Pane: Full-height Commit Tree + Filters + Lossless Image Status + Sticky Pack Action -->
+    <div class="flex min-h-0 min-w-0 flex-col bg-bg">
+      <div class="flex min-h-0 flex-1 flex-col p-3.5 pb-2.5">
         <VdiGitGraph
           graph={gitGraph}
           loading={gitLoading}
@@ -524,166 +639,96 @@
           onRefresh={() => void refreshGitGraph()}
           onLoadMore={handleLoadMore}
         />
-      {:else}
-        <Field label="Dải commit (VD: HEAD~2..HEAD, abc1234..HEAD hoặc 1 SHA đơn)">
-          <Input mono bind:value={customRange} placeholder="VD: HEAD~1..HEAD" />
-          <div class="mt-1.5 flex flex-wrap gap-1.5">
-            {#each [
-              { label: '1 commit gần nhất', val: 'HEAD~1..HEAD' },
-              { label: '2 commit gần nhất', val: 'HEAD~2..HEAD' },
-              { label: '3 commit gần nhất', val: 'HEAD~3..HEAD' },
-            ] as preset}
+      </div>
+
+      <!-- Sticky Left Footer: Filter Disclosure + Lossless Image Status + Pack Button -->
+      <div class="flex shrink-0 flex-col gap-2 border-t border-line bg-bg px-3.5 py-2.5">
+        <details class="group">
+          <summary class="flex cursor-pointer list-none items-center justify-between gap-2 text-[11px] text-muted select-none hover:text-fg-strong">
+            <span class="inline-flex items-center gap-1.5 font-medium">
+              <ChevronRight size={12} class="transition-transform group-open:rotate-90" />
+              Tùy chọn lọc file
+            </span>
+            <span class="truncate text-[10.5px] text-muted/80">
+              {includePng ? 'Ảnh gốc lossless' : 'Bỏ ảnh'} · {excludeDocs ? 'Bỏ docs' : 'Gồm docs'}{extraExcludes.trim() ? ' · Loại trừ thêm' : ''}
+            </span>
+          </summary>
+          <div class="mt-2.5 flex flex-col gap-2 border-t border-line/60 pt-2.5 pl-4">
+            <Toggle
+              bind:checked={includePng}
+              label="Đóng gói ảnh nguyên gốc (lossless 100%)"
+              description="Không nén, giữ từng byte gốc — tự tách mảnh ≤ 145 KB kèm SHA-256"
+            />
+            <Toggle bind:checked={excludeDocs} label="Bỏ qua tài liệu (docs/, .md, .pdf, .docx)" />
+            <Field label="Đường dẫn bỏ qua thêm (mỗi dòng 1 prefix)">
+              <Textarea mono rows={2} bind:value={extraExcludes} placeholder="VD: src/assets/temp/" />
+            </Field>
+          </div>
+        </details>
+
+        {#if selectionAssets.imageCount > 0}
+          {#if includePng}
+            <div class="flex items-center gap-1.5 rounded-[6px] border border-success/35 bg-success-soft/60 px-2.5 py-1 text-[11px] text-success">
+              <CheckCircle2 size={12} class="shrink-0" />
+              <span class="truncate">
+                {selectionAssets.imageCount} ảnh{selectionAssets.imageBytes > 0 ? ` (${formatKb(selectionAssets.imageBytes)})` : ''} — đóng gói nguyên gốc 100%, không nén (SHA-256)
+              </span>
+            </div>
+          {:else}
+            <div class="flex items-center justify-between gap-2 rounded-[6px] border border-warning/45 bg-warning-soft/75 px-2.5 py-1 text-[11px] text-warning">
+              <span class="flex min-w-0 items-center gap-1.5 truncate">
+                <AlertTriangle size={12} class="shrink-0" />
+                Có {selectionAssets.imageCount} ảnh đang bị bỏ qua (nguy cơ thiếu ảnh trên VDI)
+              </span>
               <button
                 type="button"
-                onclick={() => (customRange = preset.val)}
-                class="rounded-full border border-line bg-surface-2/70 px-2.5 py-0.5 text-[10.5px] text-muted transition-colors hover:border-accent/55 hover:bg-accent-soft hover:text-fg-strong"
+                onclick={() => (includePng = true)}
+                class="shrink-0 rounded-[4px] border border-warning/50 bg-bg px-2 py-0.5 text-[10.5px] font-medium text-fg-strong hover:border-warning"
               >
-                {preset.label}
+                Bật lại
               </button>
-            {/each}
-          </div>
-        </Field>
-      {/if}
-
-      <div class="flex flex-col gap-2.5 pt-1">
-        <Toggle
-          bind:checked={includePng}
-          label="Đóng gói cả ảnh PNG (lossless)"
-          description="Tự cắt mọi file/ảnh lớn thành nhiều file ≤ 145KB có kiểm tra SHA-256"
-        />
-        <Toggle bind:checked={excludeDocs} label="Bỏ qua file tài liệu (docs/, .md, .pdf, .docx)" />
-      </div>
-
-      <Field label="Đường dẫn / thư mục bỏ qua thêm (mỗi dòng 1 prefix)">
-        <Textarea mono rows={2} bind:value={extraExcludes} placeholder="VD: src/assets/temp/" />
-      </Field>
-
-      <Button
-        variant="primary"
-        icon={Zap}
-        loading={packing}
-        disabled={!canPack}
-        onclick={pack}
-        class="h-10 w-full rounded-[12px]"
-      >
-        {packing ? 'Đang đóng gói & kiểm thử…' : 'Đóng gói ngay'}
-      </Button>
-
-      <VdiResult {result} {elapsedMs} error={packError} />
-
-      {#if history.length > 0}
-        <div class="glass-subcard flex flex-col gap-2 p-3">
-          <div class="flex items-center justify-between">
-            <span class="inline-flex items-center gap-1.5 text-[11px] font-semibold text-fg-strong">
-              <History size={12} class="text-orchid" /> Lịch sử đóng gói gần nhất ({Math.min(5, history.length)})
-            </span>
-          </div>
-          <div class="flex flex-col gap-1.5">
-            {#each history.slice(0, 5) as item (item.id)}
-              <div class="flex items-center justify-between gap-2 rounded-[10px] border border-line bg-surface/65 px-2.5 py-1.5">
-                <div class="min-w-0 flex-1">
-                  <div class="flex items-center gap-1.5">
-                    <span class="truncate font-mono text-[11px] font-medium text-fg-strong">
-                      {item.scopeLabel || item.branch || 'VDI Pack'}
-                    </span>
-                    <span class="shrink-0 rounded-full bg-accent-soft px-1.5 text-[9.5px] font-medium text-lavender tabular-nums">
-                      {item.totalFiles ?? 0} file
-                    </span>
-                  </div>
-                  <div class="truncate text-[10px] text-subtle">
-                    {formatDateTime(item.timestamp)} · {(item.outputs ?? []).map((o) => o.fileName).join(', ')}
-                  </div>
-                </div>
-                <button
-                  type="button"
-                  onclick={() => applyHistoryPreset(item)}
-                  title="Nạp lại cấu hình đóng gói này"
-                  class="inline-flex h-6 shrink-0 items-center gap-1 rounded-full border border-line bg-surface-2 px-2 text-[10.5px] font-medium text-muted transition-colors hover:border-accent/50 hover:text-fg-strong"
-                >
-                  <RotateCcw size={10} /> Dùng lại
-                </button>
-              </div>
-            {/each}
-          </div>
-        </div>
-      {/if}
-    </Card>
-
-    <!-- Right: files + code viewer -->
-    <div class="flex min-h-0 flex-col gap-3">
-      <Card
-        title="File vdi-apply*.ps1 trong repo"
-        icon={FileCode2}
-        class="shrink-0"
-        bodyClass="gap-1.5 p-3 max-h-[188px] overflow-auto"
-      >
-        {#snippet actions()}
-          <IconButton icon={RefreshCw} label="Làm mới danh sách" onclick={() => refreshFiles()} />
-        {/snippet}
-        {#if filesLoading && files.length === 0}
-          <Skeleton lines={2} />
-        {:else if filesError && files.length === 0}
-          <div
-            role="alert"
-            class="flex items-center justify-between gap-2 rounded-ctl border border-danger/40 bg-danger-soft/80 px-3 py-2.5 text-[11.5px] text-danger"
-          >
-            <span class="flex min-w-0 items-center gap-1.5">
-              <AlertTriangle size={13} aria-hidden="true" class="shrink-0" />
-              <span class="truncate" title={filesError}>Không tải được danh sách VDI: {filesError}</span>
-            </span>
-            <button
-              type="button"
-              onclick={() => void refreshFiles()}
-              class="inline-flex h-6.5 shrink-0 items-center gap-1 rounded-[8px] border border-danger/45 bg-surface px-2 text-[11px] font-medium text-fg-strong hover:border-danger"
-            >
-              <RefreshCw size={10.5} aria-hidden="true" /> Thử lại
-            </button>
-          </div>
-        {:else if files.length === 0}
-          <EmptyState icon={FileCode2} title="Chưa có file vdi-apply*.ps1 nào trong repo." compact />
-        {:else}
-          {#each files as f (f.absPath)}
-            <FileRow
-              name={f.name}
-              title={`${f.absPath} — bấm để xem nội dung`}
-              meta={`${formatKb(f.sizeBytes)} · ${formatDateTime(f.updatedAt)}`}
-              active={preview.fileName === f.name}
-              onselect={() => loadContent(f.name).catch((e) => toasts.error(errMessage(e)))}
-            >
-              {#snippet actions()}
-                <IconButton size="sm" icon={Copy} label="Copy vào clipboard" onclick={() => copyFile(f)} />
-                <IconButton
-                  size="sm"
-                  icon={FolderSearch}
-                  label="Hiện trong Finder"
-                  onclick={() => tasks.openPath(f.absPath, true)}
-                />
-                <IconButton size="sm" icon={Trash2} label="Xóa file" tone="danger" onclick={() => deleteFile(f)} />
-              {/snippet}
-            </FileRow>
-          {/each}
+            </div>
+          {/if}
         {/if}
-      </Card>
 
-      <CodeViewer
-        class="min-h-[240px] flex-1"
-        title={preview.fileName || 'vdi-apply.ps1'}
-        meta={previewMeta}
-        content={preview.content}
-        copyLabel="Copy text"
-        oncopy={copyPreview}
-        placeholder="Chọn commit trên cây Git bên trái rồi bấm “Đóng gói ngay” để xuất và xem PowerShell tại đây…"
-      />
-
-      <div class="clay-card shrink-0 overflow-hidden p-3">
-        <div class="mb-2 flex items-center justify-between gap-2 px-1">
-          <span class="flex items-center gap-2 text-[12.5px] font-semibold text-fg-strong">
-            <Terminal size={13} aria-hidden="true" class="text-orchid" /> Lệnh chạy trên PowerShell VDI
-          </span>
-          <Button size="xs" variant="soft" icon={Copy} onclick={copyCmd}>Copy lệnh</Button>
-        </div>
-        <pre class="clay-well mono overflow-x-auto px-3.5 py-2.5 text-lavender" data-selectable>{cmdText}</pre>
+        <Button
+          variant="primary"
+          icon={PackageOpen}
+          loading={packing}
+          disabled={!canPack}
+          onclick={pack}
+          class="h-9 w-full"
+        >
+          {packing ? 'Đang đóng gói & kiểm thử…' : 'Đóng gói & Copy ngay'}
+        </Button>
       </div>
     </div>
+
+    <!-- Right Pane: Step-by-Step Clipboard Relay + Chained Command + Collapsible Script Inspector -->
+    <VdiTransferRelay
+      steps={relaySteps}
+      copiedSet={copiedFiles}
+      {cmdText}
+      {cmdCopied}
+      {result}
+      {elapsedMs}
+      {packError}
+      {filesLoading}
+      {filesError}
+      {preview}
+      {previewMeta}
+      {showScriptCode}
+      onCopyStep={async (fileName) => {
+        await copyFileByName(fileName);
+      }}
+      onCopyCmd={copyCmd}
+      onCopyPreview={copyPreview}
+      onSelectPreview={(fileName) => selectPreview(fileName)}
+      onToggleScriptCode={() => (showScriptCode = !showScriptCode)}
+      onOpenFinder={(absPath) => tasks.openPath(absPath, true)}
+      onDeleteFile={(fileName) => deleteFileByName(fileName)}
+      onRefreshFiles={() => refreshFiles()}
+      onRetryPack={pack}
+    />
   </div>
 </div>
