@@ -11,10 +11,10 @@
     ClipboardCopy,
     Code,
     CodeXml,
+    Copy,
     Download,
     Eye,
     FileCode,
-    FileJson,
     FileText,
     ImageOff,
     Layers,
@@ -35,8 +35,11 @@
     X,
   } from '@lucide/svelte';
   import { api, fetchTaskText, taskFileUrl } from '../api';
-  import { copyAntigravityContext, importScreenIntoTask, runCode, runPlan } from '../commands';
+  import { copyAntigravityContext, runCode, runPlan } from '../commands';
   import FrameGraphView from '../components/FrameGraphView.svelte';
+  import InputsBatchAssignPanel from '../components/inputs/InputsBatchAssignPanel.svelte';
+  import InputsDocsPromptTab from '../components/inputs/InputsDocsPromptTab.svelte';
+  import InputsReadinessPanel from '../components/inputs/InputsReadinessPanel.svelte';
   import SvgManagerView from '../components/SvgManagerView.svelte';
   import Button from '../components/ui/Button.svelte';
   import CodeViewer from '../components/ui/CodeViewer.svelte';
@@ -53,6 +56,19 @@
     rawFigmaFrameName,
     roleLabelVi,
   } from '../frameTree';
+  import {
+    buildBatchFrameUpdates,
+    collectComponentPresets,
+    collectDisplayConditions,
+    collectStatePresets,
+    extractStateHintFromRaw,
+    findSameRawNameIds,
+    getScreenGroupNote,
+    normalizeScreenKey,
+    removeScreenGroupNote,
+    renameScreenGroupNote,
+    withScreenGroupNote,
+  } from '../frameAnnotate';
   import { chooseBrowserFiles, copyText, hasNativeDialogs, pickFiles } from '../native';
   import { dragdrop } from '../stores/dragdrop.svelte';
   import { tasks } from '../stores/tasks.svelte';
@@ -110,18 +126,35 @@
   let draftComponentName = $state('');
   let draftDisplayCondition = $state('');
   let draftNotes = $state('');
+  let draftScreenGroupNote = $state('');
+  let draftScreenGroupKey = $state('');
+  let noteScope = $state<'frame' | 'screen'>('frame');
   let savingFrame = $state(false);
   let sessionSavedIds = $state<Record<string, boolean>>({});
   let carryScreenMeta = $state(true);
-  let lastSavedScreenMeta = $state<{ screenName: string; routeHint: string } | null>(null);
+  let lastSavedScreenMeta = $state<{
+    screenName: string;
+    routeHint: string;
+    isComp: boolean;
+    componentName: string;
+    displayCondition: string;
+  } | null>(null);
   let autoCarriedFromPrev = $state(false);
   let screenNameInputEl = $state<HTMLInputElement | null>(null);
 
-  // Inline Batch Assign state (assign current Screen Name + Route URL to multiple frames at once)
+  // Dedicated Batch Assign Mode state (replaces single-frame form while open)
   let batchOpen = $state(false);
+  let batchExtraOpen = $state(false);
   let batchApplying = $state(false);
   let batchSelected = $state<Record<string, boolean>>({});
   let batchLastIdx = $state<number | null>(null);
+  let batchHoveredScreenId = $state<string | null>(null);
+  let batchApplyComp = $state(false);
+  let batchCompName = $state('');
+  let batchDispCond = $state('');
+  let batchStateLabel = $state('');
+  let batchNotes = $state('');
+  let batchNotesMode = $state<'append' | 'replace'>('append');
 
   // Auto-cluster / Repo scan / Wave state
   let clustering = $state(false);
@@ -144,11 +177,22 @@
       sessionSavedIds = {};
       lastSavedScreenMeta = null;
       autoCarriedFromPrev = false;
+      noteScope = 'frame';
       batchOpen = false;
+      batchExtraOpen = false;
       batchSelected = {};
       batchLastIdx = null;
+      batchHoveredScreenId = null;
+      batchApplyComp = false;
+      batchCompName = '';
+      batchDispCond = '';
+      batchStateLabel = '';
+      batchNotes = '';
+      batchNotesMode = 'append';
       draftScreenId = '';
       draftSyncedStamp = '';
+      draftScreenGroupNote = '';
+      draftScreenGroupKey = '';
     }
   });
 
@@ -185,31 +229,14 @@
     screens.length > 0 ? Math.round(((curIdx + 1) / screens.length) * 100) : 0,
   );
 
-  function extractStateHintFromRaw(rawName: string, screenName: string): string {
-    const raw = rawName.trim();
-    const sn = screenName.trim();
-    if (!raw || !sn) return '';
-    const lowRaw = raw.toLowerCase();
-    const lowSn = sn.toLowerCase();
-    if (lowRaw === lowSn) return '';
-    if (lowRaw.startsWith(lowSn)) {
-      const rest = raw.slice(sn.length).replace(/^[\s\-–—:|/]+/, '').trim();
-      if (rest) return rest;
-    }
-    const parts = raw.split(/\s[-–—|:]\s/);
-    if (parts.length >= 2) {
-      const tail = parts.slice(1).join(' - ').trim();
-      if (tail && tail.toLowerCase() !== lowSn) return tail;
-    }
-    return '';
-  }
-
   // Sync local form draft whenever current screen or its updatedAt changes
   $effect(() => {
     if (!screen) {
       draftScreenId = '';
       draftSyncedStamp = '';
       autoCarriedFromPrev = false;
+      draftScreenGroupNote = '';
+      draftScreenGroupKey = '';
       return;
     }
     const stamp = `${screen.id}|${screen.updatedAt ?? ''}`;
@@ -236,9 +263,21 @@
     } else if (carryScreenMeta && lastSavedScreenMeta && !isFrameAnnotated(screen)) {
       draftScreenName = lastSavedScreenMeta.screenName;
       draftRoute = lastSavedScreenMeta.routeHint;
-      draftStateLabel =
-        screen.stateLabel?.trim() ||
-        extractStateHintFromRaw(rawFigmaFrameName(screen), lastSavedScreenMeta.screenName);
+      if (lastSavedScreenMeta.isComp) {
+        draftIsComp = true;
+        draftComponentName = lastSavedScreenMeta.componentName;
+        draftDisplayCondition = lastSavedScreenMeta.displayCondition;
+        draftStateLabel =
+          screen.stateLabel?.trim() ||
+          extractStateHintFromRaw(
+            rawFigmaFrameName(screen),
+            lastSavedScreenMeta.componentName || lastSavedScreenMeta.screenName,
+          );
+      } else {
+        draftStateLabel =
+          screen.stateLabel?.trim() ||
+          extractStateHintFromRaw(rawFigmaFrameName(screen), lastSavedScreenMeta.screenName);
+      }
       autoCarriedFromPrev = true;
     } else {
       draftScreenName = rawFigmaFrameName(screen) || screen.name;
@@ -246,15 +285,25 @@
       draftStateLabel = screen.stateLabel ?? '';
       autoCarriedFromPrev = false;
     }
+
+    draftScreenGroupKey = normalizeScreenKey(draftScreenName);
+    draftScreenGroupNote = getScreenGroupNote(task.screenGroupNotes, draftScreenName);
   });
+
+  const savedScreenGroupNote = $derived(
+    getScreenGroupNote(task.screenGroupNotes, draftScreenName),
+  );
 
   const isDirty = $derived.by(() => {
     if (!screen) return false;
     const origScreenName = screen.screenName?.trim() ? screen.screenName : screen.name;
     const origRole = effectiveFrameRole(screen);
     const origIsComp = origRole === 'component' || origRole === 'shared-component';
+    const groupNoteDirty =
+      Boolean(draftScreenName.trim()) &&
+      draftScreenGroupNote.trim() !== savedScreenGroupNote.trim();
     return (
-      autoCarriedFromPrev ||
+      groupNoteDirty ||
       draftScreenName.trim() !== origScreenName.trim() ||
       draftRoute.trim() !== (screen.routeHint ?? '').trim() ||
       draftStateLabel.trim() !== (screen.stateLabel ?? '').trim() ||
@@ -298,8 +347,53 @@
   });
 
   const definedScreenNames = $derived(definedScreens.map((d) => d.screenName));
+  const definedComponents = $derived(collectComponentPresets(screens));
+  const statePresets = $derived(collectStatePresets(screens));
+  const displayConditionSuggestions = $derived(collectDisplayConditions(screens));
+  const currentScreenGroupKey = $derived(normalizeScreenKey(draftScreenName));
+  const currentScreenGroupCount = $derived(
+    definedScreens.find((d) => d.key === currentScreenGroupKey)?.count ?? 0,
+  );
+  const sameRawNameIds = $derived(
+    screen ? findSameRawNameIds(screens, rawFigmaFrameName(screen)) : [],
+  );
   const unassignedFramesCount = $derived(screens.filter((s) => !s.screenName?.trim()).length);
   const batchSelectedIds = $derived(screens.filter((s) => batchSelected[s.id]).map((s) => s.id));
+
+  type CopyPrevSource =
+    | { label: string; kind: 'screen'; source: Screen }
+    | {
+        label: string;
+        kind: 'meta';
+        meta: {
+          screenName: string;
+          routeHint: string;
+          isComp: boolean;
+          componentName: string;
+          displayCondition: string;
+        };
+      };
+
+  const copyPrevSource = $derived.by<CopyPrevSource | null>(() => {
+    if (curIdx > 0 && isFrameAnnotated(screens[curIdx - 1])) {
+      return { label: `Frame #${curIdx}`, kind: 'screen', source: screens[curIdx - 1] };
+    }
+    if (lastSavedScreenMeta) {
+      return { label: 'frame vừa lưu', kind: 'meta', meta: lastSavedScreenMeta };
+    }
+    return null;
+  });
+
+  function syncScreenGroupNoteForNameChange(nextName: string): void {
+    const nextKey = normalizeScreenKey(nextName);
+    if (nextKey === draftScreenGroupKey) return;
+    const prevSaved = getScreenGroupNote(task.screenGroupNotes, draftScreenGroupKey);
+    const nextSaved = getScreenGroupNote(task.screenGroupNotes, nextKey);
+    if (draftScreenGroupNote.trim() === prevSaved || nextSaved) {
+      draftScreenGroupNote = nextSaved;
+    }
+    draftScreenGroupKey = nextKey;
+  }
 
   function applyScreenPreset(preset: DefinedScreenInfo): void {
     draftScreenName = preset.screenName;
@@ -308,12 +402,73 @@
       const hint = extractStateHintFromRaw(rawFigmaFrameName(screen), preset.screenName);
       if (hint) draftStateLabel = hint;
     }
+    syncScreenGroupNoteForNameChange(preset.screenName);
     autoCarriedFromPrev = false;
+  }
+
+  function onComponentNameInput(val: string, target: 'draft' | 'batch'): void {
+    const match = definedComponents.find((c) => c.key === val.trim().toLowerCase());
+    if (target === 'draft') {
+      const prevMatch = definedComponents.find(
+        (c) => c.key === draftComponentName.trim().toLowerCase(),
+      );
+      draftComponentName = val;
+      autoCarriedFromPrev = false;
+      if (match?.displayCondition) {
+        const curCond = draftDisplayCondition.trim();
+        if (!curCond || (prevMatch && curCond === prevMatch.displayCondition)) {
+          draftDisplayCondition = match.displayCondition;
+        }
+      }
+      return;
+    }
+    const prevMatch = definedComponents.find((c) => c.key === batchCompName.trim().toLowerCase());
+    batchCompName = val;
+    if (match?.displayCondition) {
+      const curCond = batchDispCond.trim();
+      if (!curCond || (prevMatch && curCond === prevMatch.displayCondition)) {
+        batchDispCond = match.displayCondition;
+      }
+    }
+  }
+
+  function copyFromPrevFrame(): void {
+    if (!copyPrevSource) return;
+    if (copyPrevSource.kind === 'screen') {
+      const src = copyPrevSource.source;
+      const sn = src.screenName?.trim() || rawFigmaFrameName(src) || '';
+      const srcRole = effectiveFrameRole(src);
+      const isComp =
+        srcRole === 'component' ||
+        srcRole === 'shared-component' ||
+        Boolean(src.componentName?.trim());
+      draftScreenName = sn;
+      draftRoute = src.routeHint ?? '';
+      draftStateLabel = src.stateLabel ?? '';
+      draftIsComp = isComp;
+      draftComponentName = isComp ? (src.componentName ?? '') : '';
+      draftDisplayCondition = isComp ? (src.displayCondition ?? '') : '';
+      draftNotes = src.notes ?? '';
+      draftScreenGroupKey = normalizeScreenKey(sn);
+      draftScreenGroupNote = getScreenGroupNote(task.screenGroupNotes, sn);
+    } else {
+      const m = copyPrevSource.meta;
+      draftScreenName = m.screenName;
+      draftRoute = m.routeHint;
+      draftIsComp = m.isComp;
+      draftComponentName = m.isComp ? m.componentName : '';
+      draftDisplayCondition = m.isComp ? m.displayCondition : '';
+      draftScreenGroupKey = normalizeScreenKey(m.screenName);
+      draftScreenGroupNote = getScreenGroupNote(task.screenGroupNotes, m.screenName);
+    }
+    autoCarriedFromPrev = false;
+    toasts.success(`Đã sao chép từ ${copyPrevSource.label}.`, { category: 'figma' });
   }
 
   function onScreenNameInput(val: string): void {
     draftScreenName = val;
     autoCarriedFromPrev = false;
+    syncScreenGroupNoteForNameChange(val);
     const key = val.trim().toLowerCase();
     if (!key) return;
     const match = definedScreens.find((d) => d.key === key);
@@ -327,20 +482,35 @@
     draftScreenName = rawFigmaFrameName(screen) || '';
     draftRoute = '';
     draftStateLabel = '';
+    draftScreenGroupNote = '';
+    draftScreenGroupKey = normalizeScreenKey(draftScreenName);
     autoCarriedFromPrev = false;
     screenNameInputEl?.focus();
     screenNameInputEl?.select();
   }
 
+  function closeBatchPanel(): void {
+    batchOpen = false;
+    batchHoveredScreenId = null;
+  }
+
   function toggleBatchPanel(): void {
     if (batchOpen) {
-      batchOpen = false;
+      closeBatchPanel();
       return;
     }
     const initial: Record<string, boolean> = {};
     if (screen) initial[screen.id] = true;
     batchSelected = initial;
     batchLastIdx = curIdx;
+    batchHoveredScreenId = null;
+    batchApplyComp = draftIsComp;
+    batchCompName = draftIsComp ? draftComponentName : '';
+    batchDispCond = draftIsComp ? draftDisplayCondition : '';
+    batchStateLabel = '';
+    batchNotes = '';
+    batchNotesMode = 'append';
+    batchExtraOpen = false;
     batchOpen = true;
   }
 
@@ -360,6 +530,13 @@
     }
     batchSelected = next;
     batchLastIdx = idx;
+  }
+
+  function selectBatchSameRawName(): void {
+    const next: Record<string, boolean> = {};
+    for (const id of sameRawNameIds) next[id] = true;
+    if (screen) next[screen.id] = true;
+    batchSelected = next;
   }
 
   function selectBatchUnassigned(): void {
@@ -389,42 +566,23 @@
     batchApplying = true;
     try {
       const route = draftRoute.trim();
-      const key = sn.toLowerCase();
-      const existingRoot = screens.find(
-        (s) =>
-          (s.screenName ?? '').trim().toLowerCase() === key &&
-          effectiveFrameRole(s) === 'screen',
-      );
-      const targetScreens = screens.filter((s) => batchSelected[s.id]);
-      const rootId = existingRoot?.id ?? targetScreens[0]?.id ?? '';
-
-      const updates = targetScreens.map((s) => {
-        const isRoot = s.id === rootId;
-        const role: FrameRole = isRoot ? 'screen' : 'state';
-        const parentId = isRoot ? '' : rootId;
-        const existingState = (s.stateLabel ?? '').trim();
-        let stateLbl = existingState;
-        if (!stateLbl) {
-          stateLbl = extractStateHintFromRaw(rawFigmaFrameName(s), sn) || (isRoot ? 'Mặc định' : '');
-        }
-        const nextTitle = formatStructuredFrameTitle({
-          ...s,
-          screenName: sn,
-          stateLabel: stateLbl,
-          frameRole: role,
-        });
-        return {
-          id: s.id,
+      const compName = batchCompName.trim();
+      const dispCond = batchDispCond.trim();
+      const updates = buildBatchFrameUpdates(
+        screens,
+        new Set(targetIds),
+        {
           screenName: sn,
           routeHint: route,
-          stateLabel: stateLbl,
-          frameRole: role,
-          parentScreenId: parentId,
-          stateOfScreenId: parentId,
-          name: nextTitle,
-          included: true,
-        };
-      });
+          applyAsComp: batchApplyComp,
+          componentName: compName,
+          displayCondition: dispCond,
+          stateLabel: batchStateLabel,
+          notes: batchNotes,
+          notesMode: batchNotesMode,
+        },
+        formatStructuredFrameTitle,
+      );
 
       const res = await api<{ ok: boolean; task: Task }>(`/api/tasks/${task.id}/organize-frames`, {
         method: 'POST',
@@ -432,15 +590,32 @@
       });
       if (res.task) tasks.upsert(res.task);
 
+      const nextGroupNote = draftScreenGroupNote.trim();
+      const prevGroupNote = getScreenGroupNote(task.screenGroupNotes, sn);
+      if (nextGroupNote !== prevGroupNote) {
+        await tasks.savePatch({
+          screenGroupNotes: withScreenGroupNote(task.screenGroupNotes, sn, nextGroupNote),
+        });
+      }
+
       const savedCopy = { ...sessionSavedIds };
       for (const sid of targetIds) savedCopy[sid] = true;
       sessionSavedIds = savedCopy;
-      lastSavedScreenMeta = { screenName: sn, routeHint: route };
+      lastSavedScreenMeta = {
+        screenName: sn,
+        routeHint: route,
+        isComp: batchApplyComp,
+        componentName: batchApplyComp ? compName : '',
+        displayCondition: batchApplyComp ? dispCond : '',
+      };
       autoCarriedFromPrev = false;
       batchOpen = false;
       batchSelected = {};
+      batchHoveredScreenId = null;
 
-      toasts.success(`Đã gán "${sn}"${route ? ` (${route})` : ''} cho ${targetIds.length} frame.`, {
+      const compTag = batchApplyComp && compName ? ` · Comp "${compName}"` : '';
+      const routeTag = route ? ` (${route})` : '';
+      toasts.success(`Đã gán "${sn}"${compTag}${routeTag} cho ${targetIds.length} frame.`, {
         category: 'figma',
       });
 
@@ -493,7 +668,7 @@
   const blockers = $derived.by<{ id: string; title: string; actionLabel?: string; action?: () => void }[]>(() => {
     const out: { id: string; title: string; actionLabel?: string; action?: () => void }[] = [];
     if (screens.length === 0) {
-      out.push({ id: 'no-screens', title: 'Chưa có màn hình Figma nào', actionLabel: 'Import', action: importScreenIntoTask });
+      out.push({ id: 'no-screens', title: 'Chưa có màn hình Figma nào (gửi từ Plugin Kounter trên Figma Desktop)' });
     }
     if (needsClustering) {
       out.push({ id: 'cluster', title: `${screens.length} frame đang để rời, nên gom theo màn hình`, actionLabel: 'Tự gom', action: () => void runAutoCluster() });
@@ -565,6 +740,22 @@
       ? taskFileUrl(task.id, `screens/${screen.id}/reference.png`, screen.updatedAt || task.updatedAt)
       : '',
   );
+
+  const batchHoveredScreen = $derived.by<Screen | null>(() => {
+    if (!batchOpen || !batchHoveredScreenId) return null;
+    return screens.find((s) => s.id === batchHoveredScreenId) ?? null;
+  });
+
+  const batchHoveredIdx = $derived(
+    batchHoveredScreen ? screens.findIndex((s) => s.id === batchHoveredScreen.id) : -1,
+  );
+
+  const previewScreen = $derived(batchHoveredScreen ?? screen);
+  const previewRefUrl = $derived.by(() => {
+    if (!previewScreen) return '';
+    if (previewScreen.id === screen?.id) return refUrl;
+    return thumbUrl(previewScreen);
+  });
 
   function thumbUrl(s: Screen): string {
     return s.hasReferencePng
@@ -654,7 +845,7 @@
         });
         if (res.task) tasks.upsert(res.task);
       } else {
-        await tasks.saveScreenPatch(screen.id, {
+        const savedOk = await tasks.saveScreenPatch(screen.id, {
           screenName: sn,
           routeHint: route,
           stateLabel: stateLbl,
@@ -667,12 +858,27 @@
           name: nextName,
           included: true,
         });
+        if (!savedOk) return false;
+      }
+
+      const nextGroupNote = draftScreenGroupNote.trim();
+      const prevGroupNote = getScreenGroupNote(task.screenGroupNotes, sn);
+      if (sn && nextGroupNote !== prevGroupNote) {
+        await tasks.savePatch({
+          screenGroupNotes: withScreenGroupNote(task.screenGroupNotes, sn, nextGroupNote),
+        });
       }
 
       sessionSavedIds = { ...sessionSavedIds, [screen.id]: true };
       autoCarriedFromPrev = false;
       if (sn) {
-        lastSavedScreenMeta = { screenName: sn, routeHint: route };
+        lastSavedScreenMeta = {
+          screenName: sn,
+          routeHint: route,
+          isComp: draftIsComp,
+          componentName: draftIsComp ? compName : '',
+          displayCondition: draftIsComp ? dispCond : '',
+        };
       }
       if (showToast) {
         const syncNote =
@@ -711,6 +917,15 @@
     step = 2;
   }
 
+  async function goToStep(nextStep: FlowStep): Promise<void> {
+    if (nextStep === step || savingFrame) return;
+    if (screen && isDirty) {
+      const ok = await saveCurrentFrame(false);
+      if (!ok) return;
+    }
+    step = nextStep;
+  }
+
   function jumpToScreen(screenId: string): void {
     tasks.selectScreen(screenId);
     rightTab = 'frame';
@@ -733,6 +948,10 @@
     for (const s of targets) {
       const updatedTitle = formatStructuredFrameTitle({ ...s, screenName: next });
       await tasks.saveScreenPatch(s.id, { screenName: next, name: updatedTitle });
+    }
+    const renamedNotes = renameScreenGroupNote(task.screenGroupNotes, oldName, next);
+    if (renamedNotes) {
+      await tasks.savePatch({ screenGroupNotes: renamedNotes });
     }
     toasts.success(`Đã đổi tên màn hình "${oldName}" → "${next}" (${targets.length} frame).`, {
       category: 'figma',
@@ -768,6 +987,10 @@
         body: { updates },
       });
       if (res.task) tasks.upsert(res.task);
+      const removedNotes = removeScreenGroupNote(task.screenGroupNotes, screenName);
+      if (removedNotes) {
+        await tasks.savePatch({ screenGroupNotes: removedNotes });
+      }
       const nextSaved = { ...sessionSavedIds };
       for (const s of targets) delete nextSaved[s.id];
       sessionSavedIds = nextSaved;
@@ -777,6 +1000,8 @@
       if (draftScreenName.trim().toLowerCase() === key) {
         draftScreenName = screen ? rawFigmaFrameName(screen) || '' : '';
         draftRoute = '';
+        draftScreenGroupNote = '';
+        draftScreenGroupKey = normalizeScreenKey(draftScreenName);
         autoCarriedFromPrev = false;
       }
       toasts.success(`Đã gỡ nhóm màn hình "${screenName}" (${targets.length} frame).`, {
@@ -800,7 +1025,7 @@
   }
 
   function onWindowKeydown(e: KeyboardEvent): void {
-    if (step !== 1 || screens.length === 0 || ui.lightboxSrc || previewOpen) return;
+    if (step !== 1 || screens.length === 0 || ui.lightboxSrc || previewOpen || batchOpen) return;
     if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 's' && rightTab === 'frame') {
       e.preventDefault();
       void saveCurrentFrame(true);
@@ -980,13 +1205,13 @@
         const paths = await pickFiles({
           multiple: true,
           filters: isTlnv
-            ? [{ name: 'Tài liệu đặc tả (.md, .docx, .txt)', extensions: ['md', 'markdown', 'docx', 'txt'] }]
-            : [{ name: 'API Spec (.json, .yaml, .yml, .md, .txt)', extensions: ['json', 'yaml', 'yml', 'md', 'txt'] }],
+            ? [{ name: 'Tài liệu đặc tả (.md, .docx, .txt, .pdf)', extensions: ['md', 'markdown', 'docx', 'txt', 'pdf'] }]
+            : [{ name: 'API Spec (.md, .pdf, .json, .yaml, .txt, .docx)', extensions: ['md', 'markdown', 'pdf', 'json', 'yaml', 'yml', 'txt', 'docx'] }],
         });
         if (paths.length > 0) await tasks.addLocalDocPaths(category, paths);
       } else {
         const chosen = await chooseBrowserFiles(
-          isTlnv ? '.md,.markdown,.docx,.txt,text/markdown' : '.json,.yaml,.yml,.md,.txt',
+          isTlnv ? '.md,.markdown,.docx,.txt,.pdf,text/markdown,application/pdf' : '.md,.markdown,.pdf,.json,.yaml,.yml,.txt,.docx,application/pdf',
           true,
         );
         await tasks.uploadDocFiles(category, chosen);
@@ -1013,9 +1238,11 @@
       `Mình đang xem màn hình Figma "${screen.name}" trong Feature "${task.title}":`,
       `- Vai trò frame: ${role}${size ? ` (${size})` : ''}`,
     ];
+    const groupNote = getScreenGroupNote(task.screenGroupNotes, screen.screenName ?? '');
     if (screen.routeHint?.trim()) lines.push(`- Route / vị trí dự kiến: ${screen.routeHint.trim()}`);
     if (screen.componentName?.trim()) lines.push(`- Component: ${screen.componentName.trim()}`);
     if (screen.displayCondition?.trim()) lines.push(`- Điều kiện hiển thị: ${screen.displayCondition.trim()}`);
+    if (groupNote) lines.push(`- Ghi chú chung màn hình: ${groupNote}`);
     if (screen.notes?.trim()) lines.push(`- Ghi chú thiết kế: ${screen.notes.trim()}`);
     if (assetNames.length > 0) {
       const more = (screen.assets?.length ?? 0) > assetNames.length ? ` (+${(screen.assets?.length ?? 0) - assetNames.length} tệp)` : '';
@@ -1057,7 +1284,7 @@
         {/if}
         <button
           type="button"
-          onclick={() => (step = item.id)}
+          onclick={() => void goToStep(item.id)}
           aria-current={step === item.id ? 'step' : undefined}
           class={cx(
             'inline-flex h-7 shrink-0 items-center gap-1.5 rounded-md px-2.5 text-[11.5px] font-medium whitespace-nowrap transition-colors',
@@ -1080,12 +1307,6 @@
         </button>
       {/each}
     </nav>
-
-    <div class="flex shrink-0 items-center gap-1.5">
-      <Button size="xs" variant="soft" icon={FileJson} onclick={importScreenIntoTask}>
-        + Thêm Figma
-      </Button>
-    </div>
   </div>
 
   <!-- ===================================================================== -->
@@ -1098,12 +1319,9 @@
         <div class="max-w-md space-y-1">
           <p class="text-[14px] font-medium text-fg-strong">Chưa có màn hình Figma nào</p>
           <p class="text-[12px] leading-relaxed text-muted">
-            Chọn các Frame trên <strong class="font-medium text-fg">Figma Desktop</strong> rồi gửi sang từ Plugin Kounter, hoặc import tệp <code class="font-mono text-fg">.json</code>.
+            Chọn các Frame trên <strong class="font-medium text-fg">Figma Desktop</strong> rồi gửi trực tiếp sang từ Plugin Kounter.
           </p>
         </div>
-        <Button size="sm" variant="primary" icon={FileJson} onclick={importScreenIntoTask}>
-          Import màn hình Figma (.json)
-        </Button>
       </div>
     {:else}
       <div class="grid min-h-0 flex-1 grid-cols-1 divide-y divide-line @min-[860px]:grid-cols-[minmax(0,1.45fr)_minmax(350px,0.85fr)] @min-[860px]:divide-x @min-[860px]:divide-y-0">
@@ -1168,16 +1386,16 @@
           </div>
 
           <!-- Pure Unobstructed Image Canvas (Click -> Fullscreen Fit) -->
-          {#if screen}
+          {#if previewScreen}
             <div class="group relative flex min-h-[280px] flex-1 items-center justify-center overflow-hidden bg-surface/20 p-4">
-              {#if refUrl}
+              {#if previewRefUrl}
                 <button
                   type="button"
-                  onclick={() => ui.openLightbox(refUrl)}
+                  onclick={() => ui.openLightbox(previewRefUrl)}
                   class="flex size-full cursor-zoom-in items-center justify-center"
                   title="Bấm vào ảnh để phóng to vừa màn hình"
                 >
-                  <img src={refUrl} alt={screen.name} class="max-h-full max-w-full rounded-[4px] object-contain" />
+                  <img src={previewRefUrl} alt={previewScreen.name} class="max-h-full max-w-full rounded-[4px] object-contain" />
                 </button>
               {:else}
                 <div class="flex flex-col items-center gap-2 text-[12px] text-muted">
@@ -1185,19 +1403,35 @@
                 </div>
               {/if}
 
-              <!-- Delete Frame Button -->
-              <button
-                type="button"
-                onclick={() => tasks.deleteScreen(screen)}
-                title="Xóa frame này"
-                aria-label="Xóa frame"
-                class="absolute top-2.5 right-2.5 flex size-7 items-center justify-center rounded-md border border-line bg-bg/95 text-muted opacity-70 transition-opacity group-hover:opacity-100 group-focus-within:opacity-100 hover:border-danger/50 hover:text-danger focus-visible:opacity-100"
-              >
-                <Trash2 size={12} aria-hidden="true" />
-              </button>
+              {#if batchHoveredScreen}
+                <div class="pointer-events-none absolute top-2.5 left-2.5 flex max-w-[calc(100%-24px)] items-center gap-1.5 rounded-[5px] border border-line-strong bg-bg/95 px-2.5 py-1 text-[11px] shadow-sm">
+                  <span class="shrink-0 font-mono text-[10px] text-info">Xem trước #{batchHoveredIdx + 1}</span>
+                  <span class="truncate font-medium text-fg-strong">
+                    {rawFigmaFrameName(batchHoveredScreen) || batchHoveredScreen.name}
+                  </span>
+                  {#if batchHoveredScreen.screenName?.trim()}
+                    <span class="shrink-0 rounded-[3px] border border-line bg-surface px-1 font-mono text-[9.5px] text-muted">
+                      {batchHoveredScreen.screenName}
+                    </span>
+                  {/if}
+                </div>
+              {:else if screen}
+                <!-- Delete Frame Button (hidden during batch hover preview so user never deletes wrong frame) -->
+                <button
+                  type="button"
+                  onclick={() => tasks.deleteScreen(screen)}
+                  title="Xóa frame này"
+                  aria-label="Xóa frame"
+                  class="absolute top-2.5 right-2.5 flex size-7 items-center justify-center rounded-md border border-line bg-bg/95 text-muted opacity-70 transition-opacity group-hover:opacity-100 group-focus-within:opacity-100 hover:border-danger/50 hover:text-danger focus-visible:opacity-100"
+                >
+                  <Trash2 size={12} aria-hidden="true" />
+                </button>
+              {/if}
             </div>
+          {/if}
 
-            <!-- Quiet Collapsed Assets & IR Footer Strip -->
+          <!-- Quiet Collapsed Assets & IR Footer Strip -->
+          {#if screen}
             <div class="shrink-0 border-t border-line bg-bg">
               <div class="flex h-8.5 items-center justify-between gap-2 px-3.5">
                 <button
@@ -1290,546 +1524,421 @@
           </div>
 
           {#if rightTab === 'frame' && screen}
-            <!-- Progress Bar + Save Status Strip -->
-            <div class="shrink-0 border-b border-line bg-bg px-4 py-2.5">
-              <div class="flex items-center justify-between gap-2 text-[11.5px]">
-                <span class="font-medium text-fg-strong">
-                  Frame {curIdx + 1} / {screens.length}
-                </span>
-                {#if isDirty}
-                  <span class="text-[11px] font-medium text-warning">● Chưa lưu</span>
-                {:else if currentAnnotated}
-                  <span class="inline-flex items-center gap-1 text-[11px] font-medium text-success">
-                    <Check size={11.5} aria-hidden="true" /> Đã lưu
-                  </span>
-                {:else}
-                  <span class="text-[11px] text-muted">Chưa gán thông tin</span>
-                {/if}
-              </div>
-              <div class="mt-2 h-1 w-full overflow-hidden rounded-full bg-surface-2">
-                <div
-                  class="h-full rounded-full bg-fg-strong transition-[width] duration-200"
-                  style={`width: ${progressPct}%;`}
-                ></div>
-              </div>
-            </div>
-
-            <!-- Scrollable Frame Info Form -->
-            <div class="min-h-0 flex-1 space-y-3 overflow-y-auto p-4">
-              {#if clusterData}
-                <div class="flex flex-col gap-2 rounded-md border border-line-strong bg-surface p-2.5 text-[11px]">
-                  <div class="flex items-center justify-between gap-2">
-                    <span class="font-medium text-fg-strong">
-                      Gợi ý: {clusterData.totalScreens} frame → {clusterData.clusterCount} màn
-                    </span>
-                    <div class="flex items-center gap-1">
-                      <Button size="xs" variant="primary" icon={Check} loading={applyingCluster} onclick={applyAutoCluster}>
-                        Áp dụng
-                      </Button>
-                      <button
-                        type="button"
-                        aria-label="Đóng gợi ý"
-                        onclick={() => (clusterData = null)}
-                        class="p-1 text-muted hover:text-fg-strong"
-                      >
-                        <X size={12} />
-                      </button>
-                    </div>
-                  </div>
-                  <div class="max-h-[110px] space-y-1 overflow-y-auto text-muted">
-                    {#each clusterData.clusters as c, ci (c.primaryId)}
-                      <div class="truncate">
-                        <span class="font-mono text-fg">{ci + 1}. {c.primaryName}</span>
-                        <span class="ml-1 text-[10px]">({c.totalScreens} frame)</span>
-                      </div>
-                    {/each}
-                  </div>
-                </div>
-              {/if}
-
-              <div class="flex flex-col gap-1.5">
-                <div class="flex items-center justify-between gap-2">
-                  <label for="frame-screen-name" class="label">Tên màn hình</label>
+            {#if batchOpen}
+              <InputsBatchAssignPanel
+                {screens}
+                {curIdx}
+                {batchSelectedIds}
+                bind:batchSelected
+                bind:batchHoveredScreenId
+                {sameRawNameIds}
+                {unassignedFramesCount}
+                {draftScreenName}
+                bind:draftRoute
+                bind:batchApplyComp
+                bind:batchExtraOpen
+                {batchCompName}
+                bind:batchDispCond
+                bind:batchStateLabel
+                bind:batchNotes
+                bind:batchNotesMode
+                {batchApplying}
+                {thumbUrl}
+                onclose={closeBatchPanel}
+                onselectsamerawname={selectBatchSameRawName}
+                onselectunassigned={selectBatchUnassigned}
+                onselectfromcurrenttoend={selectBatchFromCurrentToEnd}
+                ontoggleframe={toggleBatchFrame}
+                onscreennameinput={onScreenNameInput}
+                oncomponentnameinput={(val) => onComponentNameInput(val, 'batch')}
+                onapply={applyBatchScreenAssign}
+              />
+            {:else}
+              <!-- MODE 1: Clean Flat Single-Frame Mode (no nested cards, no chip walls) -->
+              <div class="shrink-0 border-b border-line bg-bg px-4 py-2.5">
+                <div class="flex items-center justify-between gap-2 text-[11.5px]">
                   <div class="flex items-center gap-2">
-                    {#if autoCarriedFromPrev}
-                      <span class="font-mono text-[10px] text-success">Tự giữ từ frame trước</span>
+                    <span class="font-medium text-fg-strong">
+                      Frame {curIdx + 1} / {screens.length}
+                    </span>
+                    {#if isDirty}
+                      <span class="text-[11px] font-medium text-warning">● Chưa lưu</span>
+                    {:else if currentAnnotated}
+                      <span class="inline-flex items-center gap-1 text-[11px] font-medium text-success">
+                        <Check size={11.5} aria-hidden="true" /> Đã lưu
+                      </span>
+                    {:else}
+                      <span class="text-[11px] text-muted">Chưa gán thông tin</span>
                     {/if}
-                    <button
-                      type="button"
-                      onclick={startNewScreenOnCurrentFrame}
-                      title="Xóa màn tự điền để nhập một màn hình mới"
-                      class="inline-flex items-center gap-0.5 text-[10.5px] font-medium text-muted hover:text-fg-strong"
-                    >
-                      <Plus size={10.5} aria-hidden="true" /> Màn mới
-                    </button>
                   </div>
-                </div>
-                <input
-                  bind:this={screenNameInputEl}
-                  id="frame-screen-name"
-                  type="text"
-                  list="kounter-defined-screen-names"
-                  value={draftScreenName}
-                  oninput={(e) => onScreenNameInput(e.currentTarget.value)}
-                  placeholder="VD: Tương tác bài viết"
-                  class="ctl h-8 px-2.5 text-[12px]"
-                />
-                <datalist id="kounter-defined-screen-names">
-                  {#each definedScreenNames as sn (sn)}
-                    <option value={sn}></option>
-                  {/each}
-                </datalist>
-
-                <!-- 1-Click Presets of Defined Screens (auto-fills BOTH Screen Name + Route URL, with × to remove mistyped group) -->
-                {#if definedScreens.length > 0}
-                  <div class="flex flex-wrap items-center gap-1 pt-0.5">
-                    {#each definedScreens as ds (ds.key)}
-                      {@const isActivePreset = draftScreenName.trim().toLowerCase() === ds.key}
-                      <div
-                        role="group"
-                        class={cx(
-                          'inline-flex max-w-[205px] items-center overflow-hidden rounded-[4px] border text-[10.5px] transition-colors',
-                          isActivePreset
-                            ? 'border-fg-strong bg-fg-strong text-bg'
-                            : 'border-line bg-surface text-fg hover:border-line-strong',
-                        )}
-                      >
-                        <button
-                          type="button"
-                          onclick={() => applyScreenPreset(ds)}
-                          title={ds.routeHint ? `${ds.screenName} · ${ds.routeHint}` : ds.screenName}
-                          class="inline-flex min-w-0 items-center gap-1 py-0.5 pr-1.5 pl-2"
-                        >
-                          <span class="truncate">{ds.screenName}</span>
-                          <span class={cx('shrink-0 font-mono text-[9.5px]', isActivePreset ? 'opacity-80' : 'text-muted')}>
-                            {ds.count}
-                          </span>
-                        </button>
-                        <button
-                          type="button"
-                          onclick={() => void clearScreenGroupByName(ds.screenName)}
-                          title={`Gỡ nhóm màn hình "${ds.screenName}"`}
-                          aria-label={`Gỡ nhóm màn hình ${ds.screenName}`}
-                          class={cx(
-                            'flex h-full shrink-0 items-center justify-center border-l px-1 py-0.5 transition-colors',
-                            isActivePreset
-                              ? 'border-bg/20 text-bg/75 hover:bg-bg/15 hover:text-bg'
-                              : 'border-line text-muted hover:bg-danger-soft hover:text-danger',
-                          )}
-                        >
-                          <X size={9.5} aria-hidden="true" />
-                        </button>
-                      </div>
-                    {/each}
-                  </div>
-                {/if}
-              </div>
-
-              <div class="flex flex-col gap-1">
-                <div class="flex items-center justify-between gap-2">
-                  <label for="frame-route-url" class="label">Route URL</label>
                   {#if screens.length > 1}
                     <button
                       type="button"
                       onclick={toggleBatchPanel}
-                      class={cx(
-                        'inline-flex items-center gap-1 rounded-[4px] border px-1.5 py-0.5 text-[10.5px] font-medium transition-colors',
-                        batchOpen
-                          ? 'border-fg-strong bg-fg-strong text-bg'
-                          : 'border-line bg-surface text-fg hover:border-line-strong',
-                      )}
+                      class="inline-flex items-center gap-1 rounded-[4px] border border-line bg-surface px-1.5 py-0.5 text-[10.5px] font-medium text-fg transition-colors hover:border-line-strong"
                     >
                       <Layers size={10.5} aria-hidden="true" />
                       Gán nhiều frame
                     </button>
                   {/if}
                 </div>
-                <Input
-                  id="frame-route-url"
-                  inputSize="sm"
-                  mono
-                  bind:value={draftRoute}
-                  placeholder="/oa/analytics (tự đồng bộ cả nhóm màn)"
-                />
-              </div>
-
-              <!-- Inline Batch Assign Drawer: Apply current Screen + Route to N frames in 1 click -->
-              {#if batchOpen}
-                <div class="flex flex-col gap-2 rounded-[6px] border border-line-strong bg-surface/60 p-2.5 text-[11px]">
-                  <div class="flex items-center justify-between gap-2">
-                    <span class="truncate font-medium text-fg-strong">
-                      Gán "{draftScreenName.trim() || 'chưa nhập tên'}" cho nhiều frame
-                    </span>
-                    <button
-                      type="button"
-                      aria-label="Đóng gán hàng loạt"
-                      onclick={() => (batchOpen = false)}
-                      class="rounded-[4px] p-0.5 text-muted hover:text-fg-strong"
-                    >
-                      <X size={12} />
-                    </button>
-                  </div>
-
-                  <div class="flex flex-wrap items-center gap-1 text-[10px]">
-                    <button
-                      type="button"
-                      onclick={selectBatchUnassigned}
-                      class="rounded-[4px] border border-line bg-bg px-2 py-0.5 text-fg hover:border-line-strong"
-                    >
-                      Chưa gán ({unassignedFramesCount})
-                    </button>
-                    <button
-                      type="button"
-                      onclick={selectBatchFromCurrentToEnd}
-                      class="rounded-[4px] border border-line bg-bg px-2 py-0.5 text-fg hover:border-line-strong"
-                    >
-                      Từ #{curIdx + 1} → #{screens.length}
-                    </button>
-                    <button
-                      type="button"
-                      onclick={() => (batchSelected = Object.fromEntries(screens.map((s) => [s.id, true])))}
-                      class="rounded-[4px] border border-line bg-bg px-2 py-0.5 text-muted hover:text-fg-strong"
-                    >
-                      Tất cả
-                    </button>
-                    <button
-                      type="button"
-                      onclick={() => (batchSelected = {})}
-                      class="rounded-[4px] border border-line bg-bg px-2 py-0.5 text-muted hover:text-fg-strong"
-                    >
-                      Bỏ chọn
-                    </button>
-                  </div>
-
-                  <div class="max-h-[168px] divide-y divide-line overflow-y-auto rounded-[4px] border border-line bg-bg">
-                    {#each screens as s, idx (s.id)}
-                      {@const picked = !!batchSelected[s.id]}
-                      {@const tUrl = thumbUrl(s)}
-                      <button
-                        type="button"
-                        onclick={(e) => toggleBatchFrame(idx, e.shiftKey)}
-                        class={cx(
-                          'flex w-full items-center gap-2 px-2 py-1.5 text-left transition-colors',
-                          picked ? 'bg-surface-2/80' : 'hover:bg-surface/60',
-                        )}
-                      >
-                        <span
-                          class={cx(
-                            'flex size-3.5 shrink-0 items-center justify-center rounded-[3px] border transition-colors',
-                            picked
-                              ? 'border-fg-strong bg-fg-strong text-bg'
-                              : 'border-line-strong bg-bg text-transparent',
-                          )}
-                          aria-hidden="true"
-                        >
-                          <Check size={9.5} />
-                        </span>
-                        <span class="w-5 shrink-0 font-mono text-[10px] text-muted">#{idx + 1}</span>
-                        {#if tUrl}
-                          <img src={tUrl} alt={s.name} loading="lazy" class="h-6 w-8 shrink-0 rounded-[2px] border border-line bg-surface object-contain" />
-                        {/if}
-                        <span class="min-w-0 flex-1 truncate text-[11px] text-fg-strong">
-                          {rawFigmaFrameName(s) || s.name}
-                        </span>
-                        {#if s.screenName?.trim()}
-                          <span class="max-w-[90px] shrink-0 truncate rounded-[3px] border border-line bg-surface px-1 font-mono text-[9.5px] text-muted">
-                            {s.screenName}
-                          </span>
-                        {/if}
-                      </button>
-                    {/each}
-                  </div>
-
-                  <div class="flex items-center justify-between gap-2">
-                    <span class="text-[10px] text-muted">Shift+Click để chọn nhanh dải liên tiếp</span>
-                    <Button
-                      size="xs"
-                      variant="primary"
-                      icon={Check}
-                      loading={batchApplying}
-                      disabled={!draftScreenName.trim() || batchSelectedIds.length === 0}
-                      onclick={applyBatchScreenAssign}
-                    >
-                      Áp dụng ({batchSelectedIds.length})
-                    </Button>
-                  </div>
-                </div>
-              {/if}
-
-              <div class="grid grid-cols-[minmax(0,1fr)_auto] items-end gap-2">
-                <div class="flex flex-col gap-1">
-                  <label for="frame-state-label" class="label">Trạng thái</label>
-                  <Input
-                    id="frame-state-label"
-                    inputSize="sm"
-                    bind:value={draftStateLabel}
-                    placeholder="Mặc định, Trống, Lỗi, Đang lọc…"
-                  />
-                </div>
-
-                <div class="inline-flex h-8 rounded-md border border-line bg-surface p-0.5 text-[11px]" role="group" aria-label="Loại frame">
-                  <button
-                    type="button"
-                    disabled={curScreenRole === 'reference'}
-                    onclick={() => (draftIsComp = false)}
-                    class={cx(
-                      'rounded-[4px] px-2.5 font-medium transition-colors',
-                      !draftIsComp ? 'bg-fg-strong text-bg' : 'text-muted hover:text-fg-strong',
-                    )}
-                  >
-                    Màn hình
-                  </button>
-                  <button
-                    type="button"
-                    disabled={curScreenRole === 'reference'}
-                    onclick={() => (draftIsComp = true)}
-                    class={cx(
-                      'inline-flex items-center gap-1 rounded-[4px] px-2.5 font-medium transition-colors',
-                      draftIsComp ? 'bg-fg-strong text-bg' : 'text-muted hover:text-fg-strong',
-                    )}
-                  >
-                    <Box size={10.5} aria-hidden="true" /> Comp
-                  </button>
+                <div class="mt-2 h-1 w-full overflow-hidden rounded-full bg-surface-2">
+                  <div
+                    class="h-full rounded-full bg-fg-strong transition-[width] duration-200"
+                    style={`width: ${progressPct}%;`}
+                  ></div>
                 </div>
               </div>
 
-              {#if draftIsComp}
-                <div class="grid grid-cols-1 gap-2 sm:grid-cols-2">
-                  <div class="flex flex-col gap-1">
-                    <label for="frame-comp-name" class="label">Tên Component</label>
-                    <Input
-                      id="frame-comp-name"
-                      inputSize="sm"
-                      bind:value={draftComponentName}
-                      placeholder="VD: Modal xác nhận"
-                    />
-                  </div>
-                  <div class="flex flex-col gap-1">
-                    <label for="frame-disp-cond" class="label">Hiển thị khi nào?</label>
-                    <Input
-                      id="frame-disp-cond"
-                      inputSize="sm"
-                      bind:value={draftDisplayCondition}
-                      placeholder="VD: Khi bấm nút Xóa"
-                    />
-                  </div>
-                </div>
-              {/if}
-
-              <div class="flex flex-col gap-1">
-                <label for="frame-notes" class="label">Ghi chú cho frame</label>
-                <Textarea
-                  id="frame-notes"
-                  rows={3}
-                  bind:value={draftNotes}
-                  placeholder="Mô tả nghiệp vụ, tương tác hoặc edge case riêng cho frame này (tuỳ chọn)…"
-                />
-              </div>
-
-              <div class="flex items-center justify-between gap-2 pt-0.5 text-[11px]">
-                <label class="flex cursor-pointer items-center gap-1.5 text-muted hover:text-fg-strong">
-                  <input type="checkbox" bind:checked={carryScreenMeta} class="size-3.5 accent-fg-strong" />
-                  <span>Tự giữ Tên màn &amp; Route sang frame sau</span>
-                </label>
-                <span class="shrink-0 text-[10px] text-muted">
-                  <kbd class="rounded border border-line px-1 font-mono">⌘↵</kbd> Lưu &amp; Tiếp
-                </span>
-              </div>
-            </div>
-
-            <!-- Sticky Sequential Action Bar: [ ← Trước ] [ Lưu ] [ Tiếp → | Xong & Xem sơ đồ ] -->
-            <div class="flex shrink-0 items-center gap-2 border-t border-line bg-bg px-3.5 py-2.5">
-              <Button
-                size="sm"
-                variant="secondary"
-                icon={ArrowLeft}
-                disabled={isFirstFrame || savingFrame}
-                title="Quay lại frame trước để xem hoặc sửa lại thông tin"
-                onclick={() => void goPrevFrame()}
-              >
-                Trước
-              </Button>
-
-              <Button
-                size="sm"
-                variant={isDirty || !currentAnnotated ? 'primary' : 'secondary'}
-                icon={isDirty || !currentAnnotated ? Save : Check}
-                loading={savingFrame}
-                onclick={() => void saveCurrentFrame(true)}
-                class="min-w-[84px]"
-              >
-                {#if !isDirty && currentAnnotated}
-                  Đã lưu
-                {:else}
-                  Lưu
-                {/if}
-              </Button>
-
-              {#if isLastFrame}
-                <Button
-                  size="sm"
-                  variant="primary"
-                  disabled={savingFrame}
-                  onclick={() => void finishToDiagram()}
-                  class="flex-1"
-                >
-                  Xong &amp; Xem sơ đồ
-                  <ArrowRight size={13} aria-hidden="true" />
-                </Button>
-              {:else}
-                <Button
-                  size="sm"
-                  variant={!isDirty && currentAnnotated ? 'primary' : 'secondary'}
-                  disabled={savingFrame}
-                  onclick={() => void goNextFrame()}
-                  class="flex-1"
-                >
-                  Tiếp ({curIdx + 2}/{screens.length})
-                  <ArrowRight size={13} aria-hidden="true" />
-                </Button>
-              {/if}
-            </div>
-          {:else}
-            <!-- Docs & Prompt Tab -->
-            <div class="min-h-0 flex-1 space-y-3 overflow-y-auto p-4">
-              <div class="flex items-center justify-between gap-2">
-                <span class="text-[11.5px] font-medium text-fg-strong">Tài liệu &amp; Prompt bổ sung</span>
-                <Tabs
-                  variant="pill"
-                  ariaLabel="Loại tài liệu"
-                  value={docTab}
-                  onchange={(id) => (docTab = id)}
-                  items={[
-                    { id: 'tlnv', label: 'Đặc tả', badge: tlnvFiles.length || '' },
-                    { id: 'api', label: 'API', badge: apiFiles.length || '' },
-                    { id: 'prompt', label: 'Prompt' },
-                  ]}
-                />
-              </div>
-
-              {#if docTab === 'prompt'}
-                <Input
-                  inputSize="sm"
-                  value={task.tlnvScope}
-                  placeholder="Phạm vi ưu tiên (để trống nếu làm toàn bộ)…"
-                  aria-label="Phạm vi ưu tiên"
-                  onchange={(e) => tasks.savePatch({ tlnvScope: e.currentTarget.value.trim() })}
-                />
-                <Textarea
-                  rows={6}
-                  value={task.extraPrompt}
-                  placeholder="Yêu cầu thêm gửi cho Antigravity (VD: Dựng Angular 20 trong src/app/features/...)…"
-                  aria-label="Yêu cầu bổ sung"
-                  onchange={(e) => tasks.savePatch({ extraPrompt: e.currentTarget.value })}
-                />
-              {:else}
-                <div class="flex items-center gap-1.5">
-                  <button
-                    type="button"
-                    data-drop-category={activeDocCategory}
-                    onclick={chooseDocs}
-                    ondragover={(e) => {
-                      e.preventDefault();
-                      htmlDragOver = true;
-                    }}
-                    ondragleave={() => (htmlDragOver = false)}
-                    ondrop={onDrop}
-                    disabled={uploading}
-                    class={cx(
-                      'flex h-9 flex-1 items-center justify-center gap-2 rounded-md border border-dashed text-[11.5px] transition-colors',
-                      dropHighlighted
-                        ? 'border-fg-strong bg-surface-2 text-fg-strong'
-                        : 'border-line-strong text-muted hover:border-fg/50 hover:text-fg-strong',
-                    )}
-                  >
-                    <Upload size={12.5} />
-                    {docTab === 'tlnv' ? 'Đính kèm tài liệu (.md, .docx)' : 'Đính kèm API (.json, .yaml)'}
-                  </button>
-
-                  <button
-                    type="button"
-                    onclick={() => (showPathInput = !showPathInput)}
-                    title="Dán đường dẫn file trên máy"
-                    aria-label="Dán đường dẫn file"
-                    class={cx(
-                      'flex size-9 shrink-0 items-center justify-center rounded-md border transition-colors',
-                      showPathInput ? 'border-line-strong bg-surface-2 text-fg-strong' : 'border-line bg-surface text-muted hover:text-fg-strong',
-                    )}
-                  >
-                    <Link2 size={12.5} />
-                  </button>
-                </div>
-
-                {#if showPathInput}
-                  <div class="flex gap-1.5">
-                    <Input
-                      inputSize="sm"
-                      mono
-                      bind:value={pathValue}
-                      placeholder="Dán đường dẫn file rồi nhấn Enter…"
-                      onkeydown={(e) => {
-                        if (e.key === 'Enter' && !isImeComposing(e)) void attachPath();
-                      }}
-                    />
-                    <Button size="sm" variant="secondary" disabled={!pathValue.trim()} onclick={attachPath}>Gắn</Button>
-                  </div>
-                {/if}
-
-                {#if activeDocFiles.length > 0}
-                  <div class="flex flex-col divide-y divide-line rounded-md border border-line bg-surface/40">
-                    {#each activeDocFiles as f (f.absPath)}
-                      <div class="flex items-center gap-2 px-2.5 py-1.5" title={f.absPath}>
-                        {#if docTab === 'tlnv'}
-                          <FileText size={12.5} class="shrink-0 text-muted" />
-                        {:else}
-                          <FileCode size={12.5} class="shrink-0 text-muted" />
-                        {/if}
-                        <span class="min-w-0 flex-1 truncate text-[11.5px] font-medium text-fg-strong">{f.name}</span>
-                        {#if f.sizeBytes}
-                          <span class="shrink-0 font-mono text-[10px] text-muted">{formatKb(f.sizeBytes)}</span>
-                        {/if}
+              <div class="min-h-0 flex-1 space-y-3 overflow-y-auto p-4">
+                {#if clusterData}
+                  <div class="flex flex-col gap-2 rounded-md border border-line-strong bg-surface p-2.5 text-[11px]">
+                    <div class="flex items-center justify-between gap-2">
+                      <span class="font-medium text-fg-strong">
+                        Gợi ý: {clusterData.totalScreens} frame → {clusterData.clusterCount} màn
+                      </span>
+                      <div class="flex items-center gap-1">
+                        <Button size="xs" variant="primary" icon={Check} loading={applyingCluster} onclick={applyAutoCluster}>
+                          Áp dụng
+                        </Button>
                         <button
                           type="button"
-                          aria-label={`Gỡ ${f.name}`}
-                          onclick={() => tasks.removeDoc(activeDocCategory, f.absPath)}
-                          class="rounded-[4px] p-0.5 text-muted hover:bg-danger-soft hover:text-danger"
+                          aria-label="Đóng gợi ý"
+                          onclick={() => (clusterData = null)}
+                          class="p-1 text-muted hover:text-fg-strong"
                         >
-                          <X size={11.5} />
+                          <X size={12} />
                         </button>
                       </div>
-                    {/each}
+                    </div>
+                    <div class="max-h-[110px] space-y-1 overflow-y-auto text-muted">
+                      {#each clusterData.clusters as c, ci (c.primaryId)}
+                        <div class="truncate">
+                          <span class="font-mono text-fg">{ci + 1}. {c.primaryName}</span>
+                          <span class="ml-1 text-[10px]">({c.totalScreens} frame)</span>
+                        </div>
+                      {/each}
+                    </div>
                   </div>
                 {/if}
 
-                {#if docTab === 'tlnv'}
-                  <Textarea
-                    rows={5}
-                    value={task.tlnvNote}
-                    placeholder="Ghi chú nghiệp vụ, edge case hoặc luồng tương tác chung…"
-                    aria-label="Ghi chú nghiệp vụ"
-                    onchange={(e) => tasks.savePatch({ tlnvNote: e.currentTarget.value })}
+                <div class="flex flex-col gap-1.5">
+                  <div class="flex items-center justify-between gap-2">
+                    <label for="frame-screen-name" class="label">Tên màn hình</label>
+                    <div class="flex items-center gap-2">
+                      {#if autoCarriedFromPrev}
+                        <span class="font-mono text-[10px] text-success">Tự giữ từ frame trước</span>
+                      {/if}
+                      <button
+                        type="button"
+                        onclick={startNewScreenOnCurrentFrame}
+                        title="Xóa màn tự điền để nhập một màn hình mới"
+                        class="inline-flex items-center gap-0.5 text-[10.5px] font-medium text-muted hover:text-fg-strong"
+                      >
+                        <Plus size={10.5} aria-hidden="true" /> Màn mới
+                      </button>
+                    </div>
+                  </div>
+                  <input
+                    bind:this={screenNameInputEl}
+                    id="frame-screen-name"
+                    type="text"
+                    list="kounter-defined-screen-names"
+                    value={draftScreenName}
+                    oninput={(e) => onScreenNameInput(e.currentTarget.value)}
+                    placeholder="VD: Quản lý nhân sự"
+                    class="ctl h-8 px-2.5 text-[12px]"
                   />
-                {:else}
-                  <Textarea
-                    rows={5}
-                    mono
-                    value={task.apiNote}
-                    placeholder="Dán nhanh endpoint / JSON payload mẫu…"
-                    aria-label="Ghi chú API"
-                    onchange={(e) => tasks.savePatch({ apiNote: e.currentTarget.value })}
-                  />
-                {/if}
-              {/if}
-            </div>
 
-            <div class="flex shrink-0 items-center gap-2 border-t border-line bg-bg px-3.5 py-2.5">
-              <Button size="sm" variant="secondary" icon={ArrowLeft} onclick={() => (rightTab = 'frame')}>
-                Quay lại gán Frame
-              </Button>
-              <Button size="sm" variant="primary" icon={ArrowRight} onclick={() => (step = 2)} class="flex-1">
-                Xem sơ đồ &amp; Chốt
-              </Button>
-            </div>
+                  {#if definedScreens.length > 0}
+                    <div class="flex flex-wrap items-center gap-1 pt-0.5">
+                      {#each definedScreens as ds (ds.key)}
+                        {@const isActivePreset = draftScreenName.trim().toLowerCase() === ds.key}
+                        <div
+                          role="group"
+                          class={cx(
+                            'inline-flex max-w-[205px] items-center overflow-hidden rounded-[4px] border text-[10.5px] transition-colors',
+                            isActivePreset
+                              ? 'border-fg-strong bg-fg-strong text-bg'
+                              : 'border-line bg-surface text-fg hover:border-line-strong',
+                          )}
+                        >
+                          <button
+                            type="button"
+                            onclick={() => applyScreenPreset(ds)}
+                            title={ds.routeHint ? `${ds.screenName} · ${ds.routeHint}` : ds.screenName}
+                            class="inline-flex min-w-0 items-center gap-1 py-0.5 pr-1.5 pl-2"
+                          >
+                            <span class="truncate">{ds.screenName}</span>
+                            <span class={cx('shrink-0 font-mono text-[9.5px]', isActivePreset ? 'opacity-80' : 'text-muted')}>
+                              {ds.count}
+                            </span>
+                          </button>
+                          <button
+                            type="button"
+                            onclick={() => void clearScreenGroupByName(ds.screenName)}
+                            title={`Gỡ nhóm màn hình "${ds.screenName}"`}
+                            aria-label={`Gỡ nhóm màn hình ${ds.screenName}`}
+                            class={cx(
+                              'flex h-full shrink-0 items-center justify-center border-l px-1 py-0.5 transition-colors',
+                              isActivePreset
+                                ? 'border-bg/20 text-bg/75 hover:bg-bg/15 hover:text-bg'
+                                : 'border-line text-muted hover:bg-danger-soft hover:text-danger',
+                            )}
+                          >
+                            <X size={9.5} aria-hidden="true" />
+                          </button>
+                        </div>
+                      {/each}
+                    </div>
+                  {/if}
+                </div>
+
+                <div class="flex flex-col gap-1">
+                  <label for="frame-route-url" class="label">Route URL</label>
+                  <Input
+                    id="frame-route-url"
+                    inputSize="sm"
+                    mono
+                    bind:value={draftRoute}
+                    placeholder="/oa/staff (tự đồng bộ cả nhóm màn)"
+                  />
+                </div>
+
+                <div class="grid grid-cols-[minmax(0,1fr)_auto] items-end gap-2">
+                  <div class="flex flex-col gap-1">
+                    <label for="frame-state-label" class="label">Trạng thái</label>
+                    <Input
+                      id="frame-state-label"
+                      inputSize="sm"
+                      list="kounter-state-presets"
+                      bind:value={draftStateLabel}
+                      placeholder="Mặc định, Trống, Lỗi, Đang lọc…"
+                    />
+                  </div>
+
+                  <div class="inline-flex h-8 rounded-md border border-line bg-surface p-0.5 text-[11px]" role="group" aria-label="Loại frame">
+                    <button
+                      type="button"
+                      disabled={curScreenRole === 'reference'}
+                      onclick={() => (draftIsComp = false)}
+                      class={cx(
+                        'rounded-[4px] px-2.5 font-medium transition-colors',
+                        !draftIsComp ? 'bg-fg-strong text-bg' : 'text-muted hover:text-fg-strong',
+                      )}
+                    >
+                      Màn hình
+                    </button>
+                    <button
+                      type="button"
+                      disabled={curScreenRole === 'reference'}
+                      onclick={() => (draftIsComp = true)}
+                      class={cx(
+                        'inline-flex items-center gap-1 rounded-[4px] px-2.5 font-medium transition-colors',
+                        draftIsComp ? 'bg-fg-strong text-bg' : 'text-muted hover:text-fg-strong',
+                      )}
+                    >
+                      <Box size={10.5} aria-hidden="true" /> Comp
+                    </button>
+                  </div>
+                </div>
+
+                {#if draftIsComp}
+                  <div class="grid grid-cols-1 gap-2 sm:grid-cols-2">
+                    <div class="flex flex-col gap-1">
+                      <label for="frame-comp-name" class="label">Tên Component</label>
+                      <input
+                        id="frame-comp-name"
+                        type="text"
+                        list="kounter-comp-names"
+                        value={draftComponentName}
+                        oninput={(e) => onComponentNameInput(e.currentTarget.value, 'draft')}
+                        placeholder="VD: Modal Upload Excel"
+                        class="ctl h-7 px-2 text-[12px]"
+                      />
+                    </div>
+                    <div class="flex flex-col gap-1">
+                      <label for="frame-disp-cond" class="label">Hiển thị khi nào?</label>
+                      <Input
+                        id="frame-disp-cond"
+                        inputSize="sm"
+                        list="kounter-disp-conds"
+                        bind:value={draftDisplayCondition}
+                        placeholder="VD: Khi bấm Import Excel"
+                      />
+                    </div>
+                  </div>
+                {/if}
+
+                <!-- Single Unified Notes Input (switch between frame-only and shared screen-level note) -->
+                <div class="flex flex-col gap-1">
+                  <div class="flex items-center justify-between gap-2">
+                    <label for="frame-notes" class="label">Ghi chú</label>
+                    <div class="inline-flex rounded-[4px] border border-line bg-surface p-0.5 text-[10px]" role="group" aria-label="Phạm vi ghi chú">
+                      <button
+                        type="button"
+                        onclick={() => (noteScope = 'frame')}
+                        class={cx(
+                          'inline-flex items-center gap-1 rounded-[3px] px-1.5 py-0.5 font-medium transition-colors',
+                          noteScope === 'frame' ? 'bg-fg-strong text-bg' : 'text-muted hover:text-fg-strong',
+                        )}
+                      >
+                        <span>Riêng frame</span>
+                        {#if draftNotes.trim()}
+                          <span class={cx('size-1.5 rounded-full', noteScope === 'frame' ? 'bg-bg/80' : 'bg-info')}></span>
+                        {/if}
+                      </button>
+                      <button
+                        type="button"
+                        onclick={() => (noteScope = 'screen')}
+                        title="Ghi chú này kế thừa tự động cho mọi frame cùng Tên màn hình"
+                        class={cx(
+                          'inline-flex items-center gap-1 rounded-[3px] px-1.5 py-0.5 font-medium transition-colors',
+                          noteScope === 'screen' ? 'bg-fg-strong text-bg' : 'text-muted hover:text-fg-strong',
+                        )}
+                      >
+                        <span>Chung cả màn{currentScreenGroupCount > 1 ? ` (${currentScreenGroupCount})` : ''}</span>
+                        {#if draftScreenGroupNote.trim()}
+                          <span class={cx('size-1.5 rounded-full', noteScope === 'screen' ? 'bg-bg/80' : 'bg-success')}></span>
+                        {/if}
+                      </button>
+                    </div>
+                  </div>
+                  {#if noteScope === 'frame'}
+                    <Textarea
+                      id="frame-notes"
+                      rows={3}
+                      bind:value={draftNotes}
+                      placeholder="Mô tả nghiệp vụ, tương tác hoặc edge case riêng cho frame này (tuỳ chọn)…"
+                    />
+                  {:else}
+                    <Textarea
+                      id="frame-notes"
+                      rows={3}
+                      bind:value={draftScreenGroupNote}
+                      disabled={!draftScreenName.trim()}
+                      placeholder="Ghi chú dùng chung (phân quyền, filter, validate) kế thừa cho mọi frame cùng màn…"
+                    />
+                  {/if}
+                </div>
+
+                <div class="flex items-center justify-between gap-2 pt-0.5 text-[11px]">
+                  <label class="flex cursor-pointer items-center gap-1.5 text-muted hover:text-fg-strong">
+                    <input type="checkbox" bind:checked={carryScreenMeta} class="size-3.5 accent-fg-strong" />
+                    <span>Tự giữ sang frame sau</span>
+                  </label>
+                  <div class="flex shrink-0 items-center gap-2 text-[10px] text-muted">
+                    {#if copyPrevSource}
+                      <button
+                        type="button"
+                        onclick={copyFromPrevFrame}
+                        title={`Sao chép toàn bộ thông tin từ ${copyPrevSource.label}`}
+                        class="inline-flex items-center gap-1 text-[10.5px] font-medium text-fg hover:text-fg-strong"
+                      >
+                        <Copy size={10.5} aria-hidden="true" />
+                        Copy {copyPrevSource.label}
+                      </button>
+                    {/if}
+                    <span>
+                      <kbd class="rounded border border-line px-1 font-mono">⌘↵</kbd> Tiếp
+                    </span>
+                  </div>
+                </div>
+              </div>
+
+              <!-- Sticky Sequential Action Bar: [ ← Trước ] [ Lưu ] [ Tiếp → | Xong & Xem sơ đồ ] -->
+              <div class="flex shrink-0 items-center gap-2 border-t border-line bg-bg px-3.5 py-2.5">
+                <Button
+                  size="sm"
+                  variant="secondary"
+                  icon={ArrowLeft}
+                  disabled={isFirstFrame || savingFrame}
+                  title="Quay lại frame trước để xem hoặc sửa lại thông tin"
+                  onclick={() => void goPrevFrame()}
+                >
+                  Trước
+                </Button>
+
+                <Button
+                  size="sm"
+                  variant={isDirty || !currentAnnotated ? 'primary' : 'secondary'}
+                  icon={isDirty || !currentAnnotated ? Save : Check}
+                  loading={savingFrame}
+                  onclick={() => void saveCurrentFrame(true)}
+                  class="min-w-[84px]"
+                >
+                  {#if !isDirty && currentAnnotated}
+                    Đã lưu
+                  {:else}
+                    Lưu
+                  {/if}
+                </Button>
+
+                {#if isLastFrame}
+                  <Button
+                    size="sm"
+                    variant="primary"
+                    disabled={savingFrame}
+                    onclick={() => void finishToDiagram()}
+                    class="flex-1"
+                  >
+                    Xong &amp; Xem sơ đồ
+                    <ArrowRight size={13} aria-hidden="true" />
+                  </Button>
+                {:else}
+                  <Button
+                    size="sm"
+                    variant={!isDirty && currentAnnotated ? 'primary' : 'secondary'}
+                    disabled={savingFrame}
+                    onclick={() => void goNextFrame()}
+                    class="flex-1"
+                  >
+                    Tiếp ({curIdx + 2}/{screens.length})
+                    <ArrowRight size={13} aria-hidden="true" />
+                  </Button>
+                {/if}
+              </div>
+            {/if}
+
+            <datalist id="kounter-defined-screen-names">
+              {#each definedScreenNames as sn (sn)}
+                <option value={sn}></option>
+              {/each}
+            </datalist>
+            <datalist id="kounter-state-presets">
+              {#each statePresets as st (st)}
+                <option value={st}></option>
+              {/each}
+            </datalist>
+            <datalist id="kounter-comp-names">
+              {#each definedComponents as cp (cp.key)}
+                <option value={cp.componentName}></option>
+              {/each}
+            </datalist>
+            <datalist id="kounter-disp-conds">
+              {#each displayConditionSuggestions as dc (dc)}
+                <option value={dc}></option>
+              {/each}
+            </datalist>
+          {:else}
+            <InputsDocsPromptTab
+              {task}
+              bind:docTab
+              {tlnvFiles}
+              {apiFiles}
+              {activeDocCategory}
+              {activeDocFiles}
+              bind:htmlDragOver
+              {dropHighlighted}
+              {uploading}
+              bind:showPathInput
+              bind:pathValue
+              onchoosedocs={chooseDocs}
+              ondropdocs={onDrop}
+              onattachpath={attachPath}
+              onbacktoframe={() => (rightTab = 'frame')}
+              ongotostep2={() => goToStep(2)}
+            />
           {/if}
         </section>
       </div>
@@ -1881,228 +1990,26 @@
         />
       </section>
 
-      <!-- Right: Selected Node Quick Info + Pre-Code Readiness Checklist -->
-      <aside class="flex min-h-0 flex-col overflow-hidden bg-bg">
-        <div class="flex h-10 shrink-0 items-center justify-between gap-2 border-b border-line bg-surface/35 px-4">
-          <span class="text-[11.5px] font-medium text-fg-strong">Chốt trước khi Code</span>
-          <span class={cx('font-mono text-[11px] font-medium tabular-nums', readinessPct >= 85 ? 'text-success' : 'text-warning')}>
-            {readinessPct}%
-          </span>
-        </div>
-
-        <div class="min-h-0 flex-1 divide-y divide-line overflow-y-auto">
-          {#if graphSelectedScreen}
-            {@const selThumb = thumbUrl(graphSelectedScreen)}
-            <div class="flex flex-col gap-2.5 bg-surface/40 p-3.5 text-[11.5px]">
-              <div class="flex items-start justify-between gap-2">
-                <div class="flex min-w-0 items-center gap-2">
-                  {#if selThumb}
-                    <button
-                      type="button"
-                      onclick={() => ui.openLightbox(selThumb)}
-                      title="Phóng to vừa màn hình"
-                      class="flex h-10 w-14 shrink-0 cursor-zoom-in items-center justify-center overflow-hidden rounded-[4px] border border-line bg-bg p-0.5 hover:border-line-strong"
-                    >
-                      <img src={selThumb} alt={graphSelectedScreen.name} class="max-h-full max-w-full object-contain" />
-                    </button>
-                  {/if}
-                  <div class="min-w-0">
-                    <div class="truncate font-medium text-fg-strong">
-                      {graphSelectedScreen.screenName || graphSelectedScreen.name}
-                    </div>
-                    <div class="truncate font-mono text-[10px] text-muted">
-                      {graphSelectedScreen.stateLabel?.trim() || roleLabelVi(effectiveFrameRole(graphSelectedScreen))}
-                    </div>
-                  </div>
-                </div>
-                <button
-                  type="button"
-                  aria-label="Bỏ chọn node"
-                  onclick={() => (graphSelectedId = null)}
-                  class="rounded-[4px] p-1 text-muted hover:bg-surface-2 hover:text-fg-strong"
-                >
-                  <X size={12} />
-                </button>
-              </div>
-
-              <Input
-                mono
-                inputSize="sm"
-                value={graphSelectedScreen.routeHint ?? ''}
-                placeholder="Route URL (VD: /oa/analytics)"
-                aria-label="Route URL cho frame đang chọn"
-                onchange={(e) => tasks.saveScreenPatch(graphSelectedScreen.id, { routeHint: e.currentTarget.value.trim() })}
-              />
-
-              <div class="flex items-center gap-1.5">
-                <Button size="xs" variant="secondary" icon={Pencil} onclick={() => jumpToScreen(graphSelectedScreen.id)} class="flex-1">
-                  Sửa ở Bước 1
-                </Button>
-                {#if selThumb}
-                  <Button size="xs" variant="ghost" icon={Maximize2} onclick={() => ui.openLightbox(selThumb)}>
-                    Phóng to
-                  </Button>
-                {/if}
-                <Button
-                  size="xs"
-                  variant="ghost"
-                  icon={Trash2}
-                  title="Xoá frame này khỏi Feature"
-                  onclick={() => void tasks.deleteScreen(graphSelectedScreen)}
-                  class="text-muted hover:text-danger"
-                />
-              </div>
-            </div>
-          {/if}
-          <!-- Check 1: SVG / Assets -->
-          <div class="flex items-center justify-between gap-2 p-3.5 text-[11.5px]">
-            <div class="min-w-0">
-              <div class="font-medium text-fg-strong">SVG &amp; Assets (SHA-256)</div>
-              <div class="text-[11px] text-muted">
-                {#if totalAssets === 0}
-                  Không có asset cần xuất
-                {:else if totalExportedAssets > 0}
-                  Đã xuất {totalExportedAssets} asset vào Repo
-                {:else}
-                  {totalAssets} asset chưa kiểm duyệt
-                {/if}
-              </div>
-            </div>
-            {#if totalAssets > 0}
-              <Button size="xs" variant={totalExportedAssets > 0 ? 'ghost' : 'soft'} icon={Download} onclick={() => (step = 3)}>
-                {totalExportedAssets > 0 ? 'Quản lý SVG' : 'Kiểm tra SVG'}
-              </Button>
-            {/if}
-          </div>
-
-          <!-- Check 2: Repo & Target Dir -->
-          <div class="flex flex-col gap-2 p-3.5 text-[11.5px]">
-            <div class="flex items-center justify-between gap-2">
-              <span class="font-medium text-fg-strong">Repo &amp; Kiến trúc</span>
-              <Button size="xs" variant="ghost" icon={ScanSearch} loading={scanningRepo} onclick={scanRepo}>
-                Quét Repo
-              </Button>
-            </div>
-
-            {#if !hasRepoPath}
-              <button
-                type="button"
-                onclick={() => ui.openSettings('workspace')}
-                class="flex items-center justify-between gap-2 rounded-[4px] border border-warning/40 bg-warning-soft px-2.5 py-1.5 text-[11px] text-warning"
-              >
-                <span>Chưa chọn Repo đích</span>
-                <span class="font-medium underline">Mở Cài đặt</span>
-              </button>
-            {:else}
-              <Input
-                mono
-                inputSize="sm"
-                value={task.targetFeatureDir ?? ''}
-                placeholder="Thư mục Feature (VD: src/app/features/...)"
-                aria-label="Thư mục Feature mục tiêu"
-                onchange={(e) => tasks.savePatch({ targetFeatureDir: e.currentTarget.value.trim() })}
-              />
-            {/if}
-
-            {#if (repoScan?.ok && (repoScan.sharedComponents?.length ?? 0) > 0) || selectedShared.length > 0}
-              <div class="flex flex-col gap-1.5">
-                <div class="flex items-center justify-between gap-2">
-                  <span class="text-[10.5px] text-muted">Shared Components tái sử dụng ({selectedShared.length}):</span>
-                  {#if selectedShared.length > 0}
-                    <button
-                      type="button"
-                      onclick={clearSharedComps}
-                      class="text-[10px] text-muted hover:text-danger hover:underline"
-                    >
-                      Xoá hết
-                    </button>
-                  {/if}
-                </div>
-                {#if repoScan?.ok && (repoScan.sharedComponents?.length ?? 0) > 0}
-                  <div class="flex max-h-[84px] flex-wrap gap-1 overflow-y-auto">
-                    {#each repoScan.sharedComponents ?? [] as sc (sc.relPath)}
-                      {@const picked = selectedShared.includes(sc.relPath)}
-                      <button
-                        type="button"
-                        title={picked ? `Bấm để gỡ ${sc.relPath}` : `Bấm để chọn ${sc.relPath}`}
-                        onclick={() => toggleSharedComp(sc.relPath)}
-                        class={cx(
-                          'inline-flex items-center gap-1 rounded-[4px] border px-1.5 py-0.5 font-mono text-[10px] transition-colors',
-                          picked ? 'border-line-strong bg-fg-strong text-bg' : 'border-line bg-surface text-muted hover:text-fg-strong',
-                        )}
-                      >
-                        <span>{sc.name}</span>
-                        {#if picked}
-                          <X size={9.5} class="shrink-0 opacity-85" aria-hidden="true" />
-                        {/if}
-                      </button>
-                    {/each}
-                  </div>
-                {:else}
-                  <div class="flex max-h-[84px] flex-wrap gap-1 overflow-y-auto">
-                    {#each selectedShared as relPath (relPath)}
-                      <button
-                        type="button"
-                        title={`Bấm để gỡ ${relPath}`}
-                        onclick={() => toggleSharedComp(relPath)}
-                        class="inline-flex items-center gap-1 rounded-[4px] border border-line-strong bg-fg-strong px-1.5 py-0.5 font-mono text-[10px] text-bg transition-colors hover:opacity-85"
-                      >
-                        <span>{sharedCompLabel(relPath)}</span>
-                        <X size={9.5} class="shrink-0 opacity-85" aria-hidden="true" />
-                      </button>
-                    {/each}
-                  </div>
-                {/if}
-              </div>
-            {/if}
-          </div>
-
-          <!-- Check 3: Blockers / Ready Summary -->
-          <div class="p-3.5 text-[11.5px]">
-            {#if blockers.length === 0}
-              <div class="flex items-center gap-2 rounded-md border border-success/40 bg-success-soft/50 px-3 py-2 text-success">
-                <CheckCircle2 size={14} class="shrink-0" />
-                <span>Đã đầy đủ thông tin, sẵn sàng sang bước AI Code.</span>
-              </div>
-            {:else}
-              <div class="flex flex-col gap-1.5">
-                <span class="text-[11px] font-medium text-warning">Mục nên bổ sung ({blockers.length}):</span>
-                {#each blockers as b (b.id)}
-                  <div class="flex items-center justify-between gap-2 rounded-[4px] border border-line bg-surface/60 px-2.5 py-1.5 text-[11px]">
-                    <span class="min-w-0 flex-1 text-fg">{b.title}</span>
-                    {#if b.action && b.actionLabel}
-                      <button
-                        type="button"
-                        onclick={b.action}
-                        class="shrink-0 font-medium text-fg-strong underline-offset-2 hover:underline"
-                      >
-                        {b.actionLabel}
-                      </button>
-                    {/if}
-                  </div>
-                {/each}
-              </div>
-            {/if}
-          </div>
-        </div>
-
-        <div class="flex shrink-0 items-center gap-2 border-t border-line bg-bg px-3.5 py-2.5">
-          <Button size="sm" variant="ghost" icon={ArrowLeft} onclick={() => (step = 1)}>
-            Quay lại
-          </Button>
-          {#if totalAssets > 0}
-            <Button size="sm" variant="primary" onclick={() => (step = 3)} class="flex-1">
-              Quản lý SVG
-              <ArrowRight size={13} aria-hidden="true" />
-            </Button>
-          {:else}
-            <Button size="sm" variant="primary" onclick={() => (step = 4)} class="flex-1">
-              Chốt &amp; AI Code
-              <ArrowRight size={13} aria-hidden="true" />
-            </Button>
-          {/if}
-        </div>
-      </aside>
+      <InputsReadinessPanel
+        {task}
+        {readinessPct}
+        {graphSelectedScreen}
+        bind:graphSelectedId
+        {totalAssets}
+        {totalExportedAssets}
+        {scanningRepo}
+        {hasRepoPath}
+        {repoScan}
+        {selectedShared}
+        {blockers}
+        {thumbUrl}
+        {sharedCompLabel}
+        onjumpscreen={jumpToScreen}
+        onscanrepo={scanRepo}
+        onclearshared={clearSharedComps}
+        ontoggleshared={toggleSharedComp}
+        ongotostep={(nextStep) => (step = nextStep)}
+      />
     </div>
 
   <!-- ===================================================================== -->

@@ -28,6 +28,7 @@ pub mod prompts;
 pub mod repo_index;
 pub mod repo_scan;
 pub mod router;
+pub mod routes;
 pub mod state;
 pub mod svg_export;
 pub mod tasks;
@@ -110,29 +111,76 @@ fn extend_path_env() {
     }
 }
 
-/// On startup, recover any task left stuck in `"status": "running"` from a previous crash/quit.
+/// On startup, recover any task, run, or bugfix entry left stuck in a running state from a previous crash/quit,
+/// and remove stale checkpoint temporary index files.
 fn recover_orphaned_running_tasks(tasks_dir: &std::path::Path) {
+    if let Ok(entries) = std::fs::read_dir(std::env::temp_dir()) {
+        for entry in entries.flatten() {
+            let name = entry.file_name().to_string_lossy().to_string();
+            if name.starts_with("kounter-ckpt-") && name.ends_with(".idx") {
+                let _ = std::fs::remove_file(entry.path());
+            }
+        }
+    }
+
     let Ok(list) = tasks::list_tasks(tasks_dir) else {
         return;
     };
+    let now = util::now_iso();
     for mut task in list {
-        if task.get("status").and_then(Value::as_str) != Some("running") {
-            continue;
+        let tid = tasks::task_id_of(&task);
+        let mut task_dirty = false;
+
+        if task.get("status").and_then(Value::as_str) == Some("running") {
+            tasks::obj_mut(&mut task).insert("status".into(), json!("error"));
+            task_dirty = true;
         }
-        tasks::obj_mut(&mut task).insert("status".into(), json!("error"));
         if let Some(Value::Array(runs)) = tasks::obj_mut(&mut task).get_mut("runs") {
-            if let Some(last) = runs.last_mut() {
-                if last.get("status").and_then(Value::as_str) == Some("running") {
-                    tasks::obj_mut(last).insert("status".into(), json!("INTERRUPTED"));
-                    tasks::obj_mut(last).insert("finishedAt".into(), json!(util::now_iso()));
-                    tasks::obj_mut(last).insert(
+            for r in runs.iter_mut() {
+                if r.get("status").and_then(Value::as_str) == Some("running") {
+                    tasks::obj_mut(r).insert("status".into(), json!("INTERRUPTED"));
+                    tasks::obj_mut(r).insert("finishedAt".into(), json!(now.clone()));
+                    tasks::obj_mut(r).insert(
                         "error".into(),
                         json!("Phiên trước bị gián đoạn khi đóng ứng dụng."),
                     );
+                    task_dirty = true;
                 }
             }
         }
-        let _ = tasks::write_task(tasks_dir, &mut task);
+
+        if let Ok(mut ws) = bugfix::load_workspace(tasks_dir, &tid) {
+            let mut ws_dirty = false;
+            for b in &mut ws.bugs {
+                if b.status == "fixing" || b.status == "tracing" {
+                    let has_fail = b
+                        .latest_fail_note
+                        .as_deref()
+                        .is_some_and(|s| !s.trim().is_empty());
+                    b.status = if has_fail { "failed".into() } else { "open".into() };
+                    b.updated_at = now.clone();
+                    ws_dirty = true;
+                }
+                for att in &mut b.attempts {
+                    if att.outcome == "running" {
+                        att.outcome = "interrupted".into();
+                        if att.finished_at.is_none() {
+                            att.finished_at = Some(now.clone());
+                        }
+                        ws_dirty = true;
+                    }
+                }
+            }
+            if ws_dirty {
+                let _ = bugfix::save_workspace(tasks_dir, &tid, &ws);
+                bugfix::sync_task_bugfix_summary(&mut task, &ws);
+                task_dirty = true;
+            }
+        }
+
+        if task_dirty {
+            let _ = tasks::write_task(tasks_dir, &mut task);
+        }
     }
 }
 
@@ -239,7 +287,6 @@ pub fn run() {
             tauri::async_runtime::spawn(async move {
                 let mut last_meta_fp: HashMap<String, String> = HashMap::new();
                 let mut last_full_fp: HashMap<String, String> = HashMap::new();
-                let mut last_head_ref: HashMap<String, String> = HashMap::new();
                 let mut tick: u64 = 0;
                 loop {
                     tokio::time::sleep(std::time::Duration::from_millis(1500)).await;
@@ -264,17 +311,7 @@ pub fn run() {
                             .strip_prefix("ref: refs/heads/")
                             .map(str::to_string)
                             .unwrap_or_else(|| cur_head_line.chars().take(8).collect());
-                        let mut branch_changed_from: Option<String> = None;
-                        match last_head_ref.get(&repo) {
-                            Some(prev_b) if prev_b != &cur_branch && !cur_branch.is_empty() => {
-                                branch_changed_from = Some(prev_b.clone());
-                                last_head_ref.insert(repo.clone(), cur_branch.clone());
-                            }
-                            None if !cur_branch.is_empty() => {
-                                last_head_ref.insert(repo.clone(), cur_branch.clone());
-                            }
-                            _ => {}
-                        }
+                        let branch_changed_from = git_state.check_and_update_head_ref(&repo, &cur_branch);
 
                         let mut meta_changed = false;
                         match last_meta_fp.get(&repo) {

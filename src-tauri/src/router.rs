@@ -21,13 +21,13 @@ pub struct ApiResponse {
 }
 
 impl ApiResponse {
-    fn ok(data: Value) -> Self {
+    pub(crate) fn ok(data: Value) -> Self {
         ApiResponse { status: 200, data }
     }
-    fn status(status: u16, data: Value) -> Self {
+    pub(crate) fn status(status: u16, data: Value) -> Self {
         ApiResponse { status, data }
     }
-    fn not_found(msg: &str) -> Self {
+    pub(crate) fn not_found(msg: &str) -> Self {
         ApiResponse { status: 404, data: json!({ "ok": false, "error": msg }) }
     }
 }
@@ -36,8 +36,6 @@ static RE_SCREEN_DIFF: Lazy<Regex> =
     Lazy::new(|| Regex::new(r"^/api/tasks/([^/]+)/screens/([^/]+)/state-diff$").unwrap());
 static RE_SCREEN: Lazy<Regex> = Lazy::new(|| Regex::new(r"^/api/tasks/([^/]+)/screens/([^/]+)$").unwrap());
 static RE_TASK: Lazy<Regex> = Lazy::new(|| Regex::new(r"^/api/tasks/([^/]+)(/.*)?$").unwrap());
-static RE_VDI_FILE: Lazy<Regex> = Lazy::new(|| Regex::new(r"(?i)^vdi-apply.*\.ps1$").unwrap());
-static RE_DOCX: Lazy<Regex> = Lazy::new(|| Regex::new(r"(?i)\.docx$").unwrap());
 
 pub async fn handle(
     state: Arc<AppState>,
@@ -55,7 +53,7 @@ pub async fn handle(
 }
 
 /// Run blocking work on the blocking thread pool.
-async fn blocking<T, F>(f: F) -> Result<T>
+pub(crate) async fn blocking<T, F>(f: F) -> Result<T>
 where
     F: FnOnce() -> Result<T> + Send + 'static,
     T: Send + 'static,
@@ -64,7 +62,7 @@ where
 }
 
 /// `{ ok: true, ...extra }`.
-fn ok_with(extra: Value) -> Value {
+pub(crate) fn ok_with(extra: Value) -> Value {
     let mut m = Map::new();
     m.insert("ok".into(), json!(true));
     if let Value::Object(o) = extra {
@@ -76,7 +74,7 @@ fn ok_with(extra: Value) -> Value {
 }
 
 /// `{ ...a, ...b }`.
-fn merge(a: &Value, b: &Value) -> Value {
+pub(crate) fn merge(a: &Value, b: &Value) -> Value {
     let mut m = a.as_object().cloned().unwrap_or_default();
     if let Value::Object(o) = b {
         for (k, v) in o {
@@ -84,105 +82,6 @@ fn merge(a: &Value, b: &Value) -> Value {
         }
     }
     Value::Object(m)
-}
-
-/// `path.basename(String(x || fallback))` validated against `^vdi-apply.*\.ps1$`.
-fn vdi_file_name(v: Option<&Value>, fallback: &str) -> Result<String> {
-    let raw = js::or_str(v, fallback);
-    let name = Path::new(&raw)
-        .file_name()
-        .map(|s| s.to_string_lossy().to_string())
-        .unwrap_or_default();
-    if !RE_VDI_FILE.is_match(&name) {
-        bail!("Ten file .ps1 khong hop le");
-    }
-    Ok(name)
-}
-
-fn list_vdi_files(repo: &str) -> Vec<Value> {
-    if repo.is_empty() || !Path::new(repo).exists() {
-        return Vec::new();
-    }
-    crate::vdi::list_vdi_files(Path::new(repo))
-}
-
-fn read_branch_vdi_checkpoint(task_dir: &Path, repo_path: &str) -> (String, String) {
-    let branch = crate::git::current_branch_name(repo_path);
-    let branch_state_path = task_dir.join("vdi-branch-state.json");
-    if branch_state_path.exists() {
-        if branch.is_empty() || branch == "HEAD" {
-            return (String::new(), String::new());
-        }
-        let parsed = std::fs::read_to_string(&branch_state_path)
-            .ok()
-            .and_then(|s| serde_json::from_str::<Value>(&s).ok());
-        if let Some(entry) = parsed.as_ref().and_then(|v| v.get(&branch)) {
-            let sha = entry
-                .get("headSha")
-                .and_then(Value::as_str)
-                .unwrap_or_default()
-                .to_string();
-            let packed_at = entry
-                .get("packedAt")
-                .and_then(Value::as_str)
-                .unwrap_or_default()
-                .to_string();
-            if !sha.is_empty() && crate::git::is_ancestor_of_head(repo_path, &sha) {
-                return (sha, packed_at);
-            }
-        }
-        return (String::new(), String::new());
-    }
-
-    // Legacy fallback before per-branch state exists: reuse `vdi-state.json` if it is an ancestor of HEAD.
-    let state_path = task_dir.join("vdi-state.json");
-    let legacy = std::fs::read_to_string(&state_path)
-        .ok()
-        .and_then(|s| serde_json::from_str::<Value>(&s).ok());
-    let sha = legacy
-        .as_ref()
-        .and_then(|v| v.get("headSha"))
-        .and_then(Value::as_str)
-        .unwrap_or_default()
-        .to_string();
-    let packed_at = legacy
-        .as_ref()
-        .and_then(|v| v.get("packedAt"))
-        .and_then(Value::as_str)
-        .unwrap_or_default()
-        .to_string();
-    if !sha.is_empty() && crate::git::is_ancestor_of_head(repo_path, &sha) {
-        return (sha, packed_at);
-    }
-    (String::new(), String::new())
-}
-
-fn write_branch_vdi_checkpoint(
-    task_dir: &Path,
-    branch: &str,
-    head_sha: &str,
-    packed_at: &str,
-    label: &str,
-) {
-    if branch.is_empty() || branch == "HEAD" || head_sha.is_empty() {
-        return;
-    }
-    let path = task_dir.join("vdi-branch-state.json");
-    let mut map = std::fs::read_to_string(&path)
-        .ok()
-        .and_then(|s| serde_json::from_str::<Map<String, Value>>(&s).ok())
-        .unwrap_or_default();
-    map.insert(
-        branch.to_string(),
-        json!({
-            "headSha": head_sha,
-            "packedAt": packed_at,
-            "label": label,
-        }),
-    );
-    if let Ok(json_str) = serde_json::to_string_pretty(&Value::Object(map)) {
-        let _ = std::fs::write(&path, json_str);
-    }
 }
 
 async fn route(
@@ -273,6 +172,10 @@ async fn route(
         .await?;
 
         if res.get("switched").and_then(Value::as_bool) == Some(true) {
+            let to_b = res.get("toBranch").and_then(Value::as_str).unwrap_or("");
+            if !to_b.is_empty() {
+                state.set_last_head_ref(&rp, to_b);
+            }
             state.close_acp_sessions_for_repo(&rp);
             let rp_buf = PathBuf::from(&rp);
             state.repo_index.invalidate(&rp_buf);
@@ -402,8 +305,42 @@ async fn route(
         if let Some(v) = body.get("agyAgent").and_then(Value::as_str) {
             next.agy_agent = v.trim().to_string();
         }
+        if let Some(v) = body.get("defaultAutoApprove").and_then(Value::as_bool) {
+            next.default_auto_approve = v;
+        }
+        if let Some(v) = body.get("defaultModel").and_then(Value::as_str) {
+            next.default_model = v.trim().to_string();
+        }
+        if let Some(v) = body.get("defaultEffort").and_then(Value::as_str) {
+            next.default_effort = v.trim().to_string();
+        }
         state.acp_manager.invalidate_caps_cache();
         let saved = state.update_settings(next)?;
+        let apply_all = body
+            .get("applyAutoApproveToAllTasks")
+            .and_then(Value::as_bool)
+            .unwrap_or(false);
+        let mut updated_tasks_count: usize = 0;
+        if apply_all {
+            let ids: Vec<String> = tasks::list_tasks(&tasks_dir)?
+                .into_iter()
+                .map(|t| tasks::task_id_of(&t))
+                .collect();
+            for tid in ids {
+                let t_mu = state.task_lock_for(&tid);
+                let _tg = t_mu.lock().await;
+                if let Ok(Some(mut t)) = read_task(&tasks_dir, &tid) {
+                    let cur = t.get("autoApprove").and_then(Value::as_bool);
+                    if cur != Some(saved.default_auto_approve) {
+                        obj_mut(&mut t).insert("autoApprove".into(), json!(saved.default_auto_approve));
+                        write_task(&tasks_dir, &mut t)?;
+                        state.acp_manager.set_auto_approve(&tid, saved.default_auto_approve);
+                        state.broadcast("task-updated", t);
+                        updated_tasks_count += 1;
+                    }
+                }
+            }
+        }
         let eff = state.effective_default_repo();
         let s_clone = saved.clone();
         let (detected_agents, active_agent) = blocking(move || {
@@ -427,6 +364,7 @@ async fn route(
             "detectedAgents": detected_agents,
             "activeAgent": active_agent,
             "effectiveDefaultRepo": path_str(&eff),
+            "updatedTasksCount": updated_tasks_count,
         }))));
     }
 
@@ -489,6 +427,8 @@ async fn route(
         let enable = body.get("enable").and_then(Value::as_bool).unwrap_or(true);
         let st = state.clone();
         let res = blocking(move || crate::agy_ext::toggle_mcp(&st, &name, enable)).await?;
+        let busy = state.active_run_task_ids();
+        state.acp_manager.shutdown_idle(&busy);
         return Ok(Some(ApiResponse::ok(res)));
     }
 
@@ -497,6 +437,8 @@ async fn route(
         let enable = body.get("enable").and_then(Value::as_bool).unwrap_or(true);
         let st = state.clone();
         let res = blocking(move || crate::agy_ext::toggle_plugin(&st, &name, enable)).await?;
+        let busy = state.active_run_task_ids();
+        state.acp_manager.shutdown_idle(&busy);
         return Ok(Some(ApiResponse::ok(res)));
     }
 
@@ -566,7 +508,16 @@ async fn route(
         let bridge_online = state.bridge_online.load(std::sync::atomic::Ordering::Relaxed);
         let bridge_port = state.bridge_port;
         let bridge_error = state.bridge_error_string();
-        let report = blocking(move || Ok(run_environment_health_check(&cur_settings, &eff_repo, bridge_online, bridge_port, &bridge_error))).await?;
+        let report = blocking(move || {
+            Ok(crate::routes::env_health::run_environment_health_check(
+                &cur_settings,
+                &eff_repo,
+                bridge_online,
+                bridge_port,
+                &bridge_error,
+            ))
+        })
+        .await?;
         return Ok(Some(ApiResponse::ok(report)));
     }
 
@@ -610,7 +561,8 @@ async fn route(
 
     if method == "POST" && path == "/api/live-chrome/launch" {
         let initial_url = body.get("url").and_then(Value::as_str);
-        let res = crate::live_parity::launch_live_chrome(initial_url).await?;
+        let force_kounter = body.get("forceKounterProfile").and_then(Value::as_bool).unwrap_or(false);
+        let res = crate::live_parity::launch_live_chrome(initial_url, force_kounter).await?;
         return Ok(Some(ApiResponse::ok(res)));
     }
 
@@ -619,7 +571,21 @@ async fn route(
             Some(q) => q.clone(),
             None => js::or_str(body.get("taskId"), ""),
         };
-        let _guard = state.task_lock.lock().await;
+        let _global_guard = if target.is_empty() {
+            Some(state.task_lock.lock().await)
+        } else {
+            None
+        };
+        let target_mu = if !target.is_empty() {
+            Some(state.task_lock_for(&target))
+        } else {
+            None
+        };
+        let _target_guard = match target_mu {
+            Some(ref mu) => Some(mu.lock().await),
+            None => None,
+        };
+        let init_settings = state.current_settings();
         let (task, screen) = blocking(move || {
             let mut task = if target.is_empty() { None } else { read_task(&tasks_dir, &target)? };
             if task.is_none() {
@@ -633,7 +599,9 @@ async fn route(
                 } else {
                     json!("New Feature")
                 };
-                task = Some(tasks::create_empty_task(&tasks_dir, &default_repo, title)?);
+                let mut created = tasks::create_empty_task(&tasks_dir, &default_repo, title)?;
+                apply_default_settings_to_task(&mut created, &init_settings);
+                task = Some(created);
             }
             let mut task = task.unwrap_or(Value::Null);
             let screen = crate::figma::ingest_figma_bundle(&tasks_dir, &mut task, &body)?;
@@ -656,6 +624,7 @@ async fn route(
         let raw_icon_dir = js::trim_str(body.get("iconDir"));
         let raw_image_dir = js::trim_str(body.get("imageDir"));
         let add_prefix = body.get("addPrefix").and_then(Value::as_bool).unwrap_or(true);
+        let overwrite_existing = body.get("overwriteExisting").and_then(Value::as_bool).unwrap_or(false);
         let svg_opts: crate::svg_export::SvgExportOptions = body
             .get("options")
             .and_then(|v| serde_json::from_value(v.clone()).ok())
@@ -805,8 +774,18 @@ async fn route(
                     image_count += 1;
                     (&image_rel, &image_out_dir)
                 };
-                // Deduplicate case-insensitive collisions within the same batch
-                if used_paths_ci.contains(&(out_dir.clone(), final_name.to_ascii_lowercase())) {
+                // Deduplicate case-insensitive collisions within the same batch or existing differing files
+                let disk_conflicts = |cand_name: &str| -> bool {
+                    if overwrite_existing {
+                        return false;
+                    }
+                    let p = out_dir.join(cand_name);
+                    if !p.is_file() {
+                        return false;
+                    }
+                    std::fs::read(&p).map(|b| b != bytes).unwrap_or(true)
+                };
+                if used_paths_ci.contains(&(out_dir.clone(), final_name.to_ascii_lowercase())) || disk_conflicts(&final_name) {
                     let (stem, ext) = match final_name.rsplit_once('.') {
                         Some((s, e)) => (s.to_string(), format!(".{e}")),
                         None => (final_name.clone(), String::new()),
@@ -814,7 +793,7 @@ async fn route(
                     let mut n = 2;
                     loop {
                         let cand = format!("{stem}-{n}{ext}");
-                        if !used_paths_ci.contains(&(out_dir.clone(), cand.to_ascii_lowercase())) {
+                        if !used_paths_ci.contains(&(out_dir.clone(), cand.to_ascii_lowercase())) && !disk_conflicts(&cand) {
                             final_name = cand;
                             break;
                         }
@@ -928,8 +907,10 @@ async fn route(
 
     if method == "POST" && path == "/api/tasks" {
         let _guard = state.task_lock.lock().await;
+        let init_settings = state.current_settings();
         let title = if js::truthy(body.get("title")) { body["title"].clone() } else { json!("New Feature") };
         let mut task = tasks::create_empty_task(&tasks_dir, &default_repo, title)?;
+        apply_default_settings_to_task(&mut task, &init_settings);
         if js::truthy(body.get("repoPath")) {
             obj_mut(&mut task).insert("repoPath".into(), body["repoPath"].clone());
         }
@@ -961,6 +942,14 @@ async fn route(
         })
         .await?;
         for id in &ids {
+            let t_mu = state.task_lock_for(id);
+            let _tg = t_mu.lock().await;
+            if let Ok(Some(t)) = read_task(&tasks_dir, id) {
+                let rp = js::or_str(t.get("repoPath"), "");
+                if !rp.trim().is_empty() {
+                    crate::checkpoint::cleanup_task_checkpoints(Path::new(&rp), id);
+                }
+            }
             state.cleanup_task_caches(id);
             agy::stop_run(&state, id);
             state.acp_manager.shutdown_task(id);
@@ -1025,7 +1014,8 @@ async fn route(
     if let Some(c) = RE_SCREEN.captures(path) {
         let task_id = c[1].to_string();
         let screen_id = c[2].to_string();
-        let guard = state.task_lock.lock().await;
+        let task_mu = state.task_lock_for(&task_id);
+        let guard = task_mu.lock().await;
         let Some(mut task) = read_task(&tasks_dir, &task_id)? else {
             return Ok(Some(ApiResponse::not_found("Feature khong ton tai")));
         };
@@ -1122,22 +1112,39 @@ async fn route(
         if method == "DELETE" {
             if let Some(Value::Array(screens)) = obj_mut(&mut task).get_mut("screens") {
                 screens.remove(idx);
-                // Promote first orphan child (if any) to top-level and re-link siblings
-                let mut promoted_id: Option<String> = None;
-                for s in screens.iter_mut() {
-                    let matches_deleted = s.get("parentScreenId").and_then(Value::as_str) == Some(screen_id.as_str())
-                        || s.get("stateOfScreenId").and_then(Value::as_str) == Some(screen_id.as_str());
-                    if matches_deleted {
-                        if let Some(ref pid) = promoted_id {
-                            obj_mut(s).insert("parentScreenId".into(), json!(pid));
-                            obj_mut(s).insert("stateOfScreenId".into(), json!(pid));
-                        } else {
-                            promoted_id = s.get("id").and_then(Value::as_str).map(String::from);
-                            obj_mut(s).insert("parentScreenId".into(), json!(""));
-                            obj_mut(s).insert("stateOfScreenId".into(), json!(""));
-                            if js::trim_str(s.get("frameRole")) == "state" {
-                                obj_mut(s).insert("frameRole".into(), json!("screen"));
-                            }
+                // Prefer promoting a state/screen child over a component so component doesn't become parent of states
+                let child_indices: Vec<usize> = screens
+                    .iter()
+                    .enumerate()
+                    .filter(|(_, s)| {
+                        s.get("parentScreenId").and_then(Value::as_str) == Some(screen_id.as_str())
+                            || s.get("stateOfScreenId").and_then(Value::as_str) == Some(screen_id.as_str())
+                    })
+                    .map(|(i, _)| i)
+                    .collect();
+                if let Some(&promote_idx) = child_indices
+                    .iter()
+                    .find(|&&i| {
+                        let r = js::trim_str(screens[i].get("frameRole"));
+                        r == "state" || r == "screen" || r.is_empty()
+                    })
+                    .or_else(|| child_indices.first())
+                {
+                    let promoted_id = screens[promote_idx]
+                        .get("id")
+                        .and_then(Value::as_str)
+                        .unwrap_or("")
+                        .to_string();
+                    obj_mut(&mut screens[promote_idx]).insert("parentScreenId".into(), json!(""));
+                    obj_mut(&mut screens[promote_idx]).insert("stateOfScreenId".into(), json!(""));
+                    let p_role = js::trim_str(screens[promote_idx].get("frameRole"));
+                    if p_role == "state" || p_role == "component" {
+                        obj_mut(&mut screens[promote_idx]).insert("frameRole".into(), json!("screen"));
+                    }
+                    for &ci in &child_indices {
+                        if ci != promote_idx {
+                            obj_mut(&mut screens[ci]).insert("parentScreenId".into(), json!(promoted_id));
+                            obj_mut(&mut screens[ci]).insert("stateOfScreenId".into(), json!(promoted_id));
                         }
                     }
                 }
@@ -1177,9 +1184,21 @@ async fn route(
                 .map(|s| s.trim().to_string())
                 .filter(|s| !s.is_empty());
             let cancelled = js::truthy(body.get("cancelled"));
+            let enable_auto_approve = js::truthy(body.get("enableAutoApprove"));
             let delivered = state
                 .acp_manager
-                .respond_permission(&task_id, request_id, option_id, cancelled)?;
+                .respond_permission(&task_id, request_id, option_id, cancelled, enable_auto_approve)?;
+            if enable_auto_approve && !cancelled {
+                let task_mu = state.task_lock_for(&task_id);
+                let _g = task_mu.lock().await;
+                if let Ok(Some(mut t)) = read_task(&tasks_dir, &task_id) {
+                    if t.get("autoApprove").and_then(Value::as_bool) != Some(true) {
+                        obj_mut(&mut t).insert("autoApprove".into(), json!(true));
+                        let _ = write_task(&tasks_dir, &mut t);
+                    }
+                    state.broadcast("task-updated", t);
+                }
+            }
             return Ok(Some(ApiResponse::ok(json!({ "ok": true, "delivered": delivered }))));
         }
         ("POST", "/acp-config") => {
@@ -1287,9 +1306,27 @@ async fn route(
             }
             let rel = js::trim_str(body.get("path"));
             let content = body.get("content").and_then(Value::as_str).unwrap_or("").to_string();
+            let expected_mtime_ms = body.get("expectedMtimeMs").and_then(Value::as_u64);
+            let force = js::truthy(body.get("force"));
             let rp = PathBuf::from(&repo_path);
             let rp_inv = rp.clone();
-            let res = blocking(move || crate::workbench::write_repo_file(&rp, &rel, &content)).await?;
+            let res = match blocking(move || {
+                crate::workbench::write_repo_file_checked(&rp, &rel, &content, expected_mtime_ms, force)
+            })
+            .await
+            {
+                Ok(v) => v,
+                Err(e) => {
+                    let msg = e.to_string();
+                    if msg.starts_with("CONFLICT:") {
+                        return Ok(Some(ApiResponse::status(
+                            409,
+                            json!({ "ok": false, "conflict": true, "error": msg }),
+                        )));
+                    }
+                    return Err(e);
+                }
+            };
             state.repo_index.invalidate_status(&rp_inv);
             state.broadcast(
                 "git-updated",
@@ -1338,11 +1375,29 @@ async fn route(
             );
             return Ok(Some(ApiResponse::ok(res)));
         }
+        ("GET", "/live-audit") | ("GET", "/live-audit-cluster") => {
+            if let Some(resp) = crate::routes::live_parity::handle_fast(method, sub.as_str(), query, &tasks_dir, &task_id).await? {
+                return Ok(Some(resp));
+            }
+        }
+        ("GET", "/checkpoints") => {
+            if let Some(resp) = crate::routes::checkpoints::handle_fast(&state, method, sub.as_str(), query, &tasks_dir, &task_id).await? {
+                return Ok(Some(resp));
+            }
+        }
+        ("GET", "") => {
+            let Some(task_snap) = read_task(&tasks_dir, &task_id)? else {
+                return Ok(Some(ApiResponse::not_found("Feature khong ton tai")));
+            };
+            let rp = js::or_str(task_snap.get("repoPath"), "");
+            state.set_task_repo_cache(&task_id, Some(&rp));
+            return Ok(Some(ApiResponse::ok(json!({ "ok": true, "task": task_snap }))));
+        }
         _ => {}
     }
 
     let task_mu = state.task_lock_for(&task_id);
-    let guard = task_mu.lock().await;
+    let guard = task_mu.clone().lock_owned().await;
     let Some(mut task) = read_task(&tasks_dir, &task_id)? else {
         return Ok(Some(ApiResponse::not_found("Feature khong ton tai")));
     };
@@ -1372,6 +1427,7 @@ async fn route(
                 "selectedSharedComponents",
                 "selectedUcSections",
                 "behaviorNotes",
+                "screenGroupNotes",
                 "activeWaveLabel",
             ] {
                 if let Some(v) = body.get(key) {
@@ -1381,6 +1437,9 @@ async fn route(
             let has_tlnv = task.get("tlnvFiles").and_then(Value::as_array).map(|a| !a.is_empty()).unwrap_or(false);
             if body.get("tlnvScope").is_some() && has_tlnv {
                 crate::prompts::compile_tlnv_digest(&tasks_dir, &task)?;
+            }
+            if let Some(ap) = body.get("autoApprove") {
+                state.acp_manager.set_auto_approve(&task_id, js::truthy(Some(ap)));
             }
             write_task(&tasks_dir, &mut task)?;
             let next_repo = js::or_str(task.get("repoPath"), "");
@@ -1442,90 +1501,6 @@ async fn route(
         ("POST", "/acp-close") => {
             let closed = state.acp_manager.close_session(&task_id);
             Ok(Some(ApiResponse::ok(json!({ "ok": true, "closed": closed }))))
-        }
-
-        ("POST", "/checkpoints/preview") => {
-            drop(guard);
-            if repo_path.is_empty() || !Path::new(&repo_path).is_dir() {
-                bail!("Chua chon thu muc Repo hop le.");
-            }
-            let target_tree = js::trim_str(body.get("targetTree"));
-            let ckpt_branch = js::trim_str(body.get("checkpointBranch"));
-            let rp = PathBuf::from(&repo_path);
-            let res = blocking(move || {
-                crate::checkpoint::preview_revert_to_tree(&rp, &target_tree, &ckpt_branch)
-            })
-            .await?;
-            Ok(Some(ApiResponse::ok(res)))
-        }
-
-        ("POST", "/checkpoints/revert") => {
-            if state.active_runs.lock().map(|r| r.contains_key(&task_id)).unwrap_or(false) {
-                return Ok(Some(ApiResponse::status(
-                    409,
-                    json!({ "ok": false, "error": "Antigravity đang chạy. Hãy dừng Agent trước khi Revert code." }),
-                )));
-            }
-            if repo_path.is_empty() || !Path::new(&repo_path).is_dir() {
-                bail!("Chua chon thu muc Repo hop le.");
-            }
-            let target_tree = js::trim_str(body.get("targetTree"));
-            let run_id = js::trim_str(body.get("runId"));
-            let rewind_chat = js::truthy(body.get("rewindChat"));
-            let rp = PathBuf::from(&repo_path);
-            let tid_c = task_id.clone();
-            let res = blocking(move || {
-                crate::checkpoint::revert_workspace_to_tree(&rp, &tid_c, &target_tree, true)
-            })
-            .await?;
-
-            state.repo_index.invalidate(Path::new(&repo_path));
-            let ts = util::now_iso();
-            state.broadcast("git-updated", json!({ "repoPath": repo_path, "fingerprint": ts, "ts": ts }));
-
-            if rewind_chat && !run_id.is_empty() {
-                state.acp_manager.close_session(&task_id);
-                let mut runs: Vec<Value> = task
-                    .get("runs")
-                    .and_then(Value::as_array)
-                    .cloned()
-                    .unwrap_or_default();
-                if let Some(pos) = runs
-                    .iter()
-                    .position(|r| r.get("runId").and_then(Value::as_str) == Some(run_id.as_str()))
-                {
-                    runs.truncate(pos);
-                    let cur_start = task.get("chatSessionStartIdx").and_then(Value::as_u64).unwrap_or(0) as usize;
-                    if cur_start > runs.len() {
-                        obj_mut(&mut task).insert("chatSessionStartIdx".into(), json!(runs.len()));
-                    }
-                    obj_mut(&mut task).insert("runs".into(), Value::Array(runs));
-                    obj_mut(&mut task).insert("conversationId".into(), Value::Null);
-                    write_task(&tasks_dir, &mut task)?;
-                    state.broadcast("task-updated", task.clone());
-                }
-            }
-            Ok(Some(ApiResponse::ok(res)))
-        }
-
-        ("POST", "/checkpoints/undo") => {
-            drop(guard);
-            if state.active_runs.lock().map(|r| r.contains_key(&task_id)).unwrap_or(false) {
-                return Ok(Some(ApiResponse::status(
-                    409,
-                    json!({ "ok": false, "error": "Antigravity đang chạy. Hãy dừng Agent trước khi hoàn tác Revert." }),
-                )));
-            }
-            if repo_path.is_empty() || !Path::new(&repo_path).is_dir() {
-                bail!("Chua chon thu muc Repo hop le.");
-            }
-            let rp = PathBuf::from(&repo_path);
-            let tid_c = task_id.clone();
-            let res = blocking(move || crate::checkpoint::undo_last_revert(&rp, &tid_c)).await?;
-            state.repo_index.invalidate(Path::new(&repo_path));
-            let ts = util::now_iso();
-            state.broadcast("git-updated", json!({ "repoPath": repo_path, "fingerprint": ts, "ts": ts }));
-            Ok(Some(ApiResponse::ok(res)))
         }
 
         ("POST", "/acp-resume") => {
@@ -1616,178 +1591,6 @@ async fn route(
             Ok(Some(ApiResponse::ok(json!({ "ok": true, "wasActive": was_active }))))
         }
 
-        ("GET", "/vdi-files") => {
-            drop(guard);
-            state.watch_repo(&task_id, &repo_path);
-            let hist_path = task_dir(&tasks_dir, &task_id)?.join("vdi-history.json");
-            let data = blocking(move || {
-                Ok(json!({
-                    "ok": true,
-                    "files": list_vdi_files(&repo_path),
-                    "preflight": crate::git::get_git_preflight_info(&repo_path),
-                    "history": read_history_json(&hist_path),
-                }))
-            })
-            .await?;
-            Ok(Some(ApiResponse::ok(data)))
-        }
-
-        ("GET", "/vdi-git-graph") => {
-            drop(guard);
-            state.watch_repo(&task_id, &repo_path);
-            let base_ref = query.get("baseRef").cloned().unwrap_or_default();
-            let limit: usize = query
-                .get("limit")
-                .and_then(|s| s.parse::<usize>().ok())
-                .unwrap_or(40)
-                .clamp(10, 150);
-            let tdir = task_dir(&tasks_dir, &task_id)?;
-            let data = blocking(move || {
-                let (last_packed_sha, last_packed_at) = read_branch_vdi_checkpoint(&tdir, &repo_path);
-                Ok(crate::git::get_git_graph_info_with_meta(
-                    &repo_path,
-                    &base_ref,
-                    limit,
-                    &last_packed_sha,
-                    &last_packed_at,
-                ))
-            })
-            .await?;
-            Ok(Some(ApiResponse::ok(data)))
-        }
-
-        ("GET", "/vdi-content") => {
-            let q = query.get("fileName").map(|s| json!(s));
-            let file_name = vdi_file_name(q.as_ref(), "vdi-apply.ps1")?;
-            let full = Path::new(&repo_path).join(&file_name);
-            if !full.exists() {
-                return Ok(Some(ApiResponse::not_found(&format!("Khong tim thay {file_name}"))));
-            }
-            let content = String::from_utf8_lossy(&std::fs::read(&full)?).to_string();
-            Ok(Some(ApiResponse::ok(json!({
-                "ok": true,
-                "fileName": file_name,
-                "absPath": path_str(&full),
-                "sizeBytes": content.len(),
-                "content": content,
-            }))))
-        }
-
-        ("POST", "/vdi-copy") => {
-            let file_name = vdi_file_name(body.get("fileName"), "")?;
-            let full = Path::new(&repo_path).join(&file_name);
-            if !full.exists() {
-                bail!("Khong tim thay {file_name}");
-            }
-            let content = std::fs::read(&full)?;
-            pbcopy(&content)?;
-            Ok(Some(ApiResponse::ok(json!({ "ok": true, "fileName": file_name, "bytes": content.len() }))))
-        }
-
-        ("DELETE", "/vdi-file") => {
-            let file_name = vdi_file_name(body.get("fileName"), "")?;
-            let full = Path::new(&repo_path).join(&file_name);
-            if full.exists() {
-                std::fs::remove_file(&full)?;
-            }
-            Ok(Some(ApiResponse::ok(json!({ "ok": true, "files": list_vdi_files(&repo_path) }))))
-        }
-
-        ("POST", "/vdi-pack") | ("POST", "/vdi-run") => {
-            drop(guard);
-            state.watch_repo(&task_id, &repo_path);
-            let extra = if js::truthy(body.get("extraExcludes")) {
-                js::or_str(body.get("extraExcludes"), "")
-            } else {
-                js::or_str(body.get("extraNote"), "")
-            };
-            let selected_commits: Vec<String> = body
-                .get("selectedCommits")
-                .and_then(Value::as_array)
-                .map(|arr| {
-                    arr.iter()
-                        .filter_map(Value::as_str)
-                        .map(|s| s.trim().to_string())
-                        .filter(|s| !s.is_empty())
-                        .collect()
-                })
-                .unwrap_or_default();
-            let include_working_tree = js::truthy(body.get("includeWorkingTree"));
-            let opts = crate::vdi::VdiOptions {
-                scope: js::or_str(body.get("scope"), "branch"),
-                base_ref: js::or_str(body.get("baseRef"), ""),
-                custom_range: js::or_str(body.get("customRange"), ""),
-                selected_commits,
-                include_working_tree,
-                include_png: js::truthy(body.get("includePng")),
-                exclude_docs: body.get("excludeDocs") != Some(&Value::Bool(false)),
-                extra_excludes: extra,
-                state_path: Some(task_dir(&tasks_dir, &task_id)?.join("vdi-state.json")),
-            };
-            let tdir = task_dir(&tasks_dir, &task_id)?;
-            let hist_path = tdir.join("vdi-history.json");
-            let hist_cfg = json!({
-                "scope": opts.scope,
-                "baseRef": opts.base_ref,
-                "customRange": opts.custom_range,
-                "selectedCommits": opts.selected_commits,
-                "includeWorkingTree": opts.include_working_tree,
-                "includePng": opts.include_png,
-                "excludeDocs": opts.exclude_docs,
-                "extraExcludes": opts.extra_excludes,
-            });
-            let data = blocking(move || {
-                let result = crate::vdi::pack_vdi_scripts(Path::new(&repo_path), &opts)?;
-                let mut out = result.as_object().cloned().unwrap_or_default();
-                let vdi_files = list_vdi_files(&repo_path);
-                let preflight = crate::git::get_git_preflight_info(&repo_path);
-                let now = util::now_iso();
-                let branch = js::tpl(preflight.get("currentBranch"));
-                let scope_label = out
-                    .get("scope")
-                    .and_then(|s| s.get("label"))
-                    .and_then(Value::as_str)
-                    .unwrap_or("")
-                    .to_string();
-                let checkpoint_sha = crate::git::resolve_newest_selected_commit(
-                    &repo_path,
-                    &opts.selected_commits,
-                    opts.include_working_tree,
-                );
-                write_branch_vdi_checkpoint(&tdir, &branch, &checkpoint_sha, &now, &scope_label);
-                let outputs_summary: Vec<Value> = out
-                    .get("outputs")
-                    .and_then(Value::as_array)
-                    .map(|arr| {
-                        arr.iter()
-                            .map(|o| {
-                                json!({
-                                    "fileName": js::tpl(o.get("fileName")),
-                                    "sizeBytes": o.get("sizeBytes").and_then(Value::as_u64).unwrap_or(0),
-                                })
-                            })
-                            .collect()
-                    })
-                    .unwrap_or_default();
-                let entry = json!({
-                    "id": format!("vdi-{now}"),
-                    "timestamp": now,
-                    "branch": branch,
-                    "scopeLabel": scope_label,
-                    "totalFiles": out.get("counts").and_then(|c| c.get("total")).and_then(Value::as_u64).unwrap_or(0),
-                    "outputs": outputs_summary,
-                    "options": hist_cfg,
-                });
-                let history = append_history_json(&hist_path, entry, 8);
-                out.insert("vdiFiles".into(), Value::Array(vdi_files));
-                out.insert("preflight".into(), preflight);
-                out.insert("history".into(), Value::Array(history));
-                Ok(Value::Object(out))
-            })
-            .await?;
-            Ok(Some(ApiResponse::ok(data)))
-        }
-
         ("POST", "/inspect-assets") => {
             let req_screen_id = js::trim_str(body.get("screenId"));
             let raw_icon_dir = js::trim_str(body.get("iconDir"));
@@ -1843,6 +1646,7 @@ async fn route(
             let raw_image_dir = js::trim_str(body.get("imageDir"));
             let add_prefix = body.get("addPrefix").and_then(Value::as_bool).unwrap_or(true);
             let reuse_repo_assets = body.get("reuseRepoAssets").and_then(Value::as_bool).unwrap_or(true);
+            let overwrite_existing = body.get("overwriteExisting").and_then(Value::as_bool).unwrap_or(false);
             let mut svg_opts: crate::svg_export::SvgExportOptions = body
                 .get("options")
                 .and_then(|v| serde_json::from_value(v.clone()).ok())
@@ -1890,6 +1694,7 @@ async fn route(
                     svg_opts,
                     skip_hashes,
                     rename_map,
+                    overwrite_existing,
                 };
                 let (next_task, mut summary) =
                     crate::asset_export::export_task_assets_deduped(&td, task_snap, &repo_root, &params)?;
@@ -2141,100 +1946,6 @@ async fn route(
             Ok(Some(ApiResponse::ok(summary)))
         }
 
-        ("GET", "/bizflow") => {
-            drop(guard);
-            let td = tasks_dir.clone();
-            let t = task.clone();
-            let data = blocking(move || crate::bizflow::load_response(&td, &t)).await?;
-            Ok(Some(ApiResponse::ok(data)))
-        }
-
-        ("POST", "/bizflow/summarize") => {
-            let rp = util::resolve_abs(&repo_path);
-            if repo_path.is_empty() || !rp.is_dir() {
-                bail!("Thư mục Repo đích chưa được chọn hoặc không tồn tại. Hãy chọn Repo trước khi tóm tắt TLNV.");
-            }
-            let has_tlnv = task
-                .get("tlnvFiles")
-                .and_then(Value::as_array)
-                .map(|a| !a.is_empty())
-                .unwrap_or(false);
-            if !has_tlnv {
-                bail!("Feature chưa có file TLNV (.docx / .md / .txt). Hãy bấm + Thêm TLNV trước.");
-            }
-            let t_snap = task.clone();
-            let prompt = blocking(move || crate::bizflow::build_summarize_prompt(&t_snap)).await?;
-            let run_body = merge(
-                &body,
-                &json!({
-                    "mode": "plan",
-                    "resetConversation": true,
-                    "persistConversation": false,
-                    "customPrompt": prompt,
-                }),
-            );
-            let mut opts = RunOptions::from_value(&run_body);
-            let td = tasks_dir.clone();
-            opts.on_close = Some(Box::new(move |t: &mut Value, run: &mut Value, st: &AppState, _rid: &str| {
-                let run_status = js::or_str(run.get("status"), "FAILED");
-                let resp_txt = js::or_str(run.get("responseText"), "");
-                crate::bizflow::apply_summarize_result(&td, t, &run_status, &resp_txt)?;
-                let _ = write_task(&td, t);
-                st.broadcast("task-updated", t.clone());
-                Ok(())
-            }));
-            let result = agy::start_agy_run(&state, &mut task, opts)?;
-            Ok(Some(ApiResponse::ok(ok_with(result))))
-        }
-
-        ("POST", "/bizflow/map-code") => {
-            let rp = util::resolve_abs(&repo_path);
-            if repo_path.is_empty() || !rp.is_dir() {
-                bail!("Thư mục Repo đích chưa được chọn hoặc không tồn tại. Hãy chọn Repo trước khi ghép Code & API.");
-            }
-            let req_scope = body
-                .get("scopeDir")
-                .and_then(Value::as_str)
-                .map(|s| s.trim().to_string())
-                .filter(|s| !s.is_empty());
-            let td = tasks_dir.clone();
-            let t_snap = task.clone();
-            let rp_for_prompt = rp.clone();
-            let (prompt, resolved_scope) = blocking(move || {
-                crate::bizflow::build_map_code_prompt(&td, &t_snap, &rp_for_prompt, req_scope.as_deref())
-            })
-            .await?;
-            let run_body = merge(
-                &body,
-                &json!({
-                    "mode": "plan",
-                    "resetConversation": true,
-                    "persistConversation": false,
-                    "customPrompt": prompt,
-                }),
-            );
-            let mut opts = RunOptions::from_value(&run_body);
-            let hook_td = tasks_dir.clone();
-            let hook_rp = rp;
-            opts.on_close = Some(Box::new(move |t: &mut Value, run: &mut Value, st: &AppState, _rid: &str| {
-                let run_status = js::or_str(run.get("status"), "FAILED");
-                let resp_txt = js::or_str(run.get("responseText"), "");
-                crate::bizflow::apply_map_code_result(
-                    &hook_td,
-                    t,
-                    &hook_rp,
-                    &resolved_scope,
-                    &run_status,
-                    &resp_txt,
-                )?;
-                let _ = write_task(&hook_td, t);
-                st.broadcast("task-updated", t.clone());
-                Ok(())
-            }));
-            let result = agy::start_agy_run(&state, &mut task, opts)?;
-            Ok(Some(ApiResponse::ok(ok_with(result))))
-        }
-
         ("POST", "/scan-repo") => {
             drop(guard);
             if repo_path.is_empty() || !Path::new(&repo_path).is_dir() {
@@ -2257,1583 +1968,6 @@ async fn route(
             let task_snap = task.clone();
             let data = blocking(move || crate::repo_scan::extract_tlnv_sections(&td, &task_snap)).await?;
             Ok(Some(ApiResponse::ok(data)))
-        }
-
-        ("POST", "/capture-live-screen") => {
-            let req_screen_id = js::trim_str(body.get("screenId"));
-            let url = js::trim_str(body.get("url"));
-            crate::live_parity::validate_http_url(&url)?;
-            let selector = js::trim_str(body.get("selector"));
-            let tab_id = js::trim_str(body.get("tabId"));
-            let screen_idx = task
-                .get("screens")
-                .and_then(Value::as_array)
-                .and_then(|arr| {
-                    if req_screen_id.is_empty() {
-                        Some(0)
-                    } else {
-                        arr.iter()
-                            .position(|s| s.get("id").and_then(Value::as_str) == Some(req_screen_id.as_str()))
-                    }
-                })
-                .ok_or_else(|| anyhow!("Man hinh Figma khong ton tai"))?;
-
-            let scr_ref = &task["screens"][screen_idx];
-            let sid = js::tpl(scr_ref.get("id"));
-            let meta_w = scr_ref
-                .pointer("/meta/width")
-                .and_then(Value::as_f64)
-                .map(|v| v.round() as u32)
-                .unwrap_or(1440);
-            let meta_h = scr_ref
-                .pointer("/meta/height")
-                .and_then(Value::as_f64)
-                .map(|v| v.round() as u32)
-                .unwrap_or(900);
-            let width = body
-                .get("width")
-                .and_then(Value::as_u64)
-                .map(|v| v as u32)
-                .unwrap_or(meta_w)
-                .clamp(320, 1920);
-            let height = body
-                .get("height")
-                .and_then(Value::as_u64)
-                .map(|v| v as u32)
-                .unwrap_or(meta_h)
-                .clamp(320, 1600);
-            let wait_ms = body
-                .get("waitMs")
-                .and_then(Value::as_u64)
-                .unwrap_or(1800)
-                .clamp(400, 8000);
-
-            let s_dir = crate::tasks::screen_dir(&tasks_dir, &task_id, &sid)?;
-            let out_png = s_dir.join("live-preview.png");
-            let out_dom = s_dir.join("live-dom-audit.json");
-            let job = json!({
-                "mode": "url",
-                "url": url,
-                "width": width,
-                "height": height,
-                "waitMs": wait_ms,
-                "selector": selector,
-                "tabId": tab_id,
-                "outPng": path_str(&out_png),
-                "outDomJson": path_str(&out_dom),
-            });
-            let check_url = url.clone();
-            let check_repo = repo_path.clone();
-            let _ = blocking(move || crate::live_parity::ensure_local_dev_server(&check_url, &check_repo)).await?;
-            let cap_res = blocking(move || crate::live_parity::run_cdp_job(job, 35)).await?;
-            let final_w = cap_res.get("width").and_then(Value::as_u64).unwrap_or(width as u64);
-            let final_h = cap_res.get("height").and_then(Value::as_u64).unwrap_or(height as u64);
-            let audit_dir = s_dir.clone();
-            let mut audit_report = blocking(move || crate::live_parity::audit_live_dom_vs_figma(&audit_dir))
-                .await
-                .unwrap_or_else(|_| json!({ "ok": true, "available": false, "okCount": 0, "issueCount": 0, "checks": [] }));
-            if audit_report.get("available").and_then(Value::as_bool) == Some(false) && !repo_path.is_empty() {
-                let br_repo = repo_path.clone();
-                if let Ok(br_info) = blocking(move || Ok(crate::git::get_git_branches_info(&br_repo))).await {
-                    let cur_br = js::trim_str(br_info.get("currentBranch"));
-                    if !cur_br.is_empty() {
-                        let base_err = js::trim_str(audit_report.get("error"));
-                        if let Some(obj) = audit_report.as_object_mut() {
-                            obj.insert(
-                                "error".into(),
-                                json!(format!(
-                                    "{base_err} (Repo hiện đang ở nhánh `{cur_br}` — kiểm tra xem bạn có đang mở nhầm nhánh không.)"
-                                )),
-                            );
-                        }
-                    }
-                }
-            }
-
-            if let Some(Value::Array(screens)) = obj_mut(&mut task).get_mut("screens") {
-                if let Some(scr) = screens.get_mut(screen_idx) {
-                    let s_obj = obj_mut(scr);
-                    s_obj.insert("hasLivePreview".into(), json!(true));
-                    s_obj.insert("livePreviewUrl".into(), json!(url));
-                    s_obj.insert("livePreviewAt".into(), json!(util::now_iso()));
-                    s_obj.insert("livePreviewWidth".into(), json!(final_w));
-                    s_obj.insert("livePreviewHeight".into(), json!(final_h));
-                    if audit_report.get("available").and_then(Value::as_bool) == Some(true) {
-                        s_obj.insert("liveAuditOkCount".into(), audit_report["okCount"].clone());
-                        s_obj.insert("liveAuditIssueCount".into(), audit_report["issueCount"].clone());
-                        if let Some(sc) = audit_report.get("specScorePct").and_then(Value::as_f64) {
-                            s_obj.insert("liveSpecScorePct".into(), json!(sc));
-                        }
-                    }
-                    if !selector.is_empty() {
-                        s_obj.insert("captureSelector".into(), json!(selector));
-                    }
-                }
-            }
-            write_task(&tasks_dir, &mut task)?;
-            state.broadcast("task-updated", task.clone());
-            Ok(Some(ApiResponse::ok(json!({
-                "ok": true,
-                "task": task,
-                "livePreviewPath": path_str(&out_png),
-                "width": final_w,
-                "height": final_h,
-                "usedPersistentChrome": cap_res.get("usedPersistentChrome").and_then(Value::as_bool).unwrap_or(false),
-                "chromeSource": cap_res.get("chromeSource").and_then(Value::as_str).unwrap_or(""),
-                "cropped": cap_res.get("cropped").and_then(Value::as_bool).unwrap_or(false),
-                "auditReport": audit_report,
-            }))))
-        }
-
-        ("POST", "/capture-live-active") => {
-            let req_screen_id = js::trim_str(body.get("screenId"));
-            let auto_match = body.get("autoMatch").and_then(Value::as_bool).unwrap_or(false);
-            let selector = js::trim_str(body.get("selector"));
-            let tab_id = js::trim_str(body.get("tabId"));
-            let resize_vp = body.get("resizeViewport").and_then(Value::as_bool).unwrap_or(false);
-            let fallback_idx = task
-                .get("screens")
-                .and_then(Value::as_array)
-                .and_then(|arr| {
-                    if req_screen_id.is_empty() {
-                        Some(0)
-                    } else {
-                        arr.iter()
-                            .position(|s| s.get("id").and_then(Value::as_str) == Some(req_screen_id.as_str()))
-                            .or(Some(0))
-                    }
-                })
-                .ok_or_else(|| anyhow!("Man hinh Figma khong ton tai"))?;
-
-            let fallback_sid = js::tpl(task["screens"][fallback_idx].get("id"));
-            let width = body
-                .get("width")
-                .and_then(Value::as_u64)
-                .unwrap_or(1440)
-                .clamp(320, 1920);
-            let height = body
-                .get("height")
-                .and_then(Value::as_u64)
-                .unwrap_or(900)
-                .clamp(320, 1600);
-
-            let t_dir = task_dir(&tasks_dir, &task_id)?;
-            let tmp_png = t_dir.join(".tmp-live-preview.png");
-            let tmp_dom = t_dir.join(".tmp-live-dom.json");
-            let initial_s_dir = crate::tasks::screen_dir(&tasks_dir, &task_id, &fallback_sid)?;
-            let capture_png = if auto_match { tmp_png.clone() } else { initial_s_dir.join("live-preview.png") };
-            let capture_dom = if auto_match { tmp_dom.clone() } else { initial_s_dir.join("live-dom-audit.json") };
-
-            let job = json!({
-                "mode": "active-tab",
-                "tabId": tab_id,
-                "selector": selector,
-                "resizeViewport": resize_vp,
-                "width": width,
-                "height": height,
-                "outPng": path_str(&capture_png),
-                "outDomJson": path_str(&capture_dom),
-            });
-            let cap_res = blocking(move || crate::live_parity::run_cdp_job(job, 35)).await?;
-            let cap_url = js::trim_str(cap_res.get("capturedUrl"));
-            let final_w = cap_res.get("width").and_then(Value::as_u64).unwrap_or(width);
-            let final_h = cap_res.get("height").and_then(Value::as_u64).unwrap_or(height);
-
-            // Auto-match open Chrome tab/modal against all Figma frames if requested
-            let mut matched_sid = fallback_sid.clone();
-            let mut matched_idx = fallback_idx;
-            let mut matched_name = js::or_str(task["screens"][fallback_idx].get("name"), "Screen");
-            if auto_match {
-                let dom_val: Value = std::fs::read_to_string(&tmp_dom)
-                    .ok()
-                    .and_then(|raw| serde_json::from_str(&raw).ok())
-                    .unwrap_or_else(|| json!({}));
-                let td_c = tasks_dir.clone();
-                let task_snap = task.clone();
-                let cap_url_c = cap_url.clone();
-                let fb_c = fallback_sid.clone();
-                if let Some((best_id, best_name, _)) = blocking(move || {
-                    Ok(crate::live_parity::pick_best_matching_screen(
-                        &td_c,
-                        &task_snap,
-                        &cap_url_c,
-                        &dom_val,
-                        &fb_c,
-                    ))
-                })
-                .await?
-                {
-                    if let Some(pos) = task
-                        .get("screens")
-                        .and_then(Value::as_array)
-                        .and_then(|arr| arr.iter().position(|s| js::tpl(s.get("id")) == best_id))
-                    {
-                        matched_sid = best_id;
-                        matched_idx = pos;
-                        matched_name = best_name;
-                    }
-                }
-                let final_s_dir = crate::tasks::screen_dir(&tasks_dir, &task_id, &matched_sid)?;
-                std::fs::create_dir_all(&final_s_dir)?;
-                if tmp_png.is_file() {
-                    let _ = std::fs::rename(&tmp_png, final_s_dir.join("live-preview.png"));
-                }
-                if tmp_dom.is_file() {
-                    let _ = std::fs::rename(&tmp_dom, final_s_dir.join("live-dom-audit.json"));
-                }
-            }
-
-            let audit_dir = crate::tasks::screen_dir(&tasks_dir, &task_id, &matched_sid)?;
-            let audit_report = blocking(move || crate::live_parity::audit_live_dom_vs_figma(&audit_dir))
-                .await
-                .unwrap_or_else(|_| json!({ "ok": true, "available": false, "okCount": 0, "issueCount": 0, "checks": [] }));
-
-            if let Some(Value::Array(screens)) = obj_mut(&mut task).get_mut("screens") {
-                if let Some(scr) = screens.get_mut(matched_idx) {
-                    let s_obj = obj_mut(scr);
-                    s_obj.insert("hasLivePreview".into(), json!(true));
-                    if !cap_url.is_empty() && (cap_url.starts_with("http://") || cap_url.starts_with("https://")) {
-                        s_obj.insert("livePreviewUrl".into(), json!(cap_url));
-                    }
-                    s_obj.insert("livePreviewAt".into(), json!(util::now_iso()));
-                    s_obj.insert("livePreviewWidth".into(), json!(final_w));
-                    s_obj.insert("livePreviewHeight".into(), json!(final_h));
-                    if audit_report.get("available").and_then(Value::as_bool) == Some(true) {
-                        s_obj.insert("liveAuditOkCount".into(), audit_report["okCount"].clone());
-                        s_obj.insert("liveAuditIssueCount".into(), audit_report["issueCount"].clone());
-                        if let Some(sc) = audit_report.get("specScorePct").and_then(Value::as_f64) {
-                            s_obj.insert("liveSpecScorePct".into(), json!(sc));
-                        }
-                    }
-                    if !selector.is_empty() {
-                        s_obj.insert("captureSelector".into(), json!(selector));
-                    }
-                }
-            }
-            write_task(&tasks_dir, &mut task)?;
-            state.broadcast("task-updated", task.clone());
-            Ok(Some(ApiResponse::ok(json!({
-                "ok": true,
-                "task": task,
-                "matchedScreenId": matched_sid,
-                "matchedScreenName": matched_name,
-                "autoMatched": auto_match,
-                "capturedUrl": cap_url,
-                "width": final_w,
-                "height": final_h,
-                "chromeSource": cap_res.get("chromeSource").and_then(Value::as_str).unwrap_or(""),
-                "cropped": cap_res.get("cropped").and_then(Value::as_bool).unwrap_or(false),
-                "auditReport": audit_report,
-            }))))
-        }
-
-        ("POST", "/capture-live-batch") => {
-            let base_origin = {
-                let raw = js::trim_str(body.get("baseOrigin"));
-                if raw.is_empty() {
-                    "http://localhost:4200".to_string()
-                } else {
-                    raw.trim_end_matches('/').to_string()
-                }
-            };
-            crate::live_parity::validate_http_url(&base_origin)?;
-            let tab_id = js::trim_str(body.get("tabId"));
-            let primary_only = body.get("primaryOnly").and_then(Value::as_bool).unwrap_or(false);
-            let wait_ms = body
-                .get("waitMs")
-                .and_then(Value::as_u64)
-                .unwrap_or(1800)
-                .clamp(400, 8000);
-            let req_ids: std::collections::HashSet<String> = body
-                .get("screenIds")
-                .and_then(Value::as_array)
-                .map(|a| a.iter().filter_map(Value::as_str).map(String::from).collect())
-                .unwrap_or_default();
-
-            let mut items: Vec<Value> = Vec::new();
-            if let Some(screens) = task.get("screens").and_then(Value::as_array) {
-                for scr in screens {
-                    let sid = js::tpl(scr.get("id"));
-                    let role = js::trim_str(scr.get("frameRole"));
-                    if role == "reference" {
-                        continue;
-                    }
-                    if !req_ids.is_empty() && !req_ids.contains(&sid) {
-                        continue;
-                    }
-                    if primary_only && req_ids.is_empty() {
-                        let parent_id = {
-                            let p = js::trim_str(scr.get("parentScreenId"));
-                            if !p.is_empty() { p } else { js::trim_str(scr.get("stateOfScreenId")) }
-                        };
-                        let is_root_screen = (role.is_empty() || role == "screen") && parent_id.is_empty();
-                        if !is_root_screen {
-                            continue;
-                        }
-                    }
-                    let route_hint = js::trim_str(scr.get("routeHint"));
-                    let prev_url_raw = js::trim_str(scr.get("livePreviewUrl"));
-                    let prev_url = if prev_url_raw.starts_with("http://") || prev_url_raw.starts_with("https://") {
-                        prev_url_raw
-                    } else {
-                        String::new()
-                    };
-                    let target_url = if route_hint.starts_with("http://") || route_hint.starts_with("https://") {
-                        route_hint.clone()
-                    } else if !route_hint.is_empty() {
-                        if route_hint.starts_with('/') {
-                            format!("{base_origin}{route_hint}")
-                        } else {
-                            format!("{base_origin}/{route_hint}")
-                        }
-                    } else if !prev_url.is_empty() {
-                        prev_url.clone()
-                    } else if !req_ids.is_empty() {
-                        format!("{base_origin}/")
-                    } else {
-                        continue;
-                    };
-
-                    let width = scr
-                        .pointer("/meta/width")
-                        .and_then(Value::as_f64)
-                        .map(|v| (v.round() as u32).clamp(320, 1920))
-                        .unwrap_or(1440);
-                    let height = scr
-                        .pointer("/meta/height")
-                        .and_then(Value::as_f64)
-                        .map(|v| (v.round() as u32).clamp(320, 1600))
-                        .unwrap_or(900);
-                    let selector = js::trim_str(scr.get("captureSelector"));
-                    let s_dir = crate::tasks::screen_dir(&tasks_dir, &task_id, &sid)?;
-                    let out_png = s_dir.join("live-preview.png");
-                    let out_dom = s_dir.join("live-dom-audit.json");
-                    items.push(json!({
-                        "screenId": sid,
-                        "url": target_url,
-                        "width": width,
-                        "height": height,
-                        "selector": selector,
-                        "waitMs": wait_ms,
-                        "outPng": path_str(&out_png),
-                        "outDomJson": path_str(&out_dom),
-                    }));
-                }
-            }
-
-            if items.is_empty() {
-                bail!("Chưa có màn hình chính nào có Route để soi cả cụm. Hãy bấm 'Soi màn đang mở' hoặc thêm Route cho màn hình.");
-            }
-
-            let timeout_secs = (items.len() as u64 * 15).clamp(35, 180);
-            let job = json!({
-                "mode": "batch",
-                "tabId": tab_id,
-                "items": items,
-            });
-            let check_origin = base_origin.clone();
-            let check_repo = repo_path.clone();
-            let _ = blocking(move || crate::live_parity::ensure_local_dev_server(&check_origin, &check_repo)).await?;
-            let cap_res = blocking(move || crate::live_parity::run_cdp_job(job, timeout_secs)).await?;
-            let results = cap_res
-                .get("results")
-                .and_then(Value::as_array)
-                .cloned()
-                .unwrap_or_default();
-
-            let mut ok_count = 0usize;
-            let mut captured_ids: Vec<String> = Vec::new();
-            if let Some(Value::Array(screens)) = obj_mut(&mut task).get_mut("screens") {
-                for r in &results {
-                    if r.get("ok").and_then(Value::as_bool) != Some(true) {
-                        continue;
-                    }
-                    ok_count += 1;
-                    let sid = js::trim_str(r.get("screenId"));
-                    captured_ids.push(sid.clone());
-                    if let Some(scr) = screens.iter_mut().find(|s| js::tpl(s.get("id")) == sid) {
-                        let m = obj_mut(scr);
-                        m.insert("hasLivePreview".into(), json!(true));
-                        let u = js::trim_str(r.get("capturedUrl"));
-                        if !u.is_empty() && (u.starts_with("http://") || u.starts_with("https://")) {
-                            m.insert("livePreviewUrl".into(), json!(u));
-                        }
-                        m.insert("livePreviewAt".into(), json!(util::now_iso()));
-                        if let Some(w) = r.get("width") {
-                            m.insert("livePreviewWidth".into(), w.clone());
-                        }
-                        if let Some(h) = r.get("height") {
-                            m.insert("livePreviewHeight".into(), h.clone());
-                        }
-                        if let Ok(s_dir) = crate::tasks::screen_dir(&tasks_dir, &task_id, &sid) {
-                            if let Ok(audit) = crate::live_parity::audit_live_dom_vs_figma(&s_dir) {
-                                if audit.get("available").and_then(Value::as_bool) == Some(true) {
-                                    m.insert("liveAuditOkCount".into(), audit["okCount"].clone());
-                                    m.insert("liveAuditIssueCount".into(), audit["issueCount"].clone());
-                                    if let Some(sc) = audit.get("specScorePct").and_then(Value::as_f64) {
-                                        m.insert("liveSpecScorePct".into(), json!(sc));
-                                    }
-                                }
-                            }
-                        }
-                    }
-                }
-            }
-            write_task(&tasks_dir, &mut task)?;
-            state.broadcast("task-updated", task.clone());
-
-            let td_c = tasks_dir.clone();
-            let task_snap = task.clone();
-            let cluster_audit = blocking(move || {
-                crate::live_parity::aggregate_cluster_live_audit(&td_c, &task_snap, &captured_ids)
-            })
-            .await
-            .unwrap_or_else(|_| json!({ "ok": true, "available": false, "isCluster": true, "checks": [] }));
-
-            Ok(Some(ApiResponse::ok(json!({
-                "ok": true,
-                "task": task,
-                "capturedCount": ok_count,
-                "totalRequested": results.len(),
-                "usedPersistentChrome": cap_res.get("usedPersistentChrome").and_then(Value::as_bool).unwrap_or(false),
-                "clusterAudit": cluster_audit,
-                "results": results,
-            }))))
-        }
-
-        ("POST", "/upload-live-preview") => {
-            let req_screen_id = js::trim_str(body.get("screenId"));
-            let data_b64 = js::or_str(body.get("imageBase64"), "");
-            let width = body.get("width").and_then(Value::as_u64).unwrap_or(0);
-            let height = body.get("height").and_then(Value::as_u64).unwrap_or(0);
-            let screen_idx = task
-                .get("screens")
-                .and_then(Value::as_array)
-                .and_then(|arr| {
-                    arr.iter()
-                        .position(|s| s.get("id").and_then(Value::as_str) == Some(req_screen_id.as_str()))
-                })
-                .ok_or_else(|| anyhow!("Man hinh Figma khong ton tai"))?;
-            let sid = js::tpl(task["screens"][screen_idx].get("id"));
-            let out_png = crate::tasks::screen_dir(&tasks_dir, &task_id, &sid)?.join("live-preview.png");
-            let out_c = out_png.clone();
-            let bytes_len = blocking(move || crate::live_parity::save_base64_image(&data_b64, &out_c)).await?;
-
-            if let Some(Value::Array(screens)) = obj_mut(&mut task).get_mut("screens") {
-                if let Some(scr) = screens.get_mut(screen_idx) {
-                    let s_obj = obj_mut(scr);
-                    s_obj.insert("hasLivePreview".into(), json!(true));
-                    s_obj.insert("livePreviewAt".into(), json!(util::now_iso()));
-                    if width > 0 {
-                        s_obj.insert("livePreviewWidth".into(), json!(width));
-                    }
-                    if height > 0 {
-                        s_obj.insert("livePreviewHeight".into(), json!(height));
-                    }
-                }
-            }
-            write_task(&tasks_dir, &mut task)?;
-            state.broadcast("task-updated", task.clone());
-            Ok(Some(ApiResponse::ok(json!({
-                "ok": true,
-                "task": task,
-                "sizeBytes": bytes_len,
-            }))))
-        }
-
-        ("POST", "/save-live-diff") => {
-            let req_screen_id = js::trim_str(body.get("screenId"));
-            let match_pct = body.get("matchPct").and_then(Value::as_f64);
-            let diff_b64 = js::or_str(body.get("diffBase64"), "");
-            let screen_idx = task
-                .get("screens")
-                .and_then(Value::as_array)
-                .and_then(|arr| {
-                    arr.iter()
-                        .position(|s| s.get("id").and_then(Value::as_str) == Some(req_screen_id.as_str()))
-                })
-                .ok_or_else(|| anyhow!("Man hinh Figma khong ton tai"))?;
-            let sid = js::tpl(task["screens"][screen_idx].get("id"));
-            let mut has_diff_file = false;
-            if !diff_b64.trim().is_empty() {
-                let diff_png = crate::tasks::screen_dir(&tasks_dir, &task_id, &sid)?.join("live-diff.png");
-                let out_c = diff_png.clone();
-                let _ = blocking(move || crate::live_parity::save_base64_image(&diff_b64, &out_c)).await?;
-                has_diff_file = true;
-            }
-            if let Some(Value::Array(screens)) = obj_mut(&mut task).get_mut("screens") {
-                if let Some(scr) = screens.get_mut(screen_idx) {
-                    let s_obj = obj_mut(scr);
-                    if let Some(pct) = match_pct {
-                        s_obj.insert("liveDiffPct".into(), json!((pct * 10.0).round() / 10.0));
-                    }
-                    if has_diff_file {
-                        s_obj.insert("hasLiveDiff".into(), json!(true));
-                    }
-                }
-            }
-            write_task(&tasks_dir, &mut task)?;
-            state.broadcast("task-updated", task.clone());
-            Ok(Some(ApiResponse::ok(json!({ "ok": true, "task": task }))))
-        }
-
-        ("GET", "/live-audit") => {
-            drop(guard);
-            let sid = query.get("screenId").cloned().unwrap_or_default();
-            if sid.is_empty() {
-                bail!("Thiếu screenId để đọc báo cáo Soi Live.");
-            }
-            let s_dir = crate::tasks::screen_dir(&tasks_dir, &task_id, &sid)?;
-            let report = blocking(move || crate::live_parity::read_saved_live_audit(&s_dir)).await?;
-            Ok(Some(ApiResponse::ok(report)))
-        }
-
-        ("GET", "/live-audit-cluster") => {
-            drop(guard);
-            let ids: Vec<String> = query
-                .get("screenIds")
-                .map(|raw| {
-                    raw.split(',')
-                        .map(str::trim)
-                        .filter(|s| !s.is_empty())
-                        .map(String::from)
-                        .collect()
-                })
-                .unwrap_or_default();
-            let td_c = tasks_dir.clone();
-            let task_snap = task.clone();
-            let report = blocking(move || {
-                crate::live_parity::aggregate_cluster_live_audit(&td_c, &task_snap, &ids)
-            })
-            .await?;
-            Ok(Some(ApiResponse::ok(report)))
-        }
-
-        ("POST", "/visual-parity-prompt") => {
-            let sid = js::trim_str(body.get("screenId"));
-            let note = js::or_str(body.get("feedbackNote"), "");
-            let prompt = crate::prompts::build_visual_parity_prompt(&tasks_dir, &task, &sid, &note)?;
-            Ok(Some(ApiResponse::ok(json!({ "ok": true, "prompt": prompt }))))
-        }
-
-        ("POST", "/visual-parity-batch-prompt") => {
-            let screen_ids: Vec<String> = body
-                .get("screenIds")
-                .and_then(Value::as_array)
-                .map(|a| a.iter().filter_map(Value::as_str).map(String::from).collect())
-                .unwrap_or_default();
-            let mut notes_map: std::collections::HashMap<String, String> = std::collections::HashMap::new();
-            if let Some(obj) = body.get("notesById").and_then(Value::as_object) {
-                for (k, v) in obj {
-                    if let Some(s) = v.as_str() {
-                        notes_map.insert(k.clone(), s.to_string());
-                    }
-                }
-            }
-            let scope_label = js::or_str(body.get("scopeLabel"), "");
-            let prompt = crate::prompts::build_batch_visual_parity_prompt(
-                &tasks_dir,
-                &task,
-                &screen_ids,
-                &notes_map,
-                &scope_label,
-            )?;
-            Ok(Some(ApiResponse::ok(json!({ "ok": true, "prompt": prompt }))))
-        }
-
-        ("POST", "/run-visual-parity-fix") => {
-            let screen_ids: Vec<String> = body
-                .get("screenIds")
-                .and_then(Value::as_array)
-                .map(|a| a.iter().filter_map(Value::as_str).map(String::from).collect())
-                .unwrap_or_default();
-            let prompt = if screen_ids.len() > 1 {
-                let mut notes_map: std::collections::HashMap<String, String> = std::collections::HashMap::new();
-                if let Some(obj) = body.get("notesById").and_then(Value::as_object) {
-                    for (k, v) in obj {
-                        if let Some(s) = v.as_str() {
-                            notes_map.insert(k.clone(), s.to_string());
-                        }
-                    }
-                }
-                let scope_label = js::or_str(body.get("scopeLabel"), "");
-                crate::prompts::build_batch_visual_parity_prompt(
-                    &tasks_dir,
-                    &task,
-                    &screen_ids,
-                    &notes_map,
-                    &scope_label,
-                )?
-            } else {
-                let sid = if let Some(first) = screen_ids.first() {
-                    first.clone()
-                } else {
-                    js::trim_str(body.get("screenId"))
-                };
-                let mut note = js::or_str(body.get("feedbackNote"), "");
-                if note.trim().is_empty() {
-                    if let Some(n) = body
-                        .get("notesById")
-                        .and_then(Value::as_object)
-                        .and_then(|m| m.get(&sid))
-                        .and_then(Value::as_str)
-                    {
-                        note = n.to_string();
-                    }
-                }
-                crate::prompts::build_visual_parity_prompt(&tasks_dir, &task, &sid, &note)?
-            };
-            let opts = merge(
-                &body,
-                &json!({
-                    "mode": "accept-edits",
-                    "resetConversation": true,
-                    "persistConversation": false,
-                    "customPrompt": prompt,
-                }),
-            );
-            let result = agy::start_agy_run(&state, &mut task, RunOptions::from_value(&opts))?;
-            Ok(Some(ApiResponse::ok(ok_with(result))))
-        }
-
-        ("GET", "/tlgp-info") | ("GET", "/tlgp-files") => {
-            drop(guard);
-            let hist_path = task_dir(&tasks_dir, &task_id)?.join("tlgp-history.json");
-            let data = blocking(move || {
-                let files = crate::tlgp::list_tlgp_files(&tasks_dir, &task_id, &repo_path, Some(&task))?;
-                let auto_annotated = crate::tlgp::list_auto_annotated_groups(&tasks_dir, &task_id)?;
-                Ok(json!({
-                    "ok": true,
-                    "status": crate::tlgp::get_tlgp_skill_status(),
-                    "git": crate::git::get_git_branches_info(&repo_path),
-                    "files": files,
-                    "autoAnnotated": auto_annotated,
-                    "history": read_history_json(&hist_path),
-                }))
-            })
-            .await?;
-            Ok(Some(ApiResponse::ok(data)))
-        }
-
-        ("GET", "/tlgp-workspace") => {
-            drop(guard);
-            let screen_id = query.get("screenId").cloned().unwrap_or_default();
-            let image_path = query.get("imagePath").cloned().unwrap_or_default();
-            let data = blocking(move || {
-                crate::tlgp_embedded::load_workspace_and_spec(&tasks_dir, &task, &screen_id, &image_path)
-            })
-            .await?;
-            Ok(Some(ApiResponse::ok(data)))
-        }
-
-        ("POST", "/tlgp-images") => {
-            let payload = body.clone();
-            let data = blocking(move || {
-                crate::tlgp_embedded::add_custom_images(&tasks_dir, &task, &payload)
-            })
-            .await?;
-            Ok(Some(ApiResponse::ok(data)))
-        }
-
-        ("PATCH", "/tlgp-images") => {
-            let item_id = js::or_str(body.get("itemId"), "");
-            let name = js::or_str(body.get("name"), "");
-            let data = blocking(move || {
-                crate::tlgp_embedded::rename_custom_image(&tasks_dir, &task, &item_id, &name)
-            })
-            .await?;
-            Ok(Some(ApiResponse::ok(data)))
-        }
-
-        ("DELETE", "/tlgp-images") => {
-            let item_id = js::or_str(body.get("itemId"), "");
-            let data = blocking(move || {
-                crate::tlgp_embedded::remove_custom_image(&tasks_dir, &task, &item_id)
-            })
-            .await?;
-            Ok(Some(ApiResponse::ok(data)))
-        }
-
-        ("POST", "/tlgp-apply-style-all") => {
-            let rs = body
-                .get("renderStyle")
-                .cloned()
-                .ok_or_else(|| anyhow!("Thieu renderStyle"))?;
-            let data = blocking(move || {
-                crate::tlgp_embedded::apply_style_to_all_items(&tasks_dir, &task, &rs)
-            })
-            .await?;
-            Ok(Some(ApiResponse::ok(data)))
-        }
-
-        ("POST", "/tlgp-scaffold-all") => {
-            let opts = body.clone();
-            let data = blocking(move || {
-                let _ = crate::tlgp_embedded::export_all_annotated_items(&tasks_dir, &task, &opts)?;
-                let screen_id = js::or_str(opts.get("screenId"), "");
-                let image_path = js::or_str(opts.get("imagePath"), "");
-                crate::tlgp_embedded::load_workspace_and_spec(&tasks_dir, &task, &screen_id, &image_path)
-            })
-            .await?;
-            Ok(Some(ApiResponse::ok(data)))
-        }
-
-        ("PUT", "/tlgp-workspace") => {
-            let screen_id = js::or_str(body.get("screenId"), "");
-            let image_path = js::or_str(body.get("imagePath"), "");
-            let ws = body
-                .get("workspace")
-                .cloned()
-                .ok_or_else(|| anyhow!("Thieu du lieu workspace"))?;
-            let data = blocking(move || {
-                crate::tlgp_embedded::save_workspace_only(&tasks_dir, &task, &screen_id, &image_path, &ws)
-            })
-            .await?;
-            Ok(Some(ApiResponse::ok(data)))
-        }
-
-        ("POST", "/tlgp-suggest") => {
-            let screen_id = js::or_str(body.get("screenId"), "");
-            let image_path = js::or_str(body.get("imagePath"), "");
-            let data = blocking(move || {
-                crate::tlgp_embedded::suggest_boxes_from_figma_ir(&tasks_dir, &task, &screen_id, &image_path)
-            })
-            .await?;
-            Ok(Some(ApiResponse::ok(data)))
-        }
-
-        ("POST", "/tlgp-scaffold") => {
-            let opts = body.clone();
-            let data = blocking(move || {
-                crate::tlgp_embedded::export_and_scaffold_headless(&tasks_dir, &task, &opts)
-            })
-            .await?;
-            Ok(Some(ApiResponse::ok(data)))
-        }
-
-        ("PUT", "/tlgp-spec") => {
-            let screen_id = js::or_str(body.get("screenId"), "");
-            let image_path = js::or_str(body.get("imagePath"), "");
-            let spec = body
-                .get("spec")
-                .cloned()
-                .ok_or_else(|| anyhow!("Thieu du lieu spec"))?;
-            let data = blocking(move || {
-                crate::tlgp_embedded::save_spec_json(&tasks_dir, &task, &screen_id, &image_path, &spec)
-            })
-            .await?;
-            Ok(Some(ApiResponse::ok(data)))
-        }
-
-        ("POST", "/tlgp-push-gdocs") => {
-            drop(guard);
-            let opts = body.clone();
-            let hist_path = task_dir(&tasks_dir, &task_id)?.join("tlgp-history.json");
-            let data = blocking(move || {
-                let mut res = crate::tlgp_gdocs::push_to_google_doc(&tasks_dir, &task, &opts)?;
-                let entry = json!({
-                    "id": format!("gdocs-{}", util::now_iso()),
-                    "timestamp": util::now_iso(),
-                    "kind": "gdocs",
-                    "title": js::or_str(res.get("docTitle").or_else(|| res.get("resolvedModuleTitle")), "Google Docs"),
-                    "moduleTitle": js::tpl(res.get("resolvedModuleTitle")),
-                    "webUrl": js::tpl(res.get("webUrl")),
-                    "backupWebUrl": js::tpl(res.get("backupWebUrl")),
-                    "actionTaken": js::tpl(res.get("actionTaken")),
-                    "uploadedImages": res.get("uploadedImages").and_then(Value::as_u64).unwrap_or(0),
-                    "tableCount": res.get("tableCount").and_then(Value::as_u64).unwrap_or(0),
-                    "screenCount": res.get("screenCount").and_then(Value::as_u64).unwrap_or(0),
-                });
-                let history = append_history_json(&hist_path, entry, 8);
-                if let Some(obj) = res.as_object_mut() {
-                    obj.insert("history".into(), Value::Array(history));
-                }
-                Ok(res)
-            })
-            .await?;
-            Ok(Some(ApiResponse::ok(data)))
-        }
-
-        ("GET", "/tlgp-branch-scopes") => {
-            drop(guard);
-            let base = query.get("base").cloned().unwrap_or_else(|| "master".into());
-            let target = query.get("target").cloned().unwrap_or_default();
-            let data = blocking(move || Ok(crate::tlgp::list_branch_feature_scopes(&repo_path, &base, &target))).await?;
-            Ok(Some(ApiResponse::ok(data)))
-        }
-
-        ("POST", "/tlgp-git-delta") => {
-            drop(guard);
-            let base = js::or_str(body.get("diffBase").or_else(|| body.get("base")), "master");
-            let target = js::or_str(body.get("targetBranch").or_else(|| body.get("target")), "");
-            let scope = js::or_str(body.get("diffScope").or_else(|| body.get("scope")), "");
-            let data = blocking(move || {
-                crate::tlgp::run_git_delta_analysis(&tasks_dir, &task_id, &repo_path, &base, &target, &scope)
-            })
-            .await?;
-            Ok(Some(ApiResponse::ok(data)))
-        }
-
-        ("POST", "/tlgp-compile-docx") => {
-            drop(guard);
-            let opts = body.clone();
-            let hist_path = task_dir(&tasks_dir, &task_id)?.join("tlgp-history.json");
-            let data = blocking(move || {
-                let mut res = crate::tlgp_embedded::compile_docx_direct(&tasks_dir, &task, &opts)?;
-                let files = crate::tlgp::list_tlgp_files(&tasks_dir, &task_id, &repo_path, Some(&task))?;
-                let out_path = js::tpl(res.get("outputPath"));
-                let fname = Path::new(&out_path)
-                    .file_name()
-                    .map(|n| n.to_string_lossy().into_owned())
-                    .unwrap_or_else(|| "TLGP.docx".into());
-                let entry = json!({
-                    "id": format!("docx-{}", util::now_iso()),
-                    "timestamp": util::now_iso(),
-                    "kind": "docx",
-                    "title": fname,
-                    "outputPath": out_path,
-                    "screenCount": res.get("screenCount").and_then(Value::as_u64).unwrap_or(0),
-                    "tableCount": res.pointer("/result/tables").and_then(Value::as_u64).unwrap_or(0),
-                });
-                let history = append_history_json(&hist_path, entry, 8);
-                if let Some(obj) = res.as_object_mut() {
-                    obj.insert("files".into(), Value::Array(files));
-                    obj.insert("history".into(), Value::Array(history));
-                }
-                Ok(res)
-            })
-            .await?;
-            Ok(Some(ApiResponse::ok(data)))
-        }
-
-        ("POST", "/tlgp-annotator") => {
-            drop(guard);
-            let launched = crate::annotator::launch_annotator_fast(state.clone(), task, &body).await?;
-            Ok(Some(ApiResponse::ok(ok_with(launched))))
-        }
-
-        ("POST", "/tlgp-run") | ("POST", "/tlgp-preview-prompt") => {
-            let is_preview = sub == "/tlgp-preview-prompt";
-            let s = |k: &str| js::or_str(body.get(k), "");
-            let output_path = if js::truthy(body.get("outputPath")) { s("outputPath") } else { s("outputDir") };
-            let scope = js::or_str(body.get("scope"), "all");
-            let raw_capture = js::or_str(body.get("captureMode"), "auto").to_ascii_lowercase();
-            let capture_mode = match raw_capture.as_str() {
-                "live" | "figma" => raw_capture,
-                _ => "auto".to_string(),
-            };
-            let live_app_url = s("liveAppUrl");
-            let live_login_hint = s("liveLoginHint");
-            let prefer_manual = body.get("preferManual") == Some(&Value::Bool(true));
-
-            let next_cfg = json!({
-                "tlgpMode": if js::or_str(body.get("tlgpMode"), "full") == "upgrade" { "upgrade" } else { "full" },
-                "fastMode": body.get("fastMode").and_then(Value::as_bool).unwrap_or(true),
-                "targetBranch": s("targetBranch"),
-                "diffBase": js::or_str(body.get("diffBase"), "master"),
-                "diffScope": s("diffScope"),
-                "captureMode": capture_mode,
-                "liveAppUrl": live_app_url,
-                "liveLoginHint": live_login_hint,
-                "screenId": s("screenId"),
-                "imagePath": s("imagePath"),
-                "branches": s("branches"),
-                "sectionTitle": s("sectionTitle"),
-                "moduleTitle": s("moduleTitle"),
-                "prevDocRef": s("prevDocRef"),
-                "targetDocUrl": s("targetDocUrl"),
-                "targetTabId": s("targetTabId"),
-                "gdocsInsertMode": js::or_str(body.get("gdocsInsertMode"), "upsert_module"),
-                "gdocsCreateBackup": body.get("gdocsCreateBackup") == Some(&Value::Bool(true)),
-                "numberHeadings": body.get("numberHeadings") == Some(&Value::Bool(true)),
-                "sectionPrefix": js::or_str(body.get("sectionPrefix"), "1.4"),
-                "outputPath": output_path,
-                "extraNote": s("extraNote"),
-            });
-            obj_mut(&mut task).insert("tlgpConfig".into(), next_cfg.clone());
-            write_task(&tasks_dir, &mut task)?;
-
-            let action = match body.get("action").and_then(Value::as_str) {
-                Some("plan") => "plan",
-                Some("annotator") => "annotator",
-                _ => "compile",
-            };
-            let mut extra_dirs: Vec<String> = vec![
-                path_str(&crate::tlgp::skill_tlgp_dir()),
-                path_str(&crate::tlgp::gdocs_plugin_dir()),
-            ];
-            let out = next_cfg["outputPath"].as_str().unwrap_or("").to_string();
-            if !out.is_empty() {
-                let out_parent = if RE_DOCX.is_match(&out) {
-                    Path::new(&out).parent().map(path_str).unwrap_or_else(|| ".".into())
-                } else {
-                    out.clone()
-                };
-                if Path::new(&out_parent).exists() {
-                    extra_dirs.push(out_parent);
-                }
-            }
-
-            let mut embedded_ready = false;
-            let mut embedded_export_dir = String::new();
-            let mut embedded_specs: Vec<Value> = Vec::new();
-            let mut auto_mode = false;
-            // Use the gold-standard Live Chrome DOM + tlgp_auto_generate.py pipeline whenever:
-            // - user explicitly chose `captureMode = "live"`, OR
-            // - user triggered from Auto-First mode (`captureMode = "auto"` and not `preferManual`).
-            // Manual/Figma Annotator boxes take priority only when `captureMode = "figma"` or `preferManual = true`.
-            let want_autonomous_pipeline = action == "compile"
-                && (capture_mode == "live" || (capture_mode == "auto" && !prefer_manual));
-
-            if action != "annotator" {
-                // Auto-First: refresh Git Delta automatically when in upgrade mode
-                if next_cfg["tlgpMode"].as_str() == Some("upgrade") && !repo_path.is_empty() {
-                    let td_delta = tasks_dir.clone();
-                    let tid_delta = task_id.clone();
-                    let rp_delta = repo_path.clone();
-                    let db = next_cfg["diffBase"].as_str().unwrap_or("master").to_string();
-                    let tb = next_cfg["targetBranch"].as_str().unwrap_or("").to_string();
-                    let ds = next_cfg["diffScope"].as_str().unwrap_or("").to_string();
-                    let _ = blocking(move || {
-                        crate::tlgp::run_git_delta_analysis(&td_delta, &tid_delta, &rp_delta, &db, &tb, &ds)
-                    })
-                    .await;
-                }
-
-                if want_autonomous_pipeline {
-                    auto_mode = true;
-                } else {
-                    // Figma/Manual workflow: populate boxes from Figma IR for unannotated Figma screens
-                    {
-                        let td_auto = tasks_dir.clone();
-                        let t_auto = task.clone();
-                        let _ = blocking(move || Ok(crate::tlgp_embedded::auto_suggest_missing_figma_boxes(&td_auto, &t_auto))).await;
-                    }
-
-                    let scaffold_input = merge(&body, &next_cfg);
-                    let td = tasks_dir.clone();
-                    let tcopy = task.clone();
-                    if scope == "single" {
-                        if let Ok(scaf) = blocking(move || {
-                            crate::tlgp_embedded::export_and_scaffold_headless(&td, &tcopy, &scaffold_input)
-                        })
-                        .await
-                        {
-                            let root_count = scaf
-                                .pointer("/workspace/rootComponents")
-                                .and_then(Value::as_array)
-                                .map(|a| a.len())
-                                .unwrap_or(0);
-                            if root_count > 0 {
-                                embedded_ready = true;
-                                embedded_export_dir = scaf["exportDir"].as_str().unwrap_or("").to_string();
-                                if !embedded_export_dir.is_empty() {
-                                    extra_dirs.push(embedded_export_dir.clone());
-                                }
-                            }
-                        }
-                    } else if let Ok(all_exp) = blocking(move || {
-                        crate::tlgp_embedded::export_all_annotated_items(&td, &tcopy, &scaffold_input)
-                    })
-                    .await
-                    {
-                        if !all_exp.is_empty() {
-                            embedded_ready = true;
-                            embedded_export_dir = path_str(&all_exp[0].1);
-                            for (nm, edir, spath) in all_exp {
-                                let ed_s = path_str(&edir);
-                                extra_dirs.push(ed_s.clone());
-                                embedded_specs.push(json!({
-                                    "name": nm,
-                                    "exportDir": ed_s,
-                                    "specPath": path_str(&spath),
-                                }));
-                            }
-                        }
-                    }
-
-                    // Fallback to Autonomous Mode when no pre-drawn/Figma boxes exist
-                    if action == "compile" && !embedded_ready {
-                        auto_mode = true;
-                    }
-                }
-            }
-
-            let mut uniq: Vec<String> = Vec::new();
-            for d in extra_dirs {
-                if !uniq.contains(&d) {
-                    uniq.push(d);
-                }
-            }
-            let prompt_opts = merge(
-                &merge(&body, &next_cfg),
-                &json!({
-                    "action": action,
-                    "embeddedReady": embedded_ready,
-                    "autoMode": auto_mode,
-                    "embeddedExportDir": embedded_export_dir,
-                    "embeddedSpecs": embedded_specs,
-                    "bridgePort": state.bridge_port,
-                }),
-            );
-            let prompt = crate::tlgp::build_tlgp_prompt(&tasks_dir, &task, &prompt_opts)?;
-            if is_preview {
-                let tlgp_dir = task_dir(&tasks_dir, &task_id)?.join("tlgp");
-                return Ok(Some(ApiResponse::ok(json!({
-                    "ok": true,
-                    "prompt": prompt,
-                    "autoMode": auto_mode,
-                    "embeddedReady": embedded_ready,
-                    "scriptsDir": path_str(&tlgp_dir),
-                    "outDir": if !embedded_export_dir.is_empty() { embedded_export_dir } else { path_str(&tlgp_dir) },
-                }))));
-            }
-            let reset = action == "plan" || action == "annotator" || js::truthy(body.get("resetConversation"));
-            let fast_mode = next_cfg.get("fastMode").and_then(Value::as_bool).unwrap_or(true);
-            let task_effort = js::or_str(task.get("effort"), "high");
-            let req_effort = js::or_str(body.get("effort"), &task_effort);
-            let effective_effort = if fast_mode && action != "annotator" && (req_effort.is_empty() || req_effort == "high") {
-                "medium".to_string()
-            } else {
-                req_effort
-            };
-            let run_opts = merge(
-                &merge(&body, &next_cfg),
-                &json!({
-                    "mode": if action == "plan" { "plan" } else { "accept-edits" },
-                    "effort": effective_effort,
-                    "resetConversation": reset,
-                    "persistConversation": false,
-                    "extraAddDirs": uniq,
-                    "customPrompt": prompt,
-                }),
-            );
-            let result = agy::start_agy_run(&state, &mut task, RunOptions::from_value(&run_opts))?;
-            Ok(Some(ApiResponse::ok(ok_with(result))))
-        }
-
-        ("GET", "/bugfix") => {
-            drop(guard);
-            if repo_path.is_empty() || !Path::new(&repo_path).is_dir() {
-                bail!("Chua chon thu muc Repo dich cho Feature nay. Hay chon Repo trong Cai dat.");
-            }
-            let cached = state.bugfix_graphs.lock().ok().and_then(|g| g.get(&task_id).cloned());
-            let scope_q = query.get("scope").cloned();
-            let force = query.get("refresh").map(|v| v == "1" || v == "true").unwrap_or(false);
-            let td = tasks_dir.clone();
-            let t_clone = task.clone();
-            let rp = PathBuf::from(&repo_path);
-            let (_, graph, resp) = blocking(move || {
-                crate::bugfix::build_full_state_response(&td, &t_clone, &rp, scope_q.as_deref(), force, cached)
-            })
-            .await?;
-            if let Ok(mut gmap) = state.bugfix_graphs.lock() {
-                gmap.insert(task_id.clone(), graph);
-            }
-            Ok(Some(ApiResponse::ok(resp)))
-        }
-
-        ("POST", "/bugfix/graph/rebuild") => {
-            drop(guard);
-            if repo_path.is_empty() || !Path::new(&repo_path).is_dir() {
-                bail!("Chua chon thu muc Repo dich cho Feature nay.");
-            }
-            let scope_req = js::trim_str(body.get("scopeDir"));
-            let td = tasks_dir.clone();
-            let t_clone = task.clone();
-            let rp = PathBuf::from(&repo_path);
-            let tid = task_id.clone();
-            let (ws, graph, resp) = blocking(move || {
-                let (mut ws, graph, _) = crate::bugfix::build_full_state_response(
-                    &td,
-                    &t_clone,
-                    &rp,
-                    if scope_req.is_empty() { None } else { Some(scope_req.as_str()) },
-                    true,
-                    None,
-                )?;
-                crate::bugfix::relocalize_workspace_bugs(&mut ws, &graph, &t_clone);
-                crate::bugfix::save_workspace(&td, &tid, &ws)?;
-                let scope_dir = graph.scope_dir.clone();
-                crate::bugfix::build_full_state_response(&td, &t_clone, &rp, Some(&scope_dir), false, Some(graph))
-            })
-            .await?;
-            if let Ok(mut gmap) = state.bugfix_graphs.lock() {
-                gmap.insert(task_id.clone(), graph);
-            }
-            let _wguard = task_mu.lock().await;
-            if let Some(mut fresh_task) = read_task(&tasks_dir, &task_id)? {
-                crate::bugfix::sync_task_bugfix_summary(&mut fresh_task, &ws);
-                let _ = write_task(&tasks_dir, &mut fresh_task);
-                state.broadcast("task-updated", fresh_task);
-            }
-            Ok(Some(ApiResponse::ok(resp)))
-        }
-
-        ("POST", "/bugfix/graph/search") => {
-            drop(guard);
-            let query = js::trim_str(body.get("query"));
-            let limit = body.get("limit").and_then(Value::as_u64).unwrap_or(24) as usize;
-            if query.is_empty() || repo_path.is_empty() || !Path::new(&repo_path).is_dir() {
-                return Ok(Some(ApiResponse::ok(json!({
-                    "ok": true,
-                    "query": query,
-                    "total": 0,
-                    "hits": []
-                }))));
-            }
-            let cached = state.bugfix_graphs.lock().ok().and_then(|g| g.get(&task_id).cloned());
-            let graph = if let Some(g) = cached {
-                g
-            } else {
-                let td = tasks_dir.clone();
-                let t_clone = task.clone();
-                let rp = PathBuf::from(&repo_path);
-                let (_, built, _) = blocking(move || {
-                    crate::bugfix::build_full_state_response(&td, &t_clone, &rp, None, false, None)
-                })
-                .await?;
-                if let Ok(mut gmap) = state.bugfix_graphs.lock() {
-                    gmap.insert(task_id.clone(), built.clone());
-                }
-                built
-            };
-            let res = blocking(move || Ok(crate::bugfix_graph::search_code_graph(&graph, &query, limit))).await?;
-            Ok(Some(ApiResponse::ok(res)))
-        }
-
-        ("POST", "/bugfix/graph/inspect") => {
-            drop(guard);
-            let node_id = js::trim_str(body.get("nodeId"));
-            if node_id.is_empty() || repo_path.is_empty() || !Path::new(&repo_path).is_dir() {
-                return Ok(Some(ApiResponse::ok(json!({
-                    "ok": true,
-                    "nodeId": node_id,
-                    "label": node_id,
-                    "selector": "",
-                    "tsFile": "",
-                    "htmlFile": "",
-                    "scssFile": "",
-                    "texts": [],
-                    "actions": []
-                }))));
-            }
-            let cached = state.bugfix_graphs.lock().ok().and_then(|g| g.get(&task_id).cloned());
-            let graph = if let Some(g) = cached {
-                g
-            } else {
-                let td = tasks_dir.clone();
-                let t_clone = task.clone();
-                let rp = PathBuf::from(&repo_path);
-                let (_, built, _) = blocking(move || {
-                    crate::bugfix::build_full_state_response(&td, &t_clone, &rp, None, false, None)
-                })
-                .await?;
-                if let Ok(mut gmap) = state.bugfix_graphs.lock() {
-                    gmap.insert(task_id.clone(), built.clone());
-                }
-                built
-            };
-            let rp = PathBuf::from(&repo_path);
-            let res = blocking(move || crate::component_inspector::inspect_component(&rp, &graph, &node_id)).await?;
-            Ok(Some(ApiResponse::ok(res)))
-        }
-
-        ("POST", "/bugfix/graph/enrich") => {
-            if repo_path.is_empty() || !Path::new(&repo_path).is_dir() {
-                bail!("Chua chon thu muc Repo dich cho Feature nay.");
-            }
-            let cached = state.bugfix_graphs.lock().ok().and_then(|g| g.get(&task_id).cloned());
-            let td = tasks_dir.clone();
-            let t_clone = task.clone();
-            let rp = PathBuf::from(&repo_path);
-            let (_, graph, _) = blocking(move || {
-                crate::bugfix::build_full_state_response(&td, &t_clone, &rp, None, false, cached)
-            })
-            .await?;
-            if let Ok(mut gmap) = state.bugfix_graphs.lock() {
-                gmap.insert(task_id.clone(), graph.clone());
-            }
-            let prompt = crate::bugfix::build_vault_enrich_prompt(&tasks_dir, &task, &graph)?;
-            let mut opts = RunOptions::from_value(&merge(
-                &body,
-                &json!({
-                    "mode": "plan",
-                    "resetConversation": true,
-                    "persistConversation": false,
-                    "customPrompt": prompt,
-                }),
-            ));
-            let hook_td = tasks_dir.clone();
-            let hook_tid = task_id.clone();
-            opts.on_close = Some(Box::new(move |_t, run, st, _rid| {
-                let resp_txt = js::or_str(run.get("responseText"), "");
-                let _ = crate::bugfix::apply_vault_enrich_result(&hook_td, &hook_tid, &resp_txt);
-                if let Ok(mut gmap) = st.bugfix_graphs.lock() {
-                    gmap.remove(&hook_tid);
-                }
-                Ok(())
-            }));
-            let res = agy::start_agy_run(&state, &mut task, opts)?;
-            Ok(Some(ApiResponse::ok(ok_with(res))))
-        }
-
-        ("GET", "/bugfix/vault-note") => {
-            let rel = query.get("rel").map(|s| s.trim().to_string()).unwrap_or_else(|| "_INDEX.md".into());
-            let vdir = crate::bugfix::vault_dir(&tasks_dir, &task_id)?;
-            let target = util::resolve_abs(&path_str(&vdir.join(&rel)));
-            if !target.starts_with(&vdir) || !target.is_file() {
-                return Ok(Some(ApiResponse::ok(json!({ "ok": true, "rel": rel, "content": "" }))));
-            }
-            let content = std::fs::read_to_string(&target).unwrap_or_default();
-            Ok(Some(ApiResponse::ok(json!({ "ok": true, "rel": rel, "content": content }))))
-        }
-
-        ("POST", "/bugfix/parse") => {
-            let raw = js::or_str(body.get("rawText"), "");
-            let drafts = crate::bugfix::parse_bug_input(&raw);
-            Ok(Some(ApiResponse::ok(json!({ "ok": true, "drafts": drafts }))))
-        }
-
-        ("POST", "/bugfix/bugs") => {
-            if repo_path.is_empty() || !Path::new(&repo_path).is_dir() {
-                bail!("Chua chon thu muc Repo dich cho Feature nay.");
-            }
-            let cached = state.bugfix_graphs.lock().ok().and_then(|g| g.get(&task_id).cloned());
-            let td = tasks_dir.clone();
-            let t_clone = task.clone();
-            let rp = PathBuf::from(&repo_path);
-            let body_clone = body.clone();
-            let tid = task_id.clone();
-
-            let (ws, graph, resp, added_ids) = blocking(move || {
-                let (mut ws, graph, _) = crate::bugfix::build_full_state_response(&td, &t_clone, &rp, None, false, cached)?;
-                let mut drafts: Vec<crate::bugfix::ParsedBugDraft> = if let Some(arr) = body_clone.get("drafts").and_then(Value::as_array) {
-                    arr.iter()
-                        .filter_map(|v| serde_json::from_value::<crate::bugfix::ParsedBugDraft>(v.clone()).ok())
-                        .collect()
-                } else {
-                    let raw = js::or_str(body_clone.get("rawText"), "");
-                    crate::bugfix::parse_bug_input(&raw)
-                };
-                if drafts.is_empty() {
-                    let ht = js::trim_str(body_clone.get("ht"));
-                    let mm = js::trim_str(body_clone.get("mm"));
-                    if !ht.is_empty() || !mm.is_empty() {
-                        let extra = js::trim_str(body_clone.get("extraContext"));
-                        let title = js::trim_str(body_clone.get("title"));
-                        let cat = crate::bugfix::classify_bug_category(&ht, &mm, &extra);
-                        drafts.push(crate::bugfix::ParsedBugDraft {
-                            title: if title.is_empty() { js::slice_utf16(if mm.is_empty() { &ht } else { &mm }, 72) } else { title },
-                            ht,
-                            mm,
-                            category: cat,
-                            extra_context: extra,
-                        });
-                    }
-                }
-                if drafts.is_empty() {
-                    bail!("Khong phat hien bug nao trong noi dung da dan.");
-                }
-
-                let now = util::now_iso();
-                let mut added_ids = Vec::new();
-                for d in drafts {
-                    let bid = format!("BUG-{:02}", ws.next_seq);
-                    ws.next_seq += 1;
-                    let loc = crate::bugfix_graph::localize_bug_on_graph(&graph, &d.ht, &d.mm, &d.extra_context, "");
-                    ws.bugs.push(crate::bugfix::BugItem {
-                        id: bid.clone(),
-                        title: if d.title.trim().is_empty() { bid.clone() } else { d.title.trim().to_string() },
-                        ht: d.ht,
-                        mm: d.mm,
-                        category: if d.category.trim().is_empty() { "logic-state".into() } else { d.category },
-                        status: "open".into(),
-                        extra_context: d.extra_context,
-                        linked_screen_id: None,
-                        attachments: Vec::new(),
-                        candidates: loc.candidates,
-                        matched_node_ids: loc.matched_node_ids,
-                        blast_radius_node_ids: loc.blast_radius_node_ids,
-                        matched_i18n_keys: loc.matched_i18n_keys,
-                        attempts: Vec::new(),
-                        changed_files: Vec::new(),
-                        root_cause: None,
-                        self_test_hint: None,
-                        latest_fail_note: None,
-                        fail_attachments: Vec::new(),
-                        commit_hash: None,
-                        commit_message: None,
-                        created_at: now.clone(),
-                        updated_at: now.clone(),
-                        network_snippet: String::new(),
-                        trace: None,
-                        fix_brief: None,
-                    });
-                    added_ids.push(bid);
-                }
-                crate::bugfix::save_workspace(&td, &tid, &ws)?;
-                let scope_dir = graph.scope_dir.clone();
-                let (ws2, graph2, resp) =
-                    crate::bugfix::build_full_state_response(&td, &t_clone, &rp, Some(&scope_dir), false, Some(graph))?;
-                Ok((ws2, graph2, resp, added_ids))
-            })
-            .await?;
-
-            if let Ok(mut gmap) = state.bugfix_graphs.lock() {
-                gmap.insert(task_id.clone(), graph);
-            }
-            crate::bugfix::sync_task_bugfix_summary(&mut task, &ws);
-            write_task(&tasks_dir, &mut task)?;
-            state.broadcast("task-updated", task.clone());
-            Ok(Some(ApiResponse::ok(merge(&resp, &json!({ "addedIds": added_ids })))))
-        }
-
-        ("POST", "/bugfix/preview-prompt") => {
-            drop(guard);
-            if repo_path.is_empty() || !Path::new(&repo_path).is_dir() {
-                bail!("Chua chon thu muc Repo dich cho Feature nay.");
-            }
-            let bug_ids: Vec<String> = body
-                .get("bugIds")
-                .and_then(Value::as_array)
-                .map(|a| a.iter().filter_map(|v| v.as_str().map(String::from)).collect())
-                .unwrap_or_default();
-            let strategy = js::or_str(body.get("strategy"), "smart-waves");
-            let cached = state.bugfix_graphs.lock().ok().and_then(|g| g.get(&task_id).cloned());
-            let td = tasks_dir.clone();
-            let t_clone = task.clone();
-            let rp = PathBuf::from(&repo_path);
-            let (prompt, pkt_path, img_count, graph) = blocking(move || {
-                let (ws, graph, _) = crate::bugfix::build_full_state_response(&td, &t_clone, &rp, None, false, cached)?;
-                let (prompt, pkt_path, imgs) =
-                    crate::bugfix::build_bugfix_packet(&td, &t_clone, &rp, &ws, &graph, &bug_ids, &strategy)?;
-                Ok((prompt, pkt_path, imgs.len(), graph))
-            })
-            .await?;
-            if let Ok(mut gmap) = state.bugfix_graphs.lock() {
-                gmap.insert(task_id.clone(), graph);
-            }
-            Ok(Some(ApiResponse::ok(json!({
-                "ok": true,
-                "prompt": prompt,
-                "packetPath": path_str(&pkt_path),
-                "imageCount": img_count,
-            }))))
-        }
-
-        ("POST", "/bugfix/run") => {
-            if repo_path.is_empty() || !Path::new(&repo_path).is_dir() {
-                bail!("Chua chon thu muc Repo dich cho Feature nay.");
-            }
-            let bug_ids: Vec<String> = body
-                .get("bugIds")
-                .and_then(Value::as_array)
-                .map(|a| a.iter().filter_map(|v| v.as_str().map(String::from)).collect())
-                .unwrap_or_default();
-            if bug_ids.is_empty() {
-                bail!("Chua chon bug nao de chay Fix.");
-            }
-            let strategy = js::or_str(body.get("strategy"), "smart-waves");
-            let mode = js::or_str(
-                body.get("mode"),
-                if strategy == "plan-only" { "plan" } else { "accept-edits" },
-            );
-            let cached = state.bugfix_graphs.lock().ok().and_then(|g| g.get(&task_id).cloned());
-            let td = tasks_dir.clone();
-            let t_clone = task.clone();
-            let rp = PathBuf::from(&repo_path);
-            let bids_clone = bug_ids.clone();
-            let strat_clone = strategy.clone();
-            let (mut ws, graph, prompt, images, pre_dirty) = blocking(move || {
-                let (ws, graph, _) = crate::bugfix::build_full_state_response(&td, &t_clone, &rp, None, false, cached)?;
-                let (prompt, _pkt_path, imgs) =
-                    crate::bugfix::build_bugfix_packet(&td, &t_clone, &rp, &ws, &graph, &bids_clone, &strat_clone)?;
-                let pre_dirty = crate::bugfix::list_git_dirty_files(&rp);
-                Ok((ws, graph, prompt, imgs, pre_dirty))
-            })
-            .await?;
-            if let Ok(mut gmap) = state.bugfix_graphs.lock() {
-                gmap.insert(task_id.clone(), graph);
-            }
-
-            let now = util::now_iso();
-            let run_placeholder = format!("pending-{}", js::base36(js::now_ms()));
-            for b in &mut ws.bugs {
-                if bug_ids.contains(&b.id) {
-                    let next_no = (b.attempts.len() as u32) + 1;
-                    b.status = "fixing".into();
-                    b.updated_at = now.clone();
-                    b.attempts.push(crate::bugfix::BugAttempt {
-                        attempt_no: next_no,
-                        run_id: run_placeholder.clone(),
-                        started_at: now.clone(),
-                        finished_at: None,
-                        outcome: "running".into(),
-                        root_cause: String::new(),
-                        summary: String::new(),
-                        self_test_hint: String::new(),
-                        changed_files: Vec::new(),
-                        fail_note: b.latest_fail_note.clone().unwrap_or_default(),
-                        fail_attachments: b.fail_attachments.clone(),
-                    });
-                }
-            }
-            ws.strategy = strategy;
-            crate::bugfix::save_workspace(&tasks_dir, &task_id, &ws)?;
-            crate::bugfix::sync_task_bugfix_summary(&mut task, &ws);
-
-            let mut run_opts = RunOptions::from_value(&merge(
-                &body,
-                &json!({
-                    "mode": mode,
-                    "resetConversation": js::truthy(body.get("resetConversation")),
-                    "persistConversation": false,
-                    "customPrompt": prompt,
-                }),
-            ));
-            run_opts.images = images;
-
-            let hook_td = tasks_dir.clone();
-            let hook_rp = PathBuf::from(&repo_path);
-            let hook_bids = bug_ids.clone();
-            let hook_tid = task_id.clone();
-            let hook_pre_dirty = pre_dirty;
-            let hook_placeholder = run_placeholder.clone();
-            run_opts.on_close = Some(Box::new(move |t_ref, run, st, rid| {
-                // Rebind placeholder attempt runId to real runId before recording outcomes
-                if let Ok(mut w) = crate::bugfix::load_workspace(&hook_td, &hook_tid) {
-                    for b in &mut w.bugs {
-                        if let Some(a) = b.attempts.last_mut().filter(|x| x.run_id == hook_placeholder) {
-                            a.run_id = rid.to_string();
-                        }
-                    }
-                    w.last_run_id = Some(rid.to_string());
-                    let _ = crate::bugfix::save_workspace(&hook_td, &hook_tid, &w);
-                }
-                let run_status = js::or_str(run.get("status"), "FAILED");
-                let resp_txt = js::or_str(run.get("responseText"), "");
-                let _ = crate::bugfix::apply_bugfix_run_results(
-                    &hook_td,
-                    t_ref,
-                    &hook_rp,
-                    rid,
-                    &run_status,
-                    &resp_txt,
-                    &hook_bids,
-                    &hook_pre_dirty,
-                );
-                let dirty_now = crate::bugfix::list_git_dirty_files(&hook_rp);
-                if let Ok(mut gmap) = st.bugfix_graphs.lock() {
-                    let has_new_source_file = gmap
-                        .get(&hook_tid)
-                        .map(|g| {
-                            dirty_now.iter().any(|rel| {
-                                let low = rel.to_ascii_lowercase();
-                                (low.ends_with(".ts") || low.ends_with(".html") || low.ends_with(".scss"))
-                                    && !g.all_scoped_files.iter().any(|sf| sf == rel)
-                            })
-                        })
-                        .unwrap_or(false);
-                    if has_new_source_file {
-                        gmap.remove(&hook_tid);
-                    }
-                }
-                Ok(())
-            }));
-
-            let res = agy::start_agy_run(&state, &mut task, run_opts)?;
-            Ok(Some(ApiResponse::ok(ok_with(res))))
-        }
-
-        ("POST", "/bugfix/commit-preview") => {
-            drop(guard);
-            if repo_path.is_empty() || !Path::new(&repo_path).is_dir() {
-                bail!("Chua chon thu muc Repo dich cho Feature nay.");
-            }
-            let bug_ids: Vec<String> = body
-                .get("bugIds")
-                .and_then(Value::as_array)
-                .map(|a| a.iter().filter_map(|v| v.as_str().map(String::from)).collect())
-                .unwrap_or_default();
-            let ws = crate::bugfix::load_workspace(&tasks_dir, &task_id)?;
-            let rp = PathBuf::from(&repo_path);
-            let preview = blocking(move || crate::bugfix::preview_commit_done_bugs(&rp, &ws, &bug_ids)).await?;
-            Ok(Some(ApiResponse::ok(preview)))
-        }
-
-        ("POST", "/bugfix/commit") => {
-            if repo_path.is_empty() || !Path::new(&repo_path).is_dir() {
-                bail!("Chua chon thu muc Repo dich cho Feature nay.");
-            }
-            let bug_ids: Vec<String> = body
-                .get("bugIds")
-                .and_then(Value::as_array)
-                .map(|a| a.iter().filter_map(|v| v.as_str().map(String::from)).collect())
-                .unwrap_or_default();
-            let files: Vec<String> = body
-                .get("files")
-                .and_then(Value::as_array)
-                .map(|a| a.iter().filter_map(|v| v.as_str().map(String::from)).collect())
-                .unwrap_or_default();
-            let msg = js::or_str(body.get("message"), "");
-            let td = tasks_dir.clone();
-            let mut t_clone = task.clone();
-            let rp = PathBuf::from(&repo_path);
-            let (res, updated_task) = blocking(move || {
-                let res = crate::bugfix::execute_commit_done_bugs(&td, &mut t_clone, &rp, &bug_ids, &files, &msg)?;
-                Ok((res, t_clone))
-            })
-            .await?;
-            task = updated_task;
-            write_task(&tasks_dir, &mut task)?;
-            if let Ok(mut gmap) = state.bugfix_graphs.lock() {
-                gmap.remove(&task_id);
-            }
-            state.broadcast("task-updated", task.clone());
-            state.broadcast(
-                "git-updated",
-                json!({ "repoPath": repo_path, "fingerprint": js::or_str(res.get("commitHash"), ""), "ts": util::now_iso() }),
-            );
-            Ok(Some(ApiResponse::ok(res)))
-        }
-
-        ("POST", "/bugfix/verify") => {
-            drop(guard);
-            if repo_path.is_empty() || !Path::new(&repo_path).is_dir() {
-                bail!("Chua chon thu muc Repo dich cho Feature nay.");
-            }
-            let kind = js::or_str(body.get("kind"), "build");
-            let custom_cmd = js::or_str(body.get("command"), "");
-            let rp = PathBuf::from(&repo_path);
-            let res = blocking(move || crate::bugfix::run_bugfix_verify(&rp, &kind, &custom_cmd)).await?;
-            Ok(Some(ApiResponse::ok(res)))
-        }
-
-        ("POST", "/bugfix/invariants") => {
-            let rule = js::trim_str(body.get("rule"));
-            if rule.is_empty() {
-                bail!("Noi dung rang buoc khong duoc de trong.");
-            }
-            let bug_id = js::or_str(body.get("bugId"), "MANUAL");
-            let files: Vec<String> = body
-                .get("files")
-                .and_then(Value::as_array)
-                .map(|a| a.iter().filter_map(|v| v.as_str().map(String::from)).collect())
-                .unwrap_or_default();
-            let mut ws = crate::bugfix::load_workspace(&tasks_dir, &task_id)?;
-            ws.invariants.push(crate::bugfix::BugInvariant {
-                id: format!("inv-{}", js::base36(js::now_ms())),
-                bug_id,
-                rule,
-                files,
-                created_at: util::now_iso(),
-            });
-            crate::bugfix::save_workspace(&tasks_dir, &task_id, &ws)?;
-            if let Ok(mut gmap) = state.bugfix_graphs.lock() {
-                gmap.remove(&task_id);
-            }
-            Ok(Some(ApiResponse::ok(json!({ "ok": true, "workspace": ws }))))
         }
 
         ("POST", "/open-path") => {
@@ -3877,420 +2011,37 @@ async fn route(
         }
 
         _ => {
-            if let Some(gap_id) = sub.strip_prefix("/bizflow/gaps/") {
-                if method == "PUT" && !gap_id.is_empty() && !gap_id.contains('/') {
-                    let resolved = js::truthy(body.get("resolved"));
-                    let resolution_note = js::or_str(body.get("resolutionNote"), "");
-                    let Some(handbook) = crate::bizflow::update_gap_resolution(
-                        &tasks_dir,
-                        &task_id,
-                        gap_id,
-                        resolved,
-                        &resolution_note,
-                    )?
-                    else {
-                        return Ok(Some(ApiResponse::not_found(
-                            "Không tìm thấy điểm cần làm rõ hoặc sổ tay nghiệp vụ.",
-                        )));
-                    };
-                    obj_mut(&mut task).insert("bizflowUpdatedAt".into(), json!(util::now_iso()));
-                    write_task(&tasks_dir, &mut task)?;
-                    state.broadcast("task-updated", task.clone());
-                    return Ok(Some(ApiResponse::ok(json!({
-                        "ok": true,
-                        "handbook": handbook,
-                    }))));
-                }
+            let mut ctx = crate::routes::TaskRouteCtx {
+                state: &state,
+                method,
+                sub: sub.as_str(),
+                query,
+                body: &body,
+                tasks_dir: &tasks_dir,
+                task_id: &task_id,
+                task_mu: &task_mu,
+                guard: Some(guard),
+                task: &mut task,
+                repo_path: &repo_path,
+            };
+            if let Some(resp) = crate::routes::checkpoints::handle_locked(&mut ctx).await? {
+                return Ok(Some(resp));
             }
-
-            if let Some(inv_id) = sub.strip_prefix("/bugfix/invariants/") {
-                if method == "DELETE" && !inv_id.contains('/') {
-                    let mut ws = crate::bugfix::load_workspace(&tasks_dir, &task_id)?;
-                    ws.invariants.retain(|i| i.id != inv_id);
-                    crate::bugfix::save_workspace(&tasks_dir, &task_id, &ws)?;
-                    if let Ok(mut gmap) = state.bugfix_graphs.lock() {
-                        gmap.remove(&task_id);
-                    }
-                    return Ok(Some(ApiResponse::ok(json!({ "ok": true, "workspace": ws }))));
-                }
+            if let Some(resp) = crate::routes::vdi::handle_locked(&mut ctx).await? {
+                return Ok(Some(resp));
             }
-
-            if let Some(rest) = sub.strip_prefix("/bugfix/bugs/") {
-                let (bug_id, tail) = match rest.split_once('/') {
-                    Some((id, t)) => (id.to_string(), format!("/{t}")),
-                    None => (rest.to_string(), String::new()),
-                };
-
-                if method == "POST" && tail == "/diff" {
-                    drop(guard);
-                    if repo_path.is_empty() || !Path::new(&repo_path).is_dir() {
-                        return Ok(Some(ApiResponse::ok(json!({
-                            "ok": true,
-                            "totalAdditions": 0,
-                            "totalDeletions": 0,
-                            "dirtyCount": 0,
-                            "files": [],
-                        }))));
-                    }
-                    let ws = crate::bugfix::load_workspace(&tasks_dir, &task_id)?;
-                    let Some(bug) = ws.bugs.into_iter().find(|b| b.id == bug_id) else {
-                        return Ok(Some(ApiResponse::not_found("Khong tim thay bug")));
-                    };
-                    let files = bug.changed_files;
-                    let rp = PathBuf::from(&repo_path);
-                    let res = blocking(move || crate::bugfix_triage::build_bug_diff(&rp, &files)).await?;
-                    return Ok(Some(ApiResponse::ok(res)));
-                }
-
-                if method == "POST" && tail == "/revert" {
-                    if repo_path.is_empty() || !Path::new(&repo_path).is_dir() {
-                        bail!("Chua chon thu muc Repo dich cho Feature nay.");
-                    }
-                    let mode = js::trim_str(body.get("mode"));
-                    let rp = PathBuf::from(&repo_path);
-                    let res = crate::bugfix_triage::revert_single_bug(&tasks_dir, &mut task, &rp, &bug_id, &mode)?;
-                    if res.get("needsConfirm").and_then(Value::as_bool) != Some(true) {
-                        write_task(&tasks_dir, &mut task)?;
-                        if let Ok(mut gmap) = state.bugfix_graphs.lock() {
-                            gmap.remove(&task_id);
-                        }
-                        state.broadcast("task-updated", task.clone());
-                    }
-                    return Ok(Some(ApiResponse::ok(res)));
-                }
-
-                if method == "DELETE" && tail.is_empty() {
-                    let mut ws = crate::bugfix::load_workspace(&tasks_dir, &task_id)?;
-                    ws.bugs.retain(|b| b.id != bug_id);
-                    crate::bugfix::save_workspace(&tasks_dir, &task_id, &ws)?;
-                    let safe_bug = bug_id.replace(|c: char| !c.is_ascii_alphanumeric() && c != '-' && c != '_', "_");
-                    let _ = std::fs::remove_dir_all(crate::bugfix::bugfix_dir(&tasks_dir, &task_id)?.join("bugs").join(safe_bug));
-                    crate::bugfix::sync_task_bugfix_summary(&mut task, &ws);
-                    write_task(&tasks_dir, &mut task)?;
-                    if let Ok(mut gmap) = state.bugfix_graphs.lock() {
-                        gmap.remove(&task_id);
-                    }
-                    state.broadcast("task-updated", task.clone());
-                    return Ok(Some(ApiResponse::ok(json!({ "ok": true, "workspace": ws }))));
-                }
-
-                if method == "PATCH" && tail.is_empty() {
-                    let mut ws = crate::bugfix::load_workspace(&tasks_dir, &task_id)?;
-                    let Some(bug) = ws.bugs.iter_mut().find(|b| b.id == bug_id) else {
-                        return Ok(Some(ApiResponse::not_found("Khong tim thay bug")));
-                    };
-                    let mut text_changed = false;
-                    if let Some(v) = body.get("title").and_then(Value::as_str) {
-                        bug.title = v.trim().to_string();
-                    }
-                    if let Some(v) = body.get("ht").and_then(Value::as_str) {
-                        if bug.ht != v {
-                            bug.ht = v.to_string();
-                            text_changed = true;
-                        }
-                    }
-                    if let Some(v) = body.get("mm").and_then(Value::as_str) {
-                        if bug.mm != v {
-                            bug.mm = v.to_string();
-                            text_changed = true;
-                        }
-                    }
-                    if let Some(v) = body.get("category").and_then(Value::as_str) {
-                        bug.category = v.trim().to_string();
-                    }
-                    if let Some(v) = body.get("extraContext").and_then(Value::as_str) {
-                        if bug.extra_context != v {
-                            bug.extra_context = v.to_string();
-                            text_changed = true;
-                        }
-                    }
-                    if let Some(v) = body.get("linkedScreenId") {
-                        bug.linked_screen_id = v
-                            .as_str()
-                            .map(|s| s.trim().to_string())
-                            .filter(|s| !s.is_empty());
-                        text_changed = true;
-                    }
-                    if let Some(v) = body.get("latestFailNote").and_then(Value::as_str) {
-                        bug.latest_fail_note = if v.trim().is_empty() { None } else { Some(v.to_string()) };
-                    }
-                    if let Some(v) = body.get("networkSnippet").and_then(Value::as_str) {
-                        bug.network_snippet = v.to_string();
-                    }
-                    let mut cleared_trace = false;
-                    if body.get("clearTrace").and_then(Value::as_bool) == Some(true) {
-                        bug.trace = None;
-                        cleared_trace = true;
-                    }
-                    if let Some(cands_val) = body.get("candidates") {
-                        if let Ok(parsed) = serde_json::from_value::<Vec<crate::bugfix_graph::BugCandidateFile>>(cands_val.clone()) {
-                            bug.candidates = parsed;
-                        }
-                    }
-                    if let Some(pin_path) = body.get("pinFile").and_then(Value::as_str) {
-                        let clean = pin_path.trim().replace('\\', "/");
-                        if !clean.is_empty() {
-                            if let Some(existing) = bug.candidates.iter_mut().find(|c| c.rel_path == clean) {
-                                existing.pinned = true;
-                                existing.excluded = false;
-                            } else {
-                                bug.candidates.insert(
-                                    0,
-                                    crate::bugfix_graph::BugCandidateFile {
-                                        rel_path: clean,
-                                        node_id: None,
-                                        score: 100,
-                                        reasons: vec!["Ghim thủ công".into()],
-                                        matched_lines: Vec::new(),
-                                        matched_symbols: Vec::new(),
-                                        pinned: true,
-                                        excluded: false,
-                                    },
-                                );
-                            }
-                        }
-                    }
-                    if let Some(excl_path) = body.get("excludeFile").and_then(Value::as_str) {
-                        let clean = excl_path.trim().replace('\\', "/");
-                        for c in &mut bug.candidates {
-                            if c.rel_path == clean {
-                                c.excluded = true;
-                                c.pinned = false;
-                            }
-                        }
-                    }
-                    bug.updated_at = util::now_iso();
-
-                    if text_changed {
-                        if let Some(cached) = state.bugfix_graphs.lock().ok().and_then(|g| g.get(&task_id).cloned()) {
-                            crate::bugfix::relocalize_workspace_bugs(&mut ws, &cached, &task);
-                        }
-                    }
-                    crate::bugfix::save_workspace(&tasks_dir, &task_id, &ws)?;
-                    if cleared_trace {
-                        crate::bugfix::sync_task_bugfix_summary(&mut task, &ws);
-                        write_task(&tasks_dir, &mut task)?;
-                        state.broadcast("task-updated", task.clone());
-                    }
-                    if let Ok(mut gmap) = state.bugfix_graphs.lock() {
-                        gmap.remove(&task_id);
-                    }
-                    return Ok(Some(ApiResponse::ok(json!({ "ok": true, "workspace": ws }))));
-                }
-
-                if method == "POST" && tail == "/status" {
-                    let next_status = js::trim_str(body.get("status"));
-                    if !matches!(next_status.as_str(), "open" | "ready_to_test" | "done" | "failed" | "be_issue") {
-                        bail!("Trang thai bug khong hop le: {next_status}");
-                    }
-                    let mut ws = crate::bugfix::load_workspace(&tasks_dir, &task_id)?;
-                    let Some(bug) = ws.bugs.iter_mut().find(|b| b.id == bug_id) else {
-                        return Ok(Some(ApiResponse::not_found("Khong tim thay bug")));
-                    };
-                    let now = util::now_iso();
-                    bug.status = next_status.clone();
-                    bug.updated_at = now.clone();
-
-                    if next_status == "failed" {
-                        let fail_note = js::or_str(body.get("failNote"), "");
-                        if !fail_note.trim().is_empty() {
-                            bug.latest_fail_note = Some(fail_note.trim().to_string());
-                        }
-                        if let Some(imgs) = body.get("images").and_then(Value::as_array) {
-                            for img in imgs {
-                                let mime = js::or_str(img.get("mimeType"), "image/png");
-                                let b64 = js::or_str(img.get("base64"), "");
-                                let lbl = js::or_str(img.get("label"), "Fail screenshot");
-                                if !b64.trim().is_empty() {
-                                    if let Ok(att) = crate::bugfix::save_bug_attachment(&tasks_dir, &task_id, &bug.id, &mime, &b64, &lbl) {
-                                        bug.fail_attachments.push(att);
-                                    }
-                                }
-                            }
-                        }
-                        if let Some(last_att) = bug.attempts.last_mut() {
-                            last_att.outcome = "failed".into();
-                            if let Some(ref fn_txt) = bug.latest_fail_note {
-                                last_att.fail_note = fn_txt.clone();
-                            }
-                            last_att.fail_attachments = bug.fail_attachments.clone();
-                        }
-                    } else if next_status == "done" {
-                        if let Some(last_att) = bug.attempts.last_mut() {
-                            last_att.outcome = "done".into();
-                        }
-                        let inv_rule = js::trim_str(body.get("invariantRule"));
-                        let rule_to_save = if !inv_rule.is_empty() {
-                            inv_rule
-                        } else if !bug.mm.trim().is_empty() {
-                            format!("{}: {}", bug.title, js::slice_utf16(bug.mm.trim(), 140))
-                        } else {
-                            String::new()
-                        };
-                        let bid_copy = bug.id.clone();
-                        let files_copy = bug.changed_files.clone();
-                        if !rule_to_save.is_empty() && !ws.invariants.iter().any(|i| i.bug_id == bid_copy) {
-                            ws.invariants.push(crate::bugfix::BugInvariant {
-                                id: format!("inv-{}", js::base36(js::now_ms())),
-                                bug_id: bid_copy,
-                                rule: rule_to_save,
-                                files: files_copy,
-                                created_at: now,
-                            });
-                        }
-                    }
-
-                    crate::bugfix::save_workspace(&tasks_dir, &task_id, &ws)?;
-                    crate::bugfix::sync_task_bugfix_summary(&mut task, &ws);
-                    write_task(&tasks_dir, &mut task)?;
-                    if let Ok(mut gmap) = state.bugfix_graphs.lock() {
-                        gmap.remove(&task_id);
-                    }
-                    state.broadcast("task-updated", task.clone());
-                    return Ok(Some(ApiResponse::ok(json!({ "ok": true, "workspace": ws }))));
-                }
-
-                if method == "POST" && tail == "/trace" {
-                    if repo_path.is_empty() || !Path::new(&repo_path).is_dir() {
-                        bail!("Chua chon thu muc Repo dich cho Feature nay.");
-                    }
-                    let ws_check = crate::bugfix::load_workspace(&tasks_dir, &task_id)?;
-                    if !ws_check.bugs.iter().any(|b| b.id == bug_id) {
-                        return Ok(Some(ApiResponse::not_found("Khong tim thay bug")));
-                    }
-
-                    let cached = state.bugfix_graphs.lock().ok().and_then(|g| g.get(&task_id).cloned());
-                    let td = tasks_dir.clone();
-                    let t_clone = task.clone();
-                    let rp = PathBuf::from(&repo_path);
-                    let bid_clone = bug_id.clone();
-                    let (mut ws, graph, prompt, images) = blocking(move || {
-                        let (ws, graph, _) = crate::bugfix::build_full_state_response(&td, &t_clone, &rp, None, false, cached)?;
-                        let (prompt, imgs) = crate::bugfix::build_bug_trace_packet(&td, &t_clone, &rp, &ws, &graph, &bid_clone)?;
-                        Ok((ws, graph, prompt, imgs))
-                    })
-                    .await?;
-                    if let Ok(mut gmap) = state.bugfix_graphs.lock() {
-                        gmap.insert(task_id.clone(), graph);
-                    }
-
-                    let prev_status = {
-                        let Some(bug) = ws.bugs.iter_mut().find(|b| b.id == bug_id) else {
-                            return Ok(Some(ApiResponse::not_found("Khong tim thay bug")));
-                        };
-                        let prev = if bug.status == "tracing" || bug.status.trim().is_empty() {
-                            "open".to_string()
-                        } else {
-                            bug.status.clone()
-                        };
-                        bug.status = "tracing".into();
-                        bug.updated_at = util::now_iso();
-                        prev
-                    };
-                    crate::bugfix::save_workspace(&tasks_dir, &task_id, &ws)?;
-                    crate::bugfix::sync_task_bugfix_summary(&mut task, &ws);
-                    write_task(&tasks_dir, &mut task)?;
-                    state.broadcast("task-updated", task.clone());
-
-                    let mut run_opts = RunOptions::from_value(&merge(
-                        &body,
-                        &json!({
-                            "mode": "plan",
-                            "resetConversation": true,
-                            "persistConversation": false,
-                            "customPrompt": prompt,
-                        }),
-                    ));
-                    run_opts.images = images;
-
-                    let hook_td = tasks_dir.clone();
-                    let hook_bid = bug_id.clone();
-                    let hook_prev = prev_status.clone();
-                    run_opts.on_close = Some(Box::new(move |t_ref, run, st, _rid| {
-                        let run_status = js::or_str(run.get("status"), "FAILED");
-                        let resp_txt = js::or_str(run.get("responseText"), "");
-                        crate::bugfix::apply_bug_trace_result(
-                            &hook_td,
-                            t_ref,
-                            &hook_bid,
-                            &run_status,
-                            &resp_txt,
-                            &hook_prev,
-                        )?;
-                        let _ = write_task(&hook_td, t_ref);
-                        st.broadcast("task-updated", t_ref.clone());
-                        Ok(())
-                    }));
-
-                    let res = match agy::start_agy_run(&state, &mut task, run_opts) {
-                        Ok(r) => r,
-                        Err(err) => {
-                            let _ = crate::bugfix::apply_bug_trace_result(
-                                &tasks_dir,
-                                &mut task,
-                                &bug_id,
-                                "ERROR",
-                                "",
-                                &prev_status,
-                            );
-                            let _ = write_task(&tasks_dir, &mut task);
-                            state.broadcast("task-updated", task.clone());
-                            return Err(err);
-                        }
-                    };
-                    let ws_now = crate::bugfix::load_workspace(&tasks_dir, &task_id).unwrap_or(ws);
-                    return Ok(Some(ApiResponse::ok(ok_with(merge(&res, &json!({ "workspace": ws_now }))))));
-                }
-
-                if method == "POST" && tail == "/attachments" {
-                    let target = js::or_str(body.get("target"), "original");
-                    let mime = js::or_str(body.get("mimeType"), "image/png");
-                    let b64 = js::or_str(body.get("base64"), "");
-                    let lbl = js::or_str(body.get("label"), "");
-                    if b64.trim().is_empty() {
-                        bail!("Thieu du lieu anh base64.");
-                    }
-                    let mut ws = crate::bugfix::load_workspace(&tasks_dir, &task_id)?;
-                    let Some(bug) = ws.bugs.iter_mut().find(|b| b.id == bug_id) else {
-                        return Ok(Some(ApiResponse::not_found("Khong tim thay bug")));
-                    };
-                    let att = crate::bugfix::save_bug_attachment(&tasks_dir, &task_id, &bug.id, &mime, &b64, &lbl)?;
-                    if target == "fail" {
-                        bug.fail_attachments.push(att.clone());
-                    } else {
-                        bug.attachments.push(att.clone());
-                    }
-                    bug.updated_at = util::now_iso();
-                    crate::bugfix::save_workspace(&tasks_dir, &task_id, &ws)?;
-                    return Ok(Some(ApiResponse::ok(json!({ "ok": true, "attachment": att, "workspace": ws }))));
-                }
-
-                if method == "DELETE" && tail == "/attachments" {
-                    let target = js::or_str(body.get("target"), "original");
-                    let fname = js::trim_str(body.get("fileName"));
-                    let mut ws = crate::bugfix::load_workspace(&tasks_dir, &task_id)?;
-                    let Some(bug) = ws.bugs.iter_mut().find(|b| b.id == bug_id) else {
-                        return Ok(Some(ApiResponse::not_found("Khong tim thay bug")));
-                    };
-                    let mut removed_rel = None;
-                    let list = if target == "fail" { &mut bug.fail_attachments } else { &mut bug.attachments };
-                    list.retain(|a| {
-                        if a.file_name == fname {
-                            removed_rel = Some(a.rel_path.clone());
-                            false
-                        } else {
-                            true
-                        }
-                    });
-                    if let Some(rel) = removed_rel {
-                        let _ = std::fs::remove_file(task_dir(&tasks_dir, &task_id)?.join(rel));
-                    }
-                    bug.updated_at = util::now_iso();
-                    crate::bugfix::save_workspace(&tasks_dir, &task_id, &ws)?;
-                    return Ok(Some(ApiResponse::ok(json!({ "ok": true, "workspace": ws }))));
-                }
+            if let Some(resp) = crate::routes::bizflow::handle_locked(&mut ctx).await? {
+                return Ok(Some(resp));
             }
-
+            if let Some(resp) = crate::routes::live_parity::handle_locked(&mut ctx).await? {
+                return Ok(Some(resp));
+            }
+            if let Some(resp) = crate::routes::tlgp::handle_locked(&mut ctx).await? {
+                return Ok(Some(resp));
+            }
+            if let Some(resp) = crate::routes::bugfix::handle_locked(&mut ctx).await? {
+                return Ok(Some(resp));
+            }
             Ok(None)
         }
     }
@@ -4510,77 +2261,7 @@ fn open_in_file_manager(target: &Path, reveal: bool) -> Result<()> {
     }
 }
 
-/// Copy UTF-8 bytes to the system clipboard (macOS `pbcopy`, Windows PowerShell `Set-Clipboard`, Linux `wl-copy`/`xclip`).
-fn pbcopy(content: &[u8]) -> Result<()> {
-    use std::io::Write;
-
-    #[cfg(target_os = "macos")]
-    {
-        let mut child = std::process::Command::new("pbcopy")
-            .stdin(std::process::Stdio::piped())
-            .stdout(std::process::Stdio::null())
-            .stderr(std::process::Stdio::piped())
-            .spawn()?;
-        if let Some(mut stdin) = child.stdin.take() {
-            stdin.write_all(content)?;
-        }
-        let out = child.wait_with_output()?;
-        if !out.status.success() {
-            bail!("Command failed: pbcopy\n{}", String::from_utf8_lossy(&out.stderr));
-        }
-        return Ok(());
-    }
-
-    #[cfg(target_os = "windows")]
-    {
-        let mut cmd = std::process::Command::new("powershell");
-        util::no_window(&mut cmd);
-        let mut child = cmd
-            .args([
-                "-NoProfile",
-                "-NonInteractive",
-                "-Command",
-                "[Console]::InputEncoding = [System.Text.Encoding]::UTF8; Set-Clipboard -Value ([Console]::In.ReadToEnd())",
-            ])
-            .stdin(std::process::Stdio::piped())
-            .stdout(std::process::Stdio::null())
-            .stderr(std::process::Stdio::piped())
-            .spawn()?;
-        if let Some(mut stdin) = child.stdin.take() {
-            stdin.write_all(content)?;
-        }
-        let out = child.wait_with_output()?;
-        if !out.status.success() {
-            bail!("Command failed: Set-Clipboard\n{}", String::from_utf8_lossy(&out.stderr));
-        }
-        return Ok(());
-    }
-
-    #[cfg(all(unix, not(target_os = "macos")))]
-    {
-        let (bin, args): (&str, &[&str]) = if util::resolve_bin_in_path("wl-copy").is_some() {
-            ("wl-copy", &[])
-        } else {
-            ("xclip", &["-selection", "clipboard"])
-        };
-        let mut child = std::process::Command::new(bin)
-            .args(args)
-            .stdin(std::process::Stdio::piped())
-            .stdout(std::process::Stdio::null())
-            .stderr(std::process::Stdio::piped())
-            .spawn()?;
-        if let Some(mut stdin) = child.stdin.take() {
-            stdin.write_all(content)?;
-        }
-        let out = child.wait_with_output()?;
-        if !out.status.success() {
-            bail!("Command failed: {bin}\n{}", String::from_utf8_lossy(&out.stderr));
-        }
-        return Ok(());
-    }
-}
-
-fn read_history_json(path: &Path) -> Vec<Value> {
+pub(crate) fn read_history_json(path: &Path) -> Vec<Value> {
     std::fs::read_to_string(path)
         .ok()
         .and_then(|raw| serde_json::from_str::<Value>(&raw).ok())
@@ -4588,15 +2269,12 @@ fn read_history_json(path: &Path) -> Vec<Value> {
         .unwrap_or_default()
 }
 
-fn append_history_json(path: &Path, entry: Value, max_items: usize) -> Vec<Value> {
+pub(crate) fn append_history_json(path: &Path, entry: Value, max_items: usize) -> Vec<Value> {
     let mut list = read_history_json(path);
     list.insert(0, entry);
     list.truncate(max_items);
-    if let Some(parent) = path.parent() {
-        let _ = std::fs::create_dir_all(parent);
-    }
     if let Ok(text) = serde_json::to_string_pretty(&list) {
-        let _ = std::fs::write(path, text);
+        let _ = util::atomic_write_bytes(path, text.as_bytes());
     }
     list
 }
@@ -4673,184 +2351,16 @@ fn detect_repo_asset_dirs(repo_root: &Path) -> Value {
     })
 }
 
-fn probe_cmd_version(bin: &Path, args: &[&str]) -> String {
-    let mut cmd = std::process::Command::new(bin);
-    util::no_window(&mut cmd);
-    cmd.args(args)
-        .output()
-        .ok()
-        .filter(|o| o.status.success())
-        .map(|o| {
-            String::from_utf8_lossy(&o.stdout)
-                .lines()
-                .next()
-                .unwrap_or("")
-                .trim()
-                .to_string()
-        })
-        .unwrap_or_default()
+fn apply_default_settings_to_task(task: &mut Value, s: &crate::state::AppSettings) {
+    let o = obj_mut(task);
+    o.insert("autoApprove".into(), json!(s.default_auto_approve));
+    let def_model = s.default_model.trim();
+    if !def_model.is_empty() {
+        o.insert("model".into(), json!(def_model));
+    }
+    let def_effort = s.default_effort.trim();
+    if !def_effort.is_empty() {
+        o.insert("effort".into(), json!(def_effort));
+    }
 }
 
-fn run_environment_health_check(
-    settings: &crate::state::AppSettings,
-    eff_repo: &Path,
-    bridge_online: bool,
-    bridge_port: u16,
-    bridge_error: &str,
-) -> Value {
-    let mut checks: Vec<Value> = Vec::new();
-
-    // 1. Default Repo
-    let home = dirs::home_dir();
-    let repo_ok = !eff_repo.as_os_str().is_empty()
-        && eff_repo.is_dir()
-        && home.as_deref() != Some(eff_repo);
-    let repo_has_git = repo_ok && eff_repo.join(".git").exists();
-    checks.push(json!({
-        "id": "repo",
-        "label": "Thư mục Repo mặc định",
-        "status": if repo_has_git { "ok" } else if repo_ok { "warn" } else { "missing" },
-        "detail": if repo_ok { path_str(eff_repo) } else { "Chưa chọn thư mục dự án".into() },
-        "hint": if repo_has_git {
-            "Sẵn sàng cho Figma SVG Export, Đóng gói VDI và TLGP"
-        } else if repo_ok {
-            "Thư mục tồn tại nhưng không có .git"
-        } else {
-            "Bấm 'Chọn Repo…' bên trên để trỏ vào thư mục mã nguồn dự án"
-        },
-    }));
-
-    // 2. Figma Bridge
-    checks.push(json!({
-        "id": "bridge",
-        "label": format!("Figma Plugin Bridge (:{bridge_port})"),
-        "status": if bridge_online { "ok" } else { "missing" },
-        "detail": if bridge_online { format!("http://127.0.0.1:{bridge_port}") } else { bridge_error.to_string() },
-        "hint": if bridge_online {
-            "Figma Desktop plugin có thể kết nối trực tiếp"
-        } else {
-            "Đóng bản Kounter khác đang chạy hoặc đổi biến PORT"
-        },
-    }));
-
-    // 3. Git
-    let git_bin = util::resolve_bin_in_path("git");
-    checks.push(json!({
-        "id": "git",
-        "label": "Git CLI",
-        "status": if git_bin.is_some() { "ok" } else { "missing" },
-        "detail": git_bin.as_ref().map(|p| format!("{} ({})", probe_cmd_version(p, &["--version"]), path_str(p))).unwrap_or_else(|| "Không tìm thấy git".into()),
-        "hint": if git_bin.is_some() { "Dùng cho Đóng gói VDI và nhánh TLGP" } else { "Cài đặt Xcode Command Line Tools: xcode-select --install" },
-    }));
-
-    // 4. Node.js
-    let node_bin = util::resolve_bin_in_path("node");
-    checks.push(json!({
-        "id": "node",
-        "label": "Node.js",
-        "status": if node_bin.is_some() { "ok" } else { "warn" },
-        "detail": node_bin.as_ref().map(|p| format!("{} ({})", probe_cmd_version(p, &["-v"]), path_str(p))).unwrap_or_else(|| "Không tìm thấy node".into()),
-        "hint": if node_bin.is_some() { "Sẵn sàng cho VDI self-test và chụp ảnh live" } else { "Cần Node.js (>=18) nếu dùng tính năng đóng gói VDI" },
-    }));
-
-    // 5. AI Coding Agent CLI (Multi-Agent: agy / claude / codex / gemini / custom)
-    let detected_agents = util::discover_all_agents(&settings.agy_bin);
-    let active_agent = util::resolve_active_agent(&settings.agent_provider, &settings.agy_bin);
-    let detected_names = detected_agents
-        .iter()
-        .map(|a| a.provider)
-        .collect::<Vec<_>>()
-        .join(", ");
-    checks.push(json!({
-        "id": "agy",
-        "label": "AI Agent CLI (agy / claude / codex / gemini)",
-        "status": if active_agent.is_some() { "ok" } else { "warn" },
-        "detail": match &active_agent {
-            Some((prov, p)) => {
-                if detected_agents.len() > 1 {
-                    format!("Đang dùng `{prov}` ({}) · Phát hiện: {detected_names}", path_str(p))
-                } else {
-                    format!("Đang dùng `{prov}` ({})", path_str(p))
-                }
-            }
-            None => "Chưa phát hiện Agent CLI nào (agy / claude / codex / gemini)".into(),
-        },
-        "hint": if active_agent.is_some() {
-            "Sẵn sàng kết nối trực tiếp với Antigravity / AI Agent CLI cho Figma → Code & TLGP"
-        } else {
-            "Cài agy / claude / codex / gemini hoặc dùng nút 'Copy Context cho Antigravity' để gửi sang Antigravity Chat"
-        },
-    }));
-
-    // 5b. Google Chrome / Chromium (for headless Live DOM Capture in TLGP)
-    let chrome_bin = util::discover_chrome_bin();
-    checks.push(json!({
-        "id": "chrome",
-        "label": "Chrome / Chromium (Live DOM Capture TLGP)",
-        "status": if chrome_bin.is_some() { "ok" } else { "warn" },
-        "detail": chrome_bin.as_ref().map(|p| path_str(p)).unwrap_or_else(|| "Không tìm thấy Chrome/Chromium".into()),
-        "hint": if chrome_bin.is_some() {
-            "Sẵn sàng chụp màn hình thật & đo tọa độ DOM tự động cho TLGP"
-        } else {
-            "Tùy chọn — cài Google Chrome để bật chụp Live App tự động (không có vẫn dùng được ảnh Figma / upload)"
-        },
-    }));
-
-    // 6. Python + python-docx + Pillow (for TLGP standalone engine)
-    let docx_py = crate::tlgp::resolve_docx_python();
-    let any_py = if !docx_py.is_empty() {
-        Some(PathBuf::from(&docx_py))
-    } else {
-        util::resolve_bin_in_path("python3")
-    };
-    checks.push(json!({
-        "id": "python",
-        "label": "Python TLGP (python-docx + Pillow)",
-        "status": if !docx_py.is_empty() { "ok" } else if any_py.is_some() { "warn" } else { "missing" },
-        "detail": if !docx_py.is_empty() {
-            docx_py.clone()
-        } else if let Some(ref p) = any_py {
-            format!("{} (thiếu python-docx hoặc Pillow)", path_str(p))
-        } else {
-            "Không tìm thấy python3".into()
-        },
-        "hint": if !docx_py.is_empty() {
-            "Xuất ảnh đánh số & file Word .docx hoạt động độc lập, không cần ~/tlgp-tools"
-        } else {
-            "Chạy: python3 -m pip install python-docx Pillow (chỉ cần khi xuất Word .docx TLGP)"
-        },
-    }));
-
-    // 7. Google Docs CLI
-    let gdocs = crate::tlgp_gdocs::get_gdocs_status();
-    let gdocs_auth = gdocs.get("gdocsAuthenticated").and_then(Value::as_bool).unwrap_or(false);
-    let gdocs_ready = gdocs.get("gdocsCliReady").and_then(Value::as_bool).unwrap_or(false);
-    checks.push(json!({
-        "id": "gdocs",
-        "label": "Google Docs CLI (gdocs)",
-        "status": if gdocs_auth { "ok" } else { "warn" },
-        "detail": if gdocs_auth {
-            let acc = gdocs.get("gdocsAccount").and_then(Value::as_str).unwrap_or("");
-            if acc.is_empty() { "Đã đăng nhập".into() } else { format!("Đã đăng nhập ({acc})") }
-        } else if gdocs_ready {
-            "Đã cài nhưng chưa đăng nhập".into()
-        } else {
-            "Chưa cài (tùy chọn)".into()
-        },
-        "hint": if gdocs_auth {
-            "Có thể đẩy TLGP trực tiếp lên Google Docs"
-        } else {
-            "Tùy chọn — chỉ cần nếu muốn đẩy TLGP thẳng lên Google Docs"
-        },
-    }));
-
-    let ready_count = checks.iter().filter(|c| c["status"] == "ok").count();
-    let missing_count = checks.iter().filter(|c| c["status"] == "missing").count();
-    json!({
-        "ok": true,
-        "readyCount": ready_count,
-        "totalCount": checks.len(),
-        "missingCount": missing_count,
-        "checks": checks,
-    })
-}

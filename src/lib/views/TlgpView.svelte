@@ -39,8 +39,10 @@
   } from '@lucide/svelte';
   import { untrack } from 'svelte';
   import { api, taskFileUrl } from '../api';
-  import TlgpAnnotatorCanvas from '../components/TlgpAnnotatorCanvas.svelte';
+  import TlgpAdvancedPanel from '../components/tlgp/TlgpAdvancedPanel.svelte';
+  import TlgpAnnotatorTab from '../components/tlgp/TlgpAnnotatorTab.svelte';
   import TlgpFilesPanel from '../components/TlgpFilesPanel.svelte';
+  import TlgpGdocsPanel from '../components/tlgp/TlgpGdocsPanel.svelte';
   import Badge from '../components/ui/Badge.svelte';
   import Button from '../components/ui/Button.svelte';
   import EmptyState from '../components/ui/EmptyState.svelte';
@@ -157,6 +159,7 @@
   let pendingWsTaskId: string | null = null;
   let pendingWsItemId: string | null = null;
   let pendingWsSnapshot: TlgpWorkspace | null = null;
+  let inFlightWsSave: Promise<void> | null = null;
   let renderDirty = $state(false);
 
   function emptyCfg(): TlgpConfig {
@@ -266,45 +269,59 @@
       clearTimeout(wsSaveTimer);
       wsSaveTimer = null;
     }
-    if (pendingWsTaskId && pendingWsItemId && pendingWsSnapshot) {
+    if (inFlightWsSave) {
+      await inFlightWsSave.catch(() => {});
+    }
+    while (pendingWsTaskId && pendingWsItemId && pendingWsSnapshot) {
       const targetTaskId = pendingWsTaskId;
       const id = pendingWsItemId;
       const snap = pendingWsSnapshot;
       pendingWsTaskId = null;
       pendingWsItemId = null;
       pendingWsSnapshot = null;
-      try {
-        const res = await api<{ ok: boolean; items?: TlgpMediaItem[] }>(`/api/tasks/${targetTaskId}/tlgp-workspace`, {
-          method: 'PUT',
-          body: { screenId: id, workspace: snap },
-        });
-        // Only apply response items if the user is still viewing the same task
-        if (res.items && targetTaskId === taskId) mediaItems = res.items;
-      } catch (err) {
-        toasts.error(errMessage(err));
-      }
+      let savePromise!: Promise<void>;
+      savePromise = (async () => {
+        try {
+          const res = await api<{ ok: boolean; items?: TlgpMediaItem[] }>(`/api/tasks/${targetTaskId}/tlgp-workspace`, {
+            method: 'PUT',
+            body: { screenId: id, workspace: snap },
+          });
+          // Only apply response items if the user is still viewing the same task
+          if (res.items && targetTaskId === taskId) mediaItems = res.items;
+        } catch (err) {
+          toasts.error(errMessage(err));
+        } finally {
+          if (inFlightWsSave === savePromise) inFlightWsSave = null;
+        }
+      })();
+      inFlightWsSave = savePromise;
+      await savePromise;
     }
   }
 
   async function refreshBranchScopes(): Promise<void> {
+    const reqTaskId = taskId;
     loadingScopes = true;
     try {
       const qs = new URLSearchParams();
       qs.set('base', (cfg.diffBase ?? 'master').trim() || 'master');
       if ((cfg.targetBranch ?? '').trim()) qs.set('target', (cfg.targetBranch ?? '').trim());
-      branchScopes = await api<TlgpBranchScopesResponse>(`/api/tasks/${taskId}/tlgp-branch-scopes?${qs.toString()}`);
+      const res = await api<TlgpBranchScopesResponse>(`/api/tasks/${reqTaskId}/tlgp-branch-scopes?${qs.toString()}`);
+      if (reqTaskId === taskId) branchScopes = res;
     } catch {
-      branchScopes = null;
+      if (reqTaskId === taskId) branchScopes = null;
     } finally {
-      loadingScopes = false;
+      if (reqTaskId === taskId) loadingScopes = false;
     }
   }
 
   async function refreshInfo(): Promise<void> {
+    const reqTaskId = taskId;
     infoLoading = true;
     infoError = null;
     try {
-      const data = await api<TlgpInfoResponse>(`/api/tasks/${taskId}/tlgp-info`);
+      const data = await api<TlgpInfoResponse>(`/api/tasks/${reqTaskId}/tlgp-info`);
+      if (reqTaskId !== taskId) return;
       status = data.status ?? null;
       git = data.git ?? { currentBranch: '', branches: [] };
       files = data.files ?? [];
@@ -312,10 +329,11 @@
       if (data.history) tlgpHistory = data.history;
       void refreshBranchScopes();
     } catch (err) {
+      if (reqTaskId !== taskId) return;
       infoError = errMessage(err);
       toasts.error(infoError);
     } finally {
-      infoLoading = false;
+      if (reqTaskId === taskId) infoLoading = false;
     }
   }
 
@@ -783,18 +801,25 @@
     }
   }
 
-  async function pushToGdocsInstant(): Promise<void> {
+  async function pushToGdocsInstant(allowOverwriteComments = false): Promise<void> {
     const url = cfg.targetDocUrl.trim();
     if (!url) {
       toasts.error('Hãy nhập Link hoặc DOC_ID Google Docs đích trước khi đẩy.');
       return;
     }
     const mode = cfg.gdocsInsertMode ?? 'upsert_module';
-    const existingMods = gdocsInspect?.existingModules ?? [];
-    if (mode === 'replace_section' && existingMods.length > 0) {
-      const okReplace = window.confirm(
-        `Chế độ "Thay Mục ${cfg.sectionPrefix || '1.4'}" sẽ XÓA toàn bộ ${existingMods.length} phân hệ đang có (${existingMods.join(', ')}).\n\nNên dùng chế độ "Chèn / cập nhật Phân hệ" để giữ nguyên phân hệ của đồng nghiệp.\nBạn vẫn chắc chắn muốn thay toàn bộ mục ${cfg.sectionPrefix || '1.4'}?`,
-      );
+    if (mode === 'replace_section' && !allowOverwriteComments) {
+      const existingMods = gdocsInspect?.existingModules ?? [];
+      const modSummary =
+        existingMods.length > 0
+          ? `toàn bộ ${existingMods.length} phân hệ đang có (${existingMods.join(', ')})`
+          : `toàn bộ nội dung bên dưới Mục ${cfg.sectionPrefix || '1.4'} (bao gồm mọi phân hệ đồng nghiệp đã đẩy trước đó)`;
+      const okReplace = await ui.confirm({
+        title: `Thay toàn bộ Mục ${cfg.sectionPrefix || '1.4'}?`,
+        message: `Chế độ "Thay Mục ${cfg.sectionPrefix || '1.4'}" sẽ XÓA ${modSummary}.\n\nNên dùng chế độ "Chèn / cập nhật Phân hệ" để giữ nguyên phân hệ của đồng nghiệp. Bạn vẫn chắc chắn muốn thay toàn bộ?`,
+        confirmLabel: `Thay Mục ${cfg.sectionPrefix || '1.4'}`,
+        danger: true,
+      });
       if (!okReplace) return;
     }
     pushingGdocs = true;
@@ -810,6 +835,7 @@
           insertMode: mode,
           createBackup: cfg.gdocsCreateBackup === true,
           numberHeadings: cfg.numberHeadings === true,
+          allowOverwriteComments,
           scope: effectiveScope,
           autoFillDefaults: true,
         },
@@ -825,7 +851,21 @@
       );
       void refreshInfo();
     } catch (err) {
-      toasts.error(errMessage(err));
+      const msg = errMessage(err);
+      if (!allowOverwriteComments && (msg.includes('bình luận chưa đóng') || msg.toLowerCase().includes('open comment'))) {
+        pushingGdocs = false;
+        const okOverride = await ui.confirm({
+          title: 'Phát hiện comment đang mở trên Google Docs',
+          message: `${msg}\n\nBạn có muốn cho phép ghi đè lên vùng chứa bình luận chưa đóng này và đẩy lại ngay không?`,
+          confirmLabel: 'Cho phép ghi đè & Đẩy lại',
+          danger: true,
+        });
+        if (okOverride) {
+          await pushToGdocsInstant(true);
+        }
+        return;
+      }
+      toasts.error(msg);
     } finally {
       pushingGdocs = false;
     }
@@ -960,6 +1000,10 @@
         branchScopes = null;
         gdocsInspect = null;
         lastGdocsPush = null;
+        files = [];
+        autoAnnotated = [];
+        tlgpHistory = [];
+        infoError = null;
       }
       if (
         doneEvt &&
@@ -1704,34 +1748,34 @@
                       </div>
                     {/each}
                   </div>
-
-                  {#if mediaItems.length > 1}
-                    <div class="grid grid-cols-2 gap-0.5 rounded-[4px] border border-line bg-surface p-0.5 text-[10.5px]" role="group" aria-label="Phạm vi xuất">
-                      <button
-                        type="button"
-                        aria-pressed={exportScope === 'all'}
-                        onclick={() => (exportScope = 'all')}
-                        class={cx(
-                          'rounded-[3px] px-2 py-1 font-medium whitespace-nowrap transition-colors',
-                          exportScope === 'all' ? 'bg-surface-2 text-fg-strong' : 'text-muted hover:text-fg-strong',
-                        )}
-                      >
-                        Gộp tất cả ({mediaItems.length})
-                      </button>
-                      <button
-                        type="button"
-                        aria-pressed={exportScope === 'single'}
-                        onclick={() => (exportScope = 'single')}
-                        class={cx(
-                          'rounded-[3px] px-2 py-1 font-medium whitespace-nowrap transition-colors',
-                          exportScope === 'single' ? 'bg-surface-2 text-fg-strong' : 'text-muted hover:text-fg-strong',
-                        )}
-                      >
-                        Chỉ ảnh đang chọn
-                      </button>
-                    </div>
-                  {/if}
                 {/if}
+              </div>
+            {/if}
+
+            {#if mediaItems.length > 1}
+              <div class="grid grid-cols-2 gap-0.5 rounded-[4px] border border-line bg-surface p-0.5 text-[10.5px]" role="group" aria-label="Phạm vi xuất">
+                <button
+                  type="button"
+                  aria-pressed={exportScope === 'all'}
+                  onclick={() => (exportScope = 'all')}
+                  class={cx(
+                    'rounded-[3px] px-2 py-1 font-medium whitespace-nowrap transition-colors',
+                    exportScope === 'all' ? 'bg-surface-2 text-fg-strong' : 'text-muted hover:text-fg-strong',
+                  )}
+                >
+                  Gộp tất cả ({mediaItems.length})
+                </button>
+                <button
+                  type="button"
+                  aria-pressed={exportScope === 'single'}
+                  onclick={() => (exportScope = 'single')}
+                  class={cx(
+                    'rounded-[3px] px-2 py-1 font-medium whitespace-nowrap transition-colors',
+                    exportScope === 'single' ? 'bg-surface-2 text-fg-strong' : 'text-muted hover:text-fg-strong',
+                  )}
+                >
+                  Chỉ ảnh đang chọn
+                </button>
               </div>
             {/if}
 
@@ -1752,364 +1796,42 @@
           </div>
 
           <!-- Collapsible 1: Google Docs -->
-          <details class="group">
-            <summary class="flex cursor-pointer list-none items-center justify-between gap-2 px-3.5 py-2.5 text-[11.5px] font-medium text-fg select-none hover:bg-surface/50 hover:text-fg-strong">
-              <span class="flex items-center gap-1.5">
-                <Globe size={12} aria-hidden="true" class="text-muted" />
-                Google Docs
-              </span>
-              <span class="flex items-center gap-1.5">
-                <Badge tone={gdocsBadgeTone()}>{status?.gdocsAuthenticated ? 'Đã nối' : 'Chưa nối'}</Badge>
-                <ChevronDown size={12.5} aria-hidden="true" class="text-muted transition-transform group-open:rotate-180" />
-              </span>
-            </summary>
-
-            <div class="flex flex-col gap-2.5 border-t border-line bg-surface/35 px-3.5 py-3">
-              <div class="flex items-center gap-1.5">
-                <Input
-                  mono
-                  inputSize="sm"
-                  bind:value={cfg.targetDocUrl}
-                  onchange={saveCfg}
-                  placeholder="https://docs.google.com/document/d/<DOC_ID>/edit"
-                />
-                {#if status?.gdocsAuthenticated}
-                  <Button size="xs" variant="ghost" icon={LogOut} loading={authLoading} onclick={logoutGdocs}>
-                    Đổi TK
-                  </Button>
-                {:else}
-                  <Button size="xs" variant="soft" icon={LogIn} loading={authLoading} onclick={loginGdocs}>
-                    Đăng nhập
-                  </Button>
-                {/if}
-              </div>
-
-              {#if cfg.targetDocUrl.trim()}
-                <div class="grid grid-cols-1 gap-2 sm:grid-cols-2">
-                  <Field label="Tab đích">
-                    {#if gdocsInspect && gdocsInspect.tabs.length > 0}
-                      <Select
-                        inputSize="md"
-                        class="w-full"
-                        ariaLabel="Tab đích"
-                        options={gdocsTabOptions}
-                        bind:value={cfg.targetTabId}
-                        onvaluechange={() => saveCfg()}
-                      />
-                    {:else}
-                      <Input mono inputSize="sm" bind:value={cfg.targetTabId} onchange={saveCfg} placeholder="Mặc định" />
-                    {/if}
-                  </Field>
-
-                  <Field label={`Ghi Mục ${cfg.sectionPrefix || '1.4'}`}>
-                    <Select
-                      inputSize="md"
-                      class="w-full"
-                      minMenuWidth={280}
-                      ariaLabel={`Ghi Mục ${cfg.sectionPrefix || '1.4'}`}
-                      options={gdocsInsertModeOptions}
-                      bind:value={cfg.gdocsInsertMode}
-                      onvaluechange={() => saveCfg()}
-                    />
-                  </Field>
-                </div>
-
-                <label class="flex cursor-pointer items-center gap-2 text-[11px] text-muted select-none">
-                  <input
-                    type="checkbox"
-                    bind:checked={cfg.numberHeadings}
-                    onchange={saveCfg}
-                    class="h-3.5 w-3.5 accent-fg-strong"
-                  />
-                  Gắn cứng số chỉ mục (tắt để Google Docs tự đánh số)
-                </label>
-
-                <label class="flex cursor-pointer items-center gap-2 text-[11px] text-muted select-none">
-                  <input
-                    type="checkbox"
-                    bind:checked={cfg.gdocsCreateBackup}
-                    onchange={saveCfg}
-                    class="h-3.5 w-3.5 accent-fg-strong"
-                  />
-                  Tạo bản sao dự phòng trên Drive trước khi ghi
-                </label>
-
-                <div class="flex items-center gap-1.5">
-                  <Button size="xs" variant="ghost" icon={Search} loading={inspectingGdocs} onclick={inspectTargetDoc}>
-                    Kiểm tra Doc
-                  </Button>
-                  <Button size="xs" variant="soft" icon={Globe} loading={pushingGdocs} onclick={pushToGdocsInstant}>
-                    Đẩy Google Docs ngay
-                  </Button>
-                </div>
-              {/if}
-
-              {#if ui.gdocsAuthUrl && !status?.gdocsAuthenticated}
-                <div class="flex flex-wrap items-center justify-between gap-2 rounded-[4px] border border-line-strong bg-surface p-2 text-[11px] text-fg">
-                  <span>Đang chờ OAuth trên trình duyệt (3 phút)…</span>
-                  <div class="flex items-center gap-1.5">
-                    <button
-                      type="button"
-                      onclick={() => void openExternal(ui.gdocsAuthUrl)}
-                      class="inline-flex items-center gap-1 rounded-[4px] border border-line bg-bg px-2 py-0.5 font-medium text-fg-strong hover:bg-surface-2"
-                    >
-                      Mở <ExternalLink size={10.5} />
-                    </button>
-                    <button
-                      type="button"
-                      onclick={() => {
-                        void copyText(ui.gdocsAuthUrl);
-                        toasts.show('Đã copy link đăng nhập Google Docs.');
-                      }}
-                      class="inline-flex items-center gap-1 rounded-[4px] border border-line bg-bg px-2 py-0.5 text-muted hover:text-fg-strong"
-                    >
-                      <ClipboardCopy size={10.5} /> Copy
-                    </button>
-                  </div>
-                </div>
-              {/if}
-
-              {#if status?.gdocsAuthError && !status?.gdocsAuthenticated}
-                <ErrorBanner compact error={status.gdocsAuthError} area="Google Docs TLGP" onretry={loginGdocs} />
-              {/if}
-
-              {#if gdocsInspect}
-                <div class="flex flex-col gap-1 rounded-[4px] border border-line bg-bg px-2.5 py-2 text-[11px]">
-                  <div class="flex items-center justify-between gap-2 font-medium text-fg-strong">
-                    <span class="truncate">{gdocsInspect.title || gdocsInspect.docId}</span>
-                    <button
-                      type="button"
-                      onclick={() => void openExternal(gdocsInspect?.webUrl || cfg.targetDocUrl)}
-                      class="inline-flex shrink-0 items-center gap-1 text-muted hover:text-fg-strong hover:underline"
-                    >
-                      Mở <ExternalLink size={10.5} />
-                    </button>
-                  </div>
-                  {#if gdocsInspect.detectedAnchor && gdocsInspect.detectedStopHeading}
-                    <p class="text-[10.5px] text-success">
-                      Chèn sau “{gdocsInspect.detectedAnchor}” · trước “{gdocsInspect.detectedStopHeading}”
-                    </p>
-                  {:else if gdocsInspect.detectedAnchor}
-                    <p class="text-[10.5px] text-muted">Mục gốc: “{gdocsInspect.detectedAnchor}”</p>
-                  {/if}
-                  {#if gdocsInspect.existingModules && gdocsInspect.existingModules.length > 0}
-                    <p class="text-[10.5px] text-muted">Phân hệ hiện có: {gdocsInspect.existingModules.join(', ')}</p>
-                  {/if}
-                  {#if gdocsInspect.openCommentsCount && gdocsInspect.openCommentsCount > 0}
-                    <p class="text-[10.5px] text-warning">
-                      Có {gdocsInspect.openCommentsCount} comment đang mở (sẽ tự dừng nếu vùng ghi đè có comment).
-                    </p>
-                  {/if}
-                  {#if gdocsInspect.activeLockHolder}
-                    <p class="rounded-[4px] border border-line bg-surface px-2 py-1 text-[10.5px] text-fg">
-                      {gdocsInspect.activeLockHolder} đang đẩy TLGP — Kounter sẽ tự xếp hàng chờ.
-                    </p>
-                  {/if}
-                  {#if gdocsInspect.isOfficeFile}
-                    <p class="rounded-[4px] border border-warning/40 bg-warning-soft px-2 py-1 text-[10.5px] leading-snug text-warning">
-                      {gdocsInspect.officeWarning || 'File đích là .docx/Office. Hãy chuyển sang Google Tài liệu rồi dán link mới.'}
-                    </p>
-                  {/if}
-                </div>
-              {/if}
-
-              {#if lastGdocsPush}
-                <div class="flex flex-col gap-1 rounded-[4px] border border-success/35 bg-success-soft px-2.5 py-1.5 text-[11px]">
-                  <div class="flex items-center justify-between gap-2">
-                    <span class="flex items-center gap-1.5 font-medium text-success">
-                      <CheckCircle2 size={12} aria-hidden="true" />
-                      Đã đẩy {lastGdocsPush.sectionCount ?? 0} mục · {lastGdocsPush.uploadedImages ?? 0} ảnh
-                    </span>
-                    <button
-                      type="button"
-                      onclick={() => void openExternal(lastGdocsPush?.webUrl || cfg.targetDocUrl)}
-                      class="inline-flex shrink-0 items-center gap-1 font-medium text-success hover:underline"
-                    >
-                      Xem <ExternalLink size={10.5} />
-                    </button>
-                  </div>
-                  {#if lastGdocsPush.backupWebUrl}
-                    <button
-                      type="button"
-                      onclick={() => void openExternal(lastGdocsPush?.backupWebUrl || '')}
-                      class="self-start text-[10.5px] text-success/85 hover:underline"
-                    >
-                      Mở bản sao dự phòng ↗
-                    </button>
-                  {/if}
-                </div>
-              {/if}
-            </div>
-          </details>
+          <TlgpGdocsPanel
+            bind:cfg
+            {status}
+            {authLoading}
+            {inspectingGdocs}
+            {pushingGdocs}
+            {gdocsInspect}
+            {lastGdocsPush}
+            {gdocsTabOptions}
+            {gdocsInsertModeOptions}
+            badgeTone={gdocsBadgeTone()}
+            onsavecfg={saveCfg}
+            onlogin={loginGdocs}
+            onlogout={logoutGdocs}
+            oninspect={inspectTargetDoc}
+            onpush={pushToGdocsInstant}
+          />
 
           <!-- Collapsible 2: Advanced Options -->
-          <details class="group">
-            <summary class="flex cursor-pointer list-none items-center justify-between gap-2 px-3.5 py-2.5 text-[11.5px] font-medium text-fg select-none hover:bg-surface/50 hover:text-fg-strong">
-              <span>Tùy chọn nâng cao</span>
-              <span class="flex items-center gap-1.5 text-[10.5px] text-muted">
-                <span>{cfg.fastMode !== false ? 'Nhanh' : 'Chuyên sâu'}</span>
-                <ChevronDown size={12.5} aria-hidden="true" class="transition-transform group-open:rotate-180" />
-              </span>
-            </summary>
-
-            <div class="flex flex-col gap-2.5 border-t border-line bg-surface/35 px-3.5 py-3">
-              <Field label="Mức phân tích AI">
-                <div class="grid grid-cols-2 gap-0.5 rounded-[4px] border border-line bg-bg p-0.5" role="group" aria-label="Mức độ phân tích">
-                  <button
-                    type="button"
-                    aria-pressed={cfg.fastMode !== false}
-                    onclick={() => {
-                      cfg.fastMode = true;
-                      saveCfg();
-                    }}
-                    class={cx(
-                      'inline-flex h-7 items-center justify-center gap-1 rounded-[3px] px-2 text-[11px] font-medium whitespace-nowrap transition-colors',
-                      cfg.fastMode !== false ? 'bg-fg-strong text-bg' : 'text-muted hover:text-fg-strong',
-                    )}
-                  >
-                    Nhanh (Khuyên dùng)
-                  </button>
-                  <button
-                    type="button"
-                    aria-pressed={cfg.fastMode === false}
-                    onclick={() => {
-                      cfg.fastMode = false;
-                      saveCfg();
-                    }}
-                    class={cx(
-                      'inline-flex h-7 items-center justify-center gap-1 rounded-[3px] px-2 text-[11px] font-medium whitespace-nowrap transition-colors',
-                      cfg.fastMode === false ? 'bg-fg-strong text-bg' : 'text-muted hover:text-fg-strong',
-                    )}
-                  >
-                    <Cpu size={11} aria-hidden="true" />
-                    Chuyên sâu
-                  </button>
-                </div>
-              </Field>
-
-              <Field label="Đường dẫn thư mục màn hình (phân tách dấu phẩy)">
-                <Input
-                  mono
-                  inputSize="sm"
-                  bind:value={cfg.diffScope}
-                  title={cfg.diffScope || 'Có thể chọn nhiều đường dẫn, phân tách bằng dấu phẩy'}
-                  onchange={saveCfg}
-                  placeholder="VD: src/app/features/a, src/app/features/b"
-                />
-              </Field>
-
-              <Field label="Tiêu đề Mục (Heading 2)">
-                <Input inputSize="sm" bind:value={cfg.sectionTitle} onchange={saveCfg} placeholder="VD: Chi tiết các chức năng yêu cầu" />
-              </Field>
-
-              <Field label="File .docx / Thư mục xuất">
-                {#snippet actions()}
-                  {#if hasNativeDialogs}
-                    <Button size="xs" variant="ghost" icon={FileOutput} onclick={pickDocx}>.docx…</Button>
-                    <Button size="xs" variant="ghost" icon={FolderOpen} onclick={pickOutDir}>Thư mục…</Button>
-                  {/if}
-                {/snippet}
-                <Input mono inputSize="sm" bind:value={cfg.outputPath} onchange={saveCfg} placeholder="Mặc định: tasks/<feature>/tlgp/..." />
-              </Field>
-
-              {#if isLiveCapture}
-                <Field label="Ghi chú login / trạng thái Live App">
-                  <Input
-                    inputSize="sm"
-                    bind:value={cfg.liveLoginHint}
-                    onchange={saveCfg}
-                    placeholder="VD: mở cả bộ lọc, cài đặt cột & modal"
-                  />
-                </Field>
-              {/if}
-
-              <Field label="Nhánh Git bổ sung (khi gộp nhiều nhánh)">
-                {#snippet actions()}
-                  <div class="flex items-center gap-1">
-                    {#if branchList.length > 0}
-                      <button
-                        type="button"
-                        onclick={clearBranches}
-                        class="px-1 text-[10.5px] text-muted hover:text-danger hover:underline"
-                      >
-                        Xoá hết
-                      </button>
-                    {/if}
-                    <Button size="xs" variant="ghost" icon={Plus} onclick={useCurrentBranch}>Branch hiện tại</Button>
-                  </div>
-                {/snippet}
-                <Textarea mono rows={2} bind:value={cfg.branches} onchange={saveCfg} placeholder="VD: feat/employee-management" />
-                {#if branchList.some((b) => !git.branches.includes(b))}
-                  <div class="flex flex-wrap gap-1">
-                    {#each branchList.filter((b) => !git.branches.includes(b)) as customBr (customBr)}
-                      <button
-                        type="button"
-                        onclick={() => removeBranch(customBr)}
-                        title={`Gỡ nhánh ${customBr}`}
-                        class="inline-flex h-5.5 items-center gap-1 rounded-[4px] border border-line-strong bg-fg-strong px-2 font-mono text-[10px] text-bg transition-colors hover:opacity-85"
-                      >
-                        <GitBranch size={9.5} aria-hidden="true" />
-                        <span>{customBr}</span>
-                        <X size={9.5} class="shrink-0 opacity-85" aria-hidden="true" />
-                      </button>
-                    {/each}
-                  </div>
-                {/if}
-                {#if git.branches.length > 0}
-                  <div class="flex max-h-[60px] flex-wrap gap-1 overflow-auto">
-                    {#each git.branches as br (br)}
-                      {@const added = branchList.includes(br)}
-                      <button
-                        type="button"
-                        onclick={() => toggleBranch(br)}
-                        title={added ? `Bấm để gỡ nhánh ${br}` : `Bấm để thêm nhánh ${br}`}
-                        class={cx(
-                          'inline-flex h-5.5 items-center gap-1 rounded-[4px] border px-2 font-mono text-[10px] transition-colors',
-                          added ? 'border-line-strong bg-fg-strong text-bg' : 'border-line bg-bg text-muted hover:text-fg-strong',
-                        )}
-                      >
-                        <GitBranch size={9.5} aria-hidden="true" />
-                        <span>{br === git.currentBranch ? `* ${br}` : br}</span>
-                        {#if added}
-                          <X size={9.5} class="shrink-0 opacity-85" aria-hidden="true" />
-                        {/if}
-                      </button>
-                    {/each}
-                  </div>
-                {/if}
-              </Field>
-
-              <Field label="TLGP kỳ trước / tài liệu tham khảo">
-                <Input inputSize="sm" bind:value={cfg.prevDocRef} onchange={saveCfg} placeholder="Link hoặc đường dẫn TLGP kỳ trước" />
-              </Field>
-
-              <Field label="Ghi chú thêm cho Agent">
-                <Textarea rows={2} bind:value={cfg.extraNote} onchange={saveCfg} placeholder="VD: Tập trung các rule validate và luồng tương tác chính…" />
-              </Field>
-
-              <div class="grid grid-cols-2 gap-1.5 border-t border-line pt-2.5">
-                <Button
-                  size="xs"
-                  variant="soft"
-                  icon={FileOutput}
-                  loading={compilingDocx}
-                  title="Xuất ngay .docx từ khung đã vẽ / Figma IR không cần gọi Agent"
-                  onclick={compileDocxInstant}
-                >
-                  Xuất nhanh .docx
-                </Button>
-                <Button
-                  size="xs"
-                  variant="ghost"
-                  icon={NotebookPen}
-                  disabled={running}
-                  onclick={() => void runAgentTlgp('plan')}
-                >
-                  Lập Plan trước
-                </Button>
-              </div>
-            </div>
-          </details>
+          <TlgpAdvancedPanel
+            bind:cfg
+            {git}
+            {branchList}
+            {isLiveCapture}
+            {compilingDocx}
+            {running}
+            onsavecfg={saveCfg}
+            onpickdocx={pickDocx}
+            onpickoutdir={pickOutDir}
+            onclearbranches={clearBranches}
+            onusecurrentbranch={useCurrentBranch}
+            ontogglebranch={toggleBranch}
+            onremovebranch={removeBranch}
+            oncompiledocx={compileDocxInstant}
+            onrunplan={() => runAgentTlgp('plan')}
+          />
         </div>
 
         <!-- Sticky 2-Button Action Footer -->
@@ -2352,193 +2074,33 @@
 
   <!-- TAB 2: FLUSH ANNOTATOR CANVAS + COMPACT INSPECTOR -->
   {:else}
-    {#if wsLoading && !workspace}
-      <div class="flex flex-1 items-center justify-center p-6 text-[12px] text-muted">
-        Đang chuẩn bị ảnh và khung TLGP…
-      </div>
-    {:else if !wsMeta?.hasImage || !workspace}
-      <div class="flex flex-1 flex-col items-center justify-center gap-3 p-8 text-center">
-        <EmptyState
-          icon={ImagePlus}
-          title={wsMeta?.message || 'Chưa có ảnh màn hình để chỉnh khung.'}
-        />
-        <div class="flex flex-wrap justify-center gap-2">
-          <Button variant="primary" icon={ImagePlus} loading={addingImages} onclick={addImages}>
-            + Thêm ảnh…
-          </Button>
-          <Button variant="ghost" icon={ArrowLeft} onclick={() => (subMode = 'auto')}>
-            Về Tạo TLGP
-          </Button>
-        </div>
-      </div>
-    {:else}
-      <div class="grid min-h-0 flex-1 grid-cols-1 divide-y divide-line @min-[960px]:grid-cols-[minmax(0,1fr)_296px] @min-[960px]:divide-x @min-[960px]:divide-y-0">
-        <div class="min-h-0 overflow-hidden p-3">
-          <TlgpAnnotatorCanvas
-            {workspace}
-            {imageUrl}
-            {currentParentId}
-            {selectedBoxId}
-            {canSuggestFigma}
-            hasMultipleImages={mediaItems.length > 1}
-            {suggesting}
-            saving={scaffolding}
-            onworkspacechange={handleWorkspaceChange}
-            onselect={(id) => (selectedBoxId = id)}
-            ondrilldown={(pid) => {
-              currentParentId = pid;
-              selectedBoxId = null;
-            }}
-            onsuggest={suggestFromFigma}
-            onscaffold={() => void runScaffold()}
-            onapplystyleallimages={(rs) => void applyStyleAcrossAllImages(rs)}
-          />
-        </div>
-
-        <!-- Flush Right Component Tree -->
-        <aside class="flex min-h-0 flex-col overflow-hidden bg-bg">
-          <div class="flex h-10 shrink-0 items-center justify-between gap-2 border-b border-line px-3">
-            <div class="flex min-w-0 items-center gap-1.5">
-              <Layers size={12} class="shrink-0 text-muted" aria-hidden="true" />
-              <span class="truncate text-[11.5px] font-medium text-fg-strong">
-                {parentComp ? `#${parentComp.number} ${parentComp.label || 'Khối con'}` : activeItem?.name || 'Các khung'}
-              </span>
-              <span class="shrink-0 font-mono text-[10px] text-muted tabular-nums">{currentLevelBoxes.length}/20</span>
-            </div>
-            {#if currentParentId}
-              <Button
-                size="xs"
-                variant="ghost"
-                icon={ArrowLeft}
-                onclick={() => {
-                  currentParentId = parentComp?.parentId ?? null;
-                  selectedBoxId = null;
-                }}
-              >
-                Lên
-              </Button>
-            {/if}
-          </div>
-
-          <div class="min-h-0 flex-1 overflow-y-auto">
-            {#if currentLevelBoxes.length === 0}
-              <div class="p-6 text-center text-[11.5px] text-muted">
-                Kéo chuột trên ảnh bên trái để vẽ khung số <strong class="font-medium text-fg">1, 2, 3…</strong>
-                {#if canSuggestFigma && !currentParentId}
-                  <div class="mt-3 flex justify-center">
-                    <Button size="xs" variant="soft" icon={ScanSearch} loading={suggesting} onclick={suggestFromFigma}>
-                      Gợi ý từ Figma
-                    </Button>
-                  </div>
-                {/if}
-              </div>
-            {:else}
-              <div class="divide-y divide-line">
-                {#each currentLevelBoxes as box (box.id)}
-                  {@const active = box.id === selectedBoxId}
-                  <div
-                    role="button"
-                    tabindex="0"
-                    onclick={() => (selectedBoxId = box.id)}
-                    onkeydown={(e) => {
-                      if (e.key === 'Enter' && !isImeComposing(e)) selectedBoxId = box.id;
-                    }}
-                    class={cx(
-                      'flex items-center gap-1.5 px-2.5 py-1.5 transition-colors',
-                      active ? 'bg-surface-2' : 'hover:bg-surface/60',
-                    )}
-                  >
-                    <span class="flex size-5 shrink-0 items-center justify-center rounded-full border border-[#dc2626] bg-white text-[9.5px] font-bold text-[#dc2626]">
-                      {box.number}
-                    </span>
-
-                    <input
-                      value={box.label}
-                      aria-label={`Tên thành phần số ${box.number}`}
-                      onclick={(e) => e.stopPropagation()}
-                      oninput={(e) => updateBoxLabelInSidebar(box.id, (e.currentTarget as HTMLInputElement).value)}
-                      placeholder={`Thành phần #${box.number}…`}
-                      class="min-w-0 flex-1 rounded-[3px] bg-transparent px-1 text-[11.5px] text-fg placeholder:text-muted/60 focus:bg-bg"
-                    />
-
-                    <Select
-                      inputSize="xs"
-                      align="right"
-                      minMenuWidth={136}
-                      class="w-11 shrink-0"
-                      ariaLabel="Vị trí số thứ tự"
-                      title="Vị trí số thứ tự"
-                      options={BADGE_POS_OPTIONS}
-                      value={box.style?.badgePosition ?? workspace.renderStyle?.defaultPosition ?? 'top_left'}
-                      onvaluechange={(val) => updateBoxPositionInSidebar(box.id, val as TlgpBadgePosition)}
-                    />
-
-                    <button
-                      type="button"
-                      title="Khoanh phần tử con"
-                      onclick={(e) => {
-                        e.stopPropagation();
-                        selectedBoxId = null;
-                        currentParentId = box.id;
-                      }}
-                      class={cx(
-                        'inline-flex h-6 shrink-0 items-center gap-0.5 rounded-[3px] px-1 font-mono text-[10px] transition-colors',
-                        box.childrenIds.length > 0
-                          ? 'bg-surface text-fg-strong'
-                          : 'text-muted hover:bg-surface hover:text-fg-strong',
-                      )}
-                    >
-                      <CornerDownRight size={10.5} />
-                      {box.childrenIds.length || ''}
-                    </button>
-
-                    <button
-                      type="button"
-                      title="Xóa khung này"
-                      aria-label={`Xóa khung ${box.number}`}
-                      onclick={(e) => {
-                        e.stopPropagation();
-                        deleteBoxFromSidebar(box.id);
-                      }}
-                      class="flex size-5.5 shrink-0 items-center justify-center rounded-[3px] text-muted hover:bg-danger-soft hover:text-danger"
-                    >
-                      <Trash2 size={11} />
-                    </button>
-                  </div>
-                {/each}
-              </div>
-            {/if}
-          </div>
-
-          <div class="flex shrink-0 flex-col gap-1.5 border-t border-line bg-bg p-3">
-            <Button
-              size="sm"
-              class="w-full"
-              variant="soft"
-              icon={Save}
-              loading={scaffolding}
-              disabled={currentLevelBoxes.length > 20}
-              onclick={() => void runScaffold()}
-            >
-              Lưu khung &amp; vẽ lại ảnh
-            </Button>
-            <Button
-              size="sm"
-              class="w-full"
-              variant="primary"
-              icon={FileOutput}
-              loading={compilingDocx}
-              disabled={currentLevelBoxes.length > 20}
-              onclick={async () => {
-                await runScaffold();
-                await compileDocxInstant();
-              }}
-            >
-              Lưu &amp; Xuất .docx
-            </Button>
-          </div>
-        </aside>
-      </div>
-    {/if}
+    <TlgpAnnotatorTab
+      {wsLoading}
+      {workspace}
+      {wsMeta}
+      {imageUrl}
+      bind:currentParentId
+      bind:selectedBoxId
+      {canSuggestFigma}
+      hasMultipleImages={mediaItems.length > 1}
+      {suggesting}
+      {scaffolding}
+      {compilingDocx}
+      {addingImages}
+      {parentComp}
+      {activeItem}
+      {currentLevelBoxes}
+      badgePosOptions={BADGE_POS_OPTIONS}
+      onaddimages={addImages}
+      onbacktoauto={() => (subMode = 'auto')}
+      onworkspacechange={handleWorkspaceChange}
+      onsuggest={suggestFromFigma}
+      onscaffold={runScaffold}
+      onapplystyleallimages={applyStyleAcrossAllImages}
+      onupdateboxlabel={updateBoxLabelInSidebar}
+      onupdateboxpos={updateBoxPositionInSidebar}
+      ondeletebox={deleteBoxFromSidebar}
+      oncompiledocx={compileDocxInstant}
+    />
   {/if}
 </div>
