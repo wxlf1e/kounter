@@ -150,6 +150,7 @@ export interface LiveChromeStatus {
   mainChromePort?: number;
   port: number;
   profileDir: string;
+  hasHeadlessProfile?: boolean;
   tabs: LiveChromeTab[];
   devServerRunning?: boolean;
   devServerPort?: number;
@@ -167,13 +168,41 @@ export type LiveAuditCheckCategory =
   | 'text'
   | 'missing';
 
+export interface LiveNormRect {
+  x: number;
+  y: number;
+  w: number;
+  h: number;
+}
+
+export interface LiveAuditPropProof {
+  prop: string;
+  figma: string;
+  live: string;
+  ok: boolean;
+  swatchFigma?: string;
+  swatchLive?: string;
+  cssFix?: string;
+}
+
 export interface LiveAuditCheck {
   id: string;
   status: LiveAuditCheckStatus;
   category: LiveAuditCheckCategory;
   label: string;
   selector?: string;
+  sharedComponent?: string;
   detail: string;
+  figmaRect?: LiveNormRect | null;
+  liveRect?: LiveNormRect | null;
+  extraFigmaRects?: LiveNormRect[];
+  extraLiveRects?: LiveNormRect[];
+  figmaText?: string;
+  liveText?: string;
+  matchKind?: 'exact' | 'spatial' | 'fuzzy' | 'missing' | string;
+  props?: LiveAuditPropProof[];
+  cssFixBlock?: string;
+  occurrences?: number;
   screenIds?: string[];
   screenNames?: string[];
 }
@@ -210,12 +239,23 @@ export interface LiveAuditReport {
   totalFigmaElements?: number;
   totalLiveElements?: number;
   capturedUrl?: string;
+  realDataMode?: boolean;
+  spatialMatchedCount?: number;
   checks: LiveAuditCheck[];
 }
 
 export interface BatchCaptureResultItem {
   screenId: string;
+  screenName?: string;
+  stateLabel?: string;
+  frameRole?: FrameRole | string;
   ok: boolean;
+  status?: 'ok' | 'needs_manual' | 'skipped_no_route' | 'error' | string;
+  planLabel?: string;
+  apiMode?: string;
+  triggeredText?: string;
+  specScorePct?: number | null;
+  issueCount?: number;
   capturedUrl?: string;
   width?: number;
   height?: number;
@@ -634,6 +674,8 @@ export interface Task {
   selectedSharedComponents?: string[];
   selectedUcSections?: string[];
   behaviorNotes?: BehaviorNotes;
+  /** Shared business/behavior notes keyed by normalized lowercase screenName (inherited by all frames of that screen). */
+  screenGroupNotes?: Record<string, string>;
   activeWaveLabel?: string;
   tlgpConfig?: Partial<TlgpConfig>;
   tlgpSkillConfig?: TlgpSkillConfig;
@@ -666,6 +708,7 @@ export type TaskPatch = Partial<
     | 'selectedSharedComponents'
     | 'selectedUcSections'
     | 'behaviorNotes'
+    | 'screenGroupNotes'
     | 'activeWaveLabel'
     | 'tlgpConfig'
     | 'tlgpSkillConfig'
@@ -709,12 +752,6 @@ export interface TasksResponse {
 }
 export interface TaskResponse {
   ok: boolean;
-  task: Task;
-}
-export interface BundleResponse {
-  ok: boolean;
-  taskId: string;
-  screenId: string;
   task: Task;
 }
 
@@ -791,6 +828,7 @@ export interface GitGraphCommit {
   inBranch: boolean;
   isOutgoing: boolean;
   isLastPacked: boolean;
+  isPacked?: boolean;
   fileCount: number;
   files: GitGraphFile[];
 }
@@ -1149,6 +1187,9 @@ export interface AppSettings {
   agyTransport?: AgyTransport;
   agySandbox?: boolean;
   agyAgent?: string;
+  defaultAutoApprove?: boolean;
+  defaultModel?: string;
+  defaultEffort?: string;
 }
 
 export interface AgyConversationItem {
@@ -1231,6 +1272,7 @@ export interface RepoFileResponse {
   relPath: string;
   binary: boolean;
   sizeBytes: number;
+  mtimeMs?: number;
   content: string;
   headContent?: string | null;
   gitStatus?: string | null;
@@ -1303,6 +1345,7 @@ export interface EnvCheckItem {
   status: 'ok' | 'warn' | 'missing';
   detail: string;
   hint: string;
+  fixCommand?: string | null;
 }
 
 export interface EnvCheckResponse {
@@ -1516,6 +1559,16 @@ export interface BugFixBrief {
   updatedAt: string;
 }
 
+export interface BugTypeCheckResult {
+  ok: boolean;
+  tool: string;
+  durationMs: number;
+  totalErrors: number;
+  relevantErrors: string[];
+  checkedAt: string;
+  autoHealed?: boolean;
+}
+
 export interface BugItem {
   id: string;
   title: string;
@@ -1541,6 +1594,7 @@ export interface BugItem {
   networkSnippet?: string;
   trace?: BugTraceResult | null;
   fixBrief?: BugFixBrief | null;
+  typeCheck?: BugTypeCheckResult | null;
   createdAt: string;
   updatedAt: string;
 }
@@ -1560,6 +1614,8 @@ export interface BugfixWorkspace {
   bugs: BugItem[];
   invariants: BugInvariant[];
   lastRunId?: string;
+  warmConversationId?: string | null;
+  warmSessionTurns?: number;
 }
 
 export interface BugConflictGroup {

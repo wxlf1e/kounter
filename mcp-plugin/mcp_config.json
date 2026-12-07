@@ -1,0 +1,10 @@
+{
+  "mcpServers": {
+    "studio": {
+      "command": "bash",
+      "args": [
+        "${PLUGIN_ROOT}/bin/kounter-mcp.sh"
+      ]
+    }
+  }
+}

@@ -1,0 +1,12 @@
+{
+  "name": "kounter",
+  "displayName": "Kounter Studio",
+  "version": "1.1.0",
+  "description": "Connect Antigravity IDE directly to local Kounter desktop app (Figma Design IR, Bugfix Graph & Checkpoints, Type-Check, Live CSS Audit, BizFlow Handbook, TLGP, and VDI Packager).",
+  "logo": "assets/logo.svg",
+  "suggestedPrompts": [
+    "Xem danh sách bug đang mở trong Kounter của repo này và sửa BUG-01 kèm type-check",
+    "Lấy màn hình Figma và Live CSS Audit mới nhất trong Kounter để đối chiếu giao diện",
+    "Kiểm tra git graph VDI trong Kounter và đóng gói script vdi-apply.ps1 cho các commit mới"
+  ]
+}

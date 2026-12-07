@@ -1,8 +1,9 @@
 <script lang="ts">
   import {
     AlertTriangle,
-    Bot,
+    ArrowUpRight,
     Blocks,
+    Bot,
     Check,
     CheckCircle2,
     ClipboardCopy,
@@ -14,18 +15,22 @@
     Radio,
     RefreshCw,
     RotateCcw,
-    Save,
+    Search,
     Server,
+    ShieldCheck,
+    Terminal,
     X,
     XCircle,
   } from '@lucide/svelte';
+  import { onDestroy } from 'svelte';
   import { api, getAppInfo, isTauri } from '../api';
   import { copyText, hasNativeDialogs, openExternal, pickDirectory } from '../native';
+  import { foldVi, searchSettingsCatalog } from '../settingsSearch';
   import { agent } from '../stores/agent.svelte';
   import { gitStore } from '../stores/git.svelte';
   import { tasks } from '../stores/tasks.svelte';
   import { toasts } from '../stores/toasts.svelte';
-  import { CURATED_ACCENT_SWATCHES, THEME_PRESETS, ui } from '../stores/ui.svelte';
+  import { CURATED_ACCENT_SWATCHES, THEME_PRESETS, ui, type SettingsSectionId } from '../stores/ui.svelte';
   import type {
     ActiveAgent,
     AgentProvider,
@@ -35,6 +40,7 @@
     AppSettings,
     DetectedAgent,
     EnvCheckResponse,
+    Task,
   } from '../types';
   import { cx, errMessage, modKey } from '../utils';
   import Badge from './ui/Badge.svelte';
@@ -46,15 +52,68 @@
   import Select, { type SelectOption } from './ui/Select.svelte';
   import Toggle from './ui/Toggle.svelte';
 
-  type SettingsSectionId = 'appearance' | 'workspace' | 'extensions' | 'environment' | 'keyboard';
+  interface SectionMeta {
+    id: SettingsSectionId;
+    label: string;
+    subtitle: string;
+    icon: typeof Palette;
+    group: 'antigravity' | 'workspace';
+  }
 
-  const SECTIONS: { id: SettingsSectionId; label: string; icon: typeof Palette }[] = [
-    { id: 'appearance', label: 'Appearance', icon: Palette },
-    { id: 'workspace', label: 'Workspace & CLI', icon: Bot },
-    { id: 'extensions', label: 'Extensions & MCP', icon: Blocks },
-    { id: 'environment', label: 'Environment', icon: Gauge },
-    { id: 'keyboard', label: 'Keyboard', icon: Keyboard },
+  const SECTIONS: SectionMeta[] = [
+    {
+      id: 'agent',
+      label: 'Agent & Model',
+      subtitle: 'Tài khoản Google, Quota, Model & mức suy luận mặc định',
+      icon: Bot,
+      group: 'antigravity',
+    },
+    {
+      id: 'permissions',
+      label: 'Quyền & An toàn',
+      subtitle: 'Chính sách duyệt công cụ tự động và Terminal Sandbox',
+      icon: ShieldCheck,
+      group: 'antigravity',
+    },
+    {
+      id: 'extensions',
+      label: 'Plugins & MCP',
+      subtitle: 'Bật/tắt trực tiếp MCP Servers, Plugins và Skills của `agy`',
+      icon: Blocks,
+      group: 'antigravity',
+    },
+    {
+      id: 'workspace',
+      label: 'Workspace & Repo',
+      subtitle: 'Thư mục mã nguồn mặc định, Git branch & cấu hình CLI',
+      icon: FolderOpen,
+      group: 'workspace',
+    },
+    {
+      id: 'appearance',
+      label: 'Giao diện',
+      subtitle: 'Theme sáng/tối, màu nhấn và mật độ hiển thị',
+      icon: Palette,
+      group: 'workspace',
+    },
+    {
+      id: 'environment',
+      label: 'Chẩn đoán',
+      subtitle: 'Kiểm tra binary CLI, Chrome CDP, Python & Git',
+      icon: Gauge,
+      group: 'workspace',
+    },
+    {
+      id: 'keyboard',
+      label: 'Phím tắt',
+      subtitle: 'Phím tắt điều hướng nhanh toàn cục',
+      icon: Keyboard,
+      group: 'workspace',
+    },
   ];
+
+  const ANTIGRAVITY_SECTIONS = SECTIONS.filter((s) => s.group === 'antigravity');
+  const WORKSPACE_SECTIONS = SECTIONS.filter((s) => s.group === 'workspace');
 
   const shortcuts = [
     { keys: [modKey, '1…6'], label: 'Chuyển nhanh Fix Bug / Nghiệp vụ / VDI / Figma / Live / TLGP' },
@@ -88,12 +147,17 @@
     },
   ];
 
-  const EFFORT_OPTIONS = [
-    { value: 'low', label: 'low' },
-    { value: 'medium', label: 'medium' },
-    { value: 'high', label: 'high' },
-    { value: 'xhigh', label: 'xhigh' },
-    { value: 'max', label: 'max' },
+  const EFFORT_OPTIONS: SelectOption[] = [
+    { value: 'low', label: 'Low', hint: 'Nhanh' },
+    { value: 'medium', label: 'Medium', hint: 'Cân bằng' },
+    { value: 'high', label: 'High', hint: 'Khuyên dùng' },
+    { value: 'xhigh', label: 'Extra', hint: 'Suy luận sâu' },
+    { value: 'max', label: 'Max', hint: 'Tối đa' },
+  ];
+
+  const GLOBAL_EFFORT_OPTIONS: SelectOption[] = [
+    { value: '', label: 'Theo mặc định của Antigravity' },
+    ...EFFORT_OPTIONS,
   ];
 
   const activeTask = $derived(tasks.selected);
@@ -109,15 +173,22 @@
     if (cur && !out.some((o) => o.value === cur)) {
       out.push({ value: cur, label: cur, hint: 'tùy chỉnh' });
     }
+    const defM = draftDefaultModel.trim();
+    if (defM && !out.some((o) => o.value === defM)) {
+      out.push({ value: defM, label: defM, hint: 'tùy chỉnh' });
+    }
     return out;
   });
 
-  let activeSection = $state<SettingsSectionId>('appearance');
+  let activeSection = $state<SettingsSectionId>('agent');
+  let searchQuery = $state('');
+  let extFilter = $state('');
   let themeFilter = $state<'all' | 'dark' | 'light'>('all');
   let customHexInput = $state(ui.customAccent.toUpperCase());
   $effect(() => {
     customHexInput = ui.customAccent.toUpperCase();
   });
+
   function onSettingsAccentColor(e: Event): void {
     ui.setCustomAccent((e.currentTarget as HTMLInputElement).value);
   }
@@ -126,6 +197,7 @@
     customHexInput = raw.toUpperCase();
     ui.setCustomAccent(raw);
   }
+
   const darkThemeCount = THEME_PRESETS.filter((p) => p.mode === 'dark').length;
   const lightThemeCount = THEME_PRESETS.filter((p) => p.mode === 'light').length;
   const visibleThemes = $derived(
@@ -135,6 +207,7 @@
     if (active) return 'border-fg/60 bg-surface-2 font-medium text-fg-strong';
     return 'border-line bg-bg text-muted hover:text-fg-strong';
   }
+
   let draftRepo = $state('');
   let draftAgy = $state('');
   let draftPython = $state('');
@@ -143,9 +216,17 @@
   let draftTransport = $state<AgyTransport>('acp');
   let draftSandbox = $state(false);
   let draftAgyAgent = $state('');
+  let draftDefaultAutoApprove = $state(true);
+  let draftDefaultModel = $state('');
+  let draftDefaultEffort = $state('');
+
   let detectedAgents = $state<DetectedAgent[]>([]);
   let activeAgent = $state<ActiveAgent | null>(null);
   let saving = $state(false);
+  let bulkApplying = $state(false);
+  let savedFlash = $state(false);
+  let savedFlashTimer: ReturnType<typeof setTimeout> | null = null;
+
   let checkingEnv = $state(false);
   let extensionsData = $state<AgyExtensionsResponse | null>(null);
   let loadingExtensions = $state(false);
@@ -153,6 +234,28 @@
   let remoteStatus = $state<AgyRemoteControlStatus | null>(null);
   let remoteBusy = $state(false);
   let loginBusy = $state(false);
+
+  onDestroy(() => {
+    if (savedFlashTimer) clearTimeout(savedFlashTimer);
+  });
+
+  const searchResults = $derived(searchSettingsCatalog(searchQuery));
+  const isSearching = $derived(searchQuery.trim().length > 0);
+  const currentSectionMeta = $derived(SECTIONS.find((s) => s.id === activeSection) ?? SECTIONS[0]);
+
+  const filteredMcpServers = $derived.by(() => {
+    const list = extensionsData?.mcpServers ?? [];
+    const q = foldVi(extFilter);
+    if (!q) return list;
+    return list.filter((s) => foldVi(`${s.name} ${s.type} ${s.target ?? ''}`).includes(q));
+  });
+
+  const filteredPlugins = $derived.by(() => {
+    const list = extensionsData?.plugins ?? [];
+    const q = foldVi(extFilter);
+    if (!q) return list;
+    return list.filter((p) => foldVi(p.name).includes(q));
+  });
 
   const customAgentOptions = $derived.by<SelectOption[]>(() => {
     const opts: SelectOption[] = [{ value: '', label: 'Mặc định (Antigravity Agent chuẩn)' }];
@@ -177,6 +280,15 @@
     return 'bg-success';
   }
 
+  function triggerSavedBadge(): void {
+    savedFlash = true;
+    if (savedFlashTimer) clearTimeout(savedFlashTimer);
+    savedFlashTimer = setTimeout(() => {
+      savedFlash = false;
+      savedFlashTimer = null;
+    }, 1800);
+  }
+
   async function loadSettingsAndEnv(): Promise<void> {
     checkingEnv = true;
     try {
@@ -198,6 +310,9 @@
       draftTransport = sRes.settings?.agyTransport === 'headless' ? 'headless' : 'acp';
       draftSandbox = Boolean(sRes.settings?.agySandbox);
       draftAgyAgent = sRes.settings?.agyAgent || '';
+      draftDefaultAutoApprove = sRes.settings?.defaultAutoApprove !== false;
+      draftDefaultModel = sRes.settings?.defaultModel || '';
+      draftDefaultEffort = sRes.settings?.defaultEffort || '';
       detectedAgents = sRes.detectedAgents ?? [];
       activeAgent = sRes.activeAgent ?? null;
       ui.envCheck = envRes;
@@ -224,11 +339,84 @@
     }
   }
 
+  async function persistSettings(
+    patch?: Partial<AppSettings>,
+    opts?: { applyAutoApproveToAllTasks?: boolean; toastMessage?: string },
+  ): Promise<void> {
+    if (patch) {
+      if (patch.defaultRepoPath !== undefined) draftRepo = patch.defaultRepoPath;
+      if (patch.pythonBin !== undefined) draftPython = patch.pythonBin;
+      if (patch.agyBin !== undefined) draftAgy = patch.agyBin;
+      if (patch.agentProvider !== undefined) draftProvider = normalizeProvider(patch.agentProvider);
+      if (patch.customAgentArgs !== undefined) draftCustomArgs = patch.customAgentArgs;
+      if (patch.agyTransport !== undefined) draftTransport = patch.agyTransport;
+      if (patch.agySandbox !== undefined) draftSandbox = patch.agySandbox;
+      if (patch.agyAgent !== undefined) draftAgyAgent = patch.agyAgent;
+      if (patch.defaultAutoApprove !== undefined) draftDefaultAutoApprove = patch.defaultAutoApprove;
+      if (patch.defaultModel !== undefined) draftDefaultModel = patch.defaultModel;
+      if (patch.defaultEffort !== undefined) draftDefaultEffort = patch.defaultEffort;
+    }
+
+    const isBulk = Boolean(opts?.applyAutoApproveToAllTasks);
+    if (isBulk) bulkApplying = true;
+    else saving = true;
+
+    try {
+      const res = await api<{
+        ok: boolean;
+        effectiveDefaultRepo: string;
+        detectedAgents?: DetectedAgent[];
+        activeAgent?: ActiveAgent | null;
+        updatedTasksCount?: number;
+      }>('/api/settings', {
+        method: 'POST',
+        body: {
+          defaultRepoPath: draftRepo.trim(),
+          agyBin: draftAgy.trim(),
+          pythonBin: draftPython.trim(),
+          agentProvider: draftProvider,
+          customAgentArgs: draftCustomArgs.trim(),
+          agyTransport: draftTransport,
+          agySandbox: draftSandbox,
+          agyAgent: draftAgyAgent.trim(),
+          defaultAutoApprove: draftDefaultAutoApprove,
+          defaultModel: draftDefaultModel.trim(),
+          defaultEffort: draftDefaultEffort.trim(),
+          applyAutoApproveToAllTasks: isBulk,
+        },
+      });
+      ui.appInfo = { ...(await getAppInfo()), defaultRepoPath: res.effectiveDefaultRepo };
+      if (res.detectedAgents) detectedAgents = res.detectedAgents;
+      if (res.activeAgent !== undefined) activeAgent = res.activeAgent;
+      if (isBulk) {
+        const listRes = await api<{ ok: boolean; tasks: Task[] }>('/api/tasks').catch(() => null);
+        if (listRes?.tasks) {
+          for (const t of listRes.tasks) tasks.upsert(t);
+        }
+        const n = res.updatedTasksCount ?? 0;
+        toasts.success(
+          n > 0
+            ? `Đã đồng bộ "${draftDefaultAutoApprove ? 'Auto' : 'Hỏi duyệt'}" cho ${n} Feature!`
+            : 'Tất cả Feature hiện có đã đồng bộ chính sách này.',
+          { category: 'antigravity', title: 'Đồng bộ quyền' },
+        );
+      } else if (opts?.toastMessage) {
+        toasts.success(opts.toastMessage, { category: 'system' });
+      }
+      triggerSavedBadge();
+    } catch (err) {
+      toasts.error(errMessage(err), { category: 'system' });
+    } finally {
+      saving = false;
+      bulkApplying = false;
+    }
+  }
+
   async function toggleMcpServer(name: string, nextEnable: boolean): Promise<void> {
     togglingExt = `mcp:${name}`;
     try {
       await api('/api/agy/mcp/toggle', { method: 'POST', body: { name, enable: nextEnable } });
-      toasts.success(`${nextEnable ? 'Đã bật' : 'Đã tắt'} MCP server "${name}"`);
+      triggerSavedBadge();
       await loadExtensionsAndRemote();
     } catch (err) {
       toasts.error(errMessage(err), { title: 'MCP Server' });
@@ -241,7 +429,7 @@
     togglingExt = `plugin:${name}`;
     try {
       await api('/api/agy/plugins/toggle', { method: 'POST', body: { name, enable: nextEnable } });
-      toasts.success(`${nextEnable ? 'Đã bật' : 'Đã tắt'} Plugin "${name}"`);
+      triggerSavedBadge();
       await loadExtensionsAndRemote();
     } catch (err) {
       toasts.error(errMessage(err), { title: 'Plugin' });
@@ -273,10 +461,7 @@
         body: { action },
       });
       remoteStatus = res;
-      toasts.success(
-        action === 'start' ? 'Đã bật Antigravity Remote Control' : 'Đã tắt Antigravity Remote Control',
-        { title: 'Remote Control' },
-      );
+      triggerSavedBadge();
     } catch (err) {
       toasts.error(errMessage(err), { title: 'Remote Control' });
     } finally {
@@ -287,63 +472,34 @@
   $effect(() => {
     if (ui.settingsOpen) {
       activeSection = ui.settingsSection;
+      searchQuery = '';
       void loadSettingsAndEnv();
     }
   });
+
+  function selectSection(id: SettingsSectionId): void {
+    searchQuery = '';
+    activeSection = id;
+  }
 
   async function browseTaskRepo(): Promise<void> {
     if (!activeTask) return;
     const picked = await pickDirectory(activeTask.repoPath || draftRepo || undefined);
     if (picked && picked !== activeTask.repoPath) {
       await tasks.savePatch({ repoPath: picked });
+      triggerSavedBadge();
     }
   }
 
   async function browseDefaultRepo(): Promise<void> {
     const picked = await pickDirectory(draftRepo || undefined);
     if (picked) {
-      draftRepo = picked;
-      await saveSettings();
+      await persistSettings({ defaultRepoPath: picked });
     }
   }
 
   async function selectDetectedAgent(prov: string): Promise<void> {
-    draftProvider = normalizeProvider(prov);
-    await saveSettings();
-  }
-
-  async function saveSettings(): Promise<void> {
-    saving = true;
-    try {
-      const res = await api<{
-        ok: boolean;
-        effectiveDefaultRepo: string;
-        detectedAgents?: DetectedAgent[];
-        activeAgent?: ActiveAgent | null;
-      }>('/api/settings', {
-        method: 'POST',
-        body: {
-          defaultRepoPath: draftRepo.trim(),
-          agyBin: draftAgy.trim(),
-          pythonBin: draftPython.trim(),
-          agentProvider: draftProvider,
-          customAgentArgs: draftCustomArgs.trim(),
-          agyTransport: draftTransport,
-          agySandbox: draftSandbox,
-          agyAgent: draftAgyAgent.trim(),
-        },
-      });
-      ui.appInfo = { ...(await getAppInfo()), defaultRepoPath: res.effectiveDefaultRepo };
-      if (res.detectedAgents) detectedAgents = res.detectedAgents;
-      if (res.activeAgent !== undefined) activeAgent = res.activeAgent;
-      ui.envCheck = await api<EnvCheckResponse>('/api/env-check');
-      void agent.loadCapabilities(true);
-      toasts.success('Đã lưu cài đặt Kounter', { category: 'system' });
-    } catch (err) {
-      toasts.error(errMessage(err), { category: 'system' });
-    } finally {
-      saving = false;
-    }
+    await persistSettings({ agentProvider: normalizeProvider(prov) });
   }
 
   async function openFolder(target: 'tasksDir' | 'defaultRepo' | 'figmaPlugin'): Promise<void> {
@@ -364,67 +520,785 @@
       toasts.error(errMessage(err), { category: 'system' });
     }
   }
+
+  function featureOverrideModelLabel(): string {
+    if (!activeTask) return '';
+    if (activeTask.model?.trim()) return activeTask.model.trim();
+    if (draftDefaultModel.trim()) return `Theo mặc định (${draftDefaultModel.trim()})`;
+    return 'Theo mặc định Antigravity';
+  }
 </script>
 
-<!-- LearnHarness Two-Column Settings Dialog (Left Mono Section Nav + Right Content Column) -->
+<!-- Antigravity 2.0-style Two-Column Settings Dialog -->
 <Dialog
   open={ui.settingsOpen}
   onclose={() => (ui.settingsOpen = false)}
   label="Cài đặt Kounter"
-  class="flex h-[620px] max-h-[86vh] w-[820px] max-w-[94vw] overflow-hidden"
+  class="flex h-[650px] max-h-[88vh] w-[880px] max-w-[94vw] overflow-hidden"
 >
-  <!-- Left Navigation Rail (LearnHarness settings-dialog pattern) -->
-  <nav aria-label="Danh mục cài đặt" class="flex w-[196px] shrink-0 flex-col justify-between border-r border-line bg-bg p-3">
-    <div class="flex flex-col gap-0.5">
-      <div class="mb-2 px-2 py-1">
-        <span class="font-title text-[15px] text-fg-strong">Settings</span>
-      </div>
-      {#each SECTIONS as sec (sec.id)}
-        {@const Icon = sec.icon}
-        {@const active = activeSection === sec.id}
-        <button
-          type="button"
-          onclick={() => (activeSection = sec.id)}
-          class={cx(
-            'flex w-full items-center gap-2 rounded-md px-2.5 py-1.5 text-left text-[12px] transition-colors',
-            active
-              ? 'bg-surface-2 font-medium text-fg-strong'
-              : 'text-muted hover:bg-surface-2/60 hover:text-fg-strong',
-          )}
-        >
-          <Icon size={13} class="shrink-0 opacity-85" />
-          <span class="flex-1 truncate">{sec.label}</span>
-          {#if sec.id === 'environment' && (ui.envCheck?.missingCount ?? 0) > 0}
-            <span class="size-1.5 rounded-full bg-warning"></span>
+  <!-- Left Grouped Navigation Rail + Live Search -->
+  <nav aria-label="Danh mục cài đặt" class="flex w-[224px] shrink-0 flex-col justify-between border-r border-line bg-bg p-3">
+    <div class="flex flex-col gap-3">
+      <div class="px-1 pt-0.5">
+        <div class="mb-2 flex items-center justify-between px-1">
+          <span class="font-title text-[15px] text-fg-strong">Settings</span>
+          <Kbd>{modKey},</Kbd>
+        </div>
+
+        <!-- Instant Settings Search -->
+        <div class="relative flex items-center">
+          <Search size={12.5} class="pointer-events-none absolute left-2.5 text-muted" aria-hidden="true" />
+          <input
+            type="text"
+            bind:value={searchQuery}
+            placeholder="Tìm cài đặt…"
+            aria-label="Tìm cài đặt"
+            onkeydown={(e) => {
+              if (e.key === 'Escape' && searchQuery) {
+                e.stopPropagation();
+                searchQuery = '';
+              }
+            }}
+            class="h-7.5 w-full rounded-md border border-line bg-surface pr-7 pl-7.5 text-[11.5px] text-fg-strong placeholder:text-muted focus:border-line-strong focus:outline-none"
+          />
+          {#if searchQuery}
+            <button
+              type="button"
+              onclick={() => (searchQuery = '')}
+              aria-label="Xoá từ khoá tìm kiếm"
+              class="absolute right-1.5 flex size-5 items-center justify-center rounded text-muted hover:text-fg-strong"
+            >
+              <X size={11} />
+            </button>
           {/if}
-        </button>
-      {/each}
+        </div>
+      </div>
+
+      <!-- Group 1: Antigravity -->
+      <div class="flex flex-col gap-0.5">
+        <div class="px-2 pb-1 text-[10px] font-medium tracking-wider text-muted uppercase">
+          Antigravity
+        </div>
+        {#each ANTIGRAVITY_SECTIONS as sec (sec.id)}
+          {@const Icon = sec.icon}
+          {@const active = !isSearching && activeSection === sec.id}
+          <button
+            type="button"
+            onclick={() => selectSection(sec.id)}
+            class={cx(
+              'flex w-full items-center gap-2 rounded-md px-2.5 py-1.5 text-left text-[12px] transition-colors',
+              active
+                ? 'bg-surface-2 font-medium text-fg-strong'
+                : 'text-muted hover:bg-surface-2/60 hover:text-fg-strong',
+            )}
+          >
+            <Icon size={13.5} class="shrink-0 opacity-85" />
+            <span class="flex-1 truncate">{sec.label}</span>
+          </button>
+        {/each}
+      </div>
+
+      <!-- Group 2: Workspace & App -->
+      <div class="flex flex-col gap-0.5">
+        <div class="px-2 pb-1 text-[10px] font-medium tracking-wider text-muted uppercase">
+          Không gian làm việc
+        </div>
+        {#each WORKSPACE_SECTIONS as sec (sec.id)}
+          {@const Icon = sec.icon}
+          {@const active = !isSearching && activeSection === sec.id}
+          <button
+            type="button"
+            onclick={() => selectSection(sec.id)}
+            class={cx(
+              'flex w-full items-center gap-2 rounded-md px-2.5 py-1.5 text-left text-[12px] transition-colors',
+              active
+                ? 'bg-surface-2 font-medium text-fg-strong'
+                : 'text-muted hover:bg-surface-2/60 hover:text-fg-strong',
+            )}
+          >
+            <Icon size={13.5} class="shrink-0 opacity-85" />
+            <span class="flex-1 truncate">{sec.label}</span>
+            {#if sec.id === 'environment' && (ui.envCheck?.missingCount ?? 0) > 0}
+              <span class="size-1.5 rounded-full bg-warning"></span>
+            {/if}
+          </button>
+        {/each}
+      </div>
     </div>
 
-    <div class="border-t border-line pt-2.5 px-2 text-[10.5px] text-muted">
+    <div class="border-t border-line px-2 pt-2.5 text-[10.5px] text-muted">
       <div>{isTauri ? 'Rust / Tauri' : 'Web Bridge'}</div>
-      <div class="opacity-70">Kounter v{ui.appInfo.version || '2.0.4'}</div>
+      <div class="opacity-70">Kounter v{ui.appInfo.version || '2.1.0'}</div>
     </div>
   </nav>
 
   <!-- Right Scrolling Content Column -->
   <div class="flex min-w-0 flex-1 flex-col overflow-hidden bg-surface">
-    <header class="flex h-12 shrink-0 items-center justify-between border-b border-line px-6">
-      <h2 class="font-title text-[16px] text-fg-strong">
-        {SECTIONS.find((s) => s.id === activeSection)?.label ?? 'Settings'}
-      </h2>
-      <button
-        type="button"
-        aria-label="Đóng"
-        class="flex size-7 items-center justify-center rounded-md text-muted transition-colors hover:bg-surface-2 hover:text-fg-strong"
-        onclick={() => (ui.settingsOpen = false)}
-      >
-        <X size={14} />
-      </button>
+    <header class="flex h-13 shrink-0 items-center justify-between gap-3 border-b border-line px-6">
+      <div class="min-w-0">
+        <h2 class="font-title truncate text-[16px] text-fg-strong">
+          {isSearching ? `Kết quả tìm kiếm (${searchResults.length})` : currentSectionMeta.label}
+        </h2>
+        <p class="truncate text-[11px] text-muted">
+          {isSearching ? `Đang lọc theo "${searchQuery.trim()}"` : currentSectionMeta.subtitle}
+        </p>
+      </div>
+
+      <div class="flex shrink-0 items-center gap-2.5">
+        {#if saving || bulkApplying}
+          <span class="font-mono text-[11px] text-muted">Đang lưu…</span>
+        {:else if savedFlash}
+          <span class="inline-flex items-center gap-1 rounded-[4px] border border-success/40 bg-success-soft/60 px-2 py-0.5 font-mono text-[10.5px] text-success">
+            <Check size={11} />
+            Đã lưu
+          </span>
+        {:else}
+          <span class="hidden font-mono text-[10.5px] text-muted sm:inline">Tự động lưu</span>
+        {/if}
+
+        <button
+          type="button"
+          aria-label="Đóng"
+          class="flex size-7 items-center justify-center rounded-md text-muted transition-colors hover:bg-surface-2 hover:text-fg-strong"
+          onclick={() => (ui.settingsOpen = false)}
+        >
+          <X size={14} />
+        </button>
+      </div>
     </header>
 
-    <div class="flex min-h-0 flex-1 flex-col gap-6 overflow-y-auto p-6">
-      {#if activeSection === 'appearance'}
+    <div class="flex min-h-0 flex-1 flex-col gap-5 overflow-y-auto p-6">
+      {#if isSearching}
+        {#if searchResults.length === 0}
+          <div class="rounded-md border border-line bg-bg px-4 py-8 text-center text-[12.5px] text-muted">
+            Không tìm thấy cài đặt nào khớp "<strong class="text-fg-strong">{searchQuery.trim()}</strong>". Thử từ khóa khác (VD: <code class="font-mono">model</code>, <code class="font-mono">quyen</code>, <code class="font-mono">mcp</code>, <code class="font-mono">repo</code>).
+          </div>
+        {:else}
+          <div class="flex flex-col divide-y divide-line overflow-hidden rounded-md border border-line bg-bg">
+            {#each searchResults as item (item.id)}
+              <button
+                type="button"
+                onclick={() => selectSection(item.section)}
+                class="flex items-start justify-between gap-3 px-4 py-3 text-left transition-colors hover:bg-surface-2/60"
+              >
+                <div class="min-w-0 flex-1">
+                  <div class="flex flex-wrap items-center gap-2">
+                    <span class="text-[12.5px] font-medium text-fg-strong">{item.title}</span>
+                    <Badge tone="neutral">{item.sectionLabel}</Badge>
+                  </div>
+                  <p class="mt-0.5 text-[11.5px] text-muted">{item.description}</p>
+                </div>
+                <ArrowUpRight size={14} class="mt-1 shrink-0 text-muted" />
+              </button>
+            {/each}
+          </div>
+        {/if}
+
+      {:else if activeSection === 'agent'}
+        <!-- 1. Account, Quota & Remote Control -->
+        <section class="flex flex-col gap-3 rounded-md border border-line bg-bg p-4">
+          <div class="flex flex-wrap items-center justify-between gap-2">
+            <div class="flex items-center gap-2">
+              <span class="text-[11px] font-medium tracking-wider text-muted uppercase">Tài khoản &amp; Antigravity Harness</span>
+              {#if agyCaps?.installed}
+                <Badge tone="success">
+                  v{agyCaps.version || '—'}{agyCaps.acpSupported ? ' · ACP v1' : ''}
+                </Badge>
+              {:else}
+                <Badge tone="warning">Chưa thấy `agy`</Badge>
+              {/if}
+            </div>
+            <div class="flex items-center gap-1.5">
+              <Button
+                size="xs"
+                variant="outline"
+                icon={LogIn}
+                loading={loginBusy}
+                onclick={launchAgyLogin}
+                title="Mở Terminal chạy `agy acp --login` để đăng nhập tài khoản Google"
+              >
+                Đăng nhập agy
+              </Button>
+              <Button
+                size="xs"
+                variant="ghost"
+                icon={RefreshCw}
+                loading={agent.loadingCapabilities}
+                onclick={() => void agent.loadCapabilities(true)}
+              >
+                Làm mới
+              </Button>
+            </div>
+          </div>
+
+          {#if (agyCaps?.quota?.length ?? 0) > 0}
+            <div class="grid grid-cols-1 gap-2 sm:grid-cols-2">
+              {#each agyCaps?.quota ?? [] as q (`${q.group}-${q.windowLabel}`)}
+                <div class="flex flex-col gap-1 rounded-[5px] border border-line bg-surface/50 px-3 py-2">
+                  <div class="flex items-center justify-between gap-2 text-[11px]">
+                    <span class="truncate font-medium text-fg-strong">{q.group} · {q.window === '5h' ? '5 giờ' : 'Tuần'}</span>
+                    <span class="shrink-0 font-mono text-fg-strong tabular-nums">{q.remainingPct}%</span>
+                  </div>
+                  <div class="h-1.5 w-full overflow-hidden rounded-full bg-bg">
+                    <div
+                      class={cx('h-full rounded-full', quotaBarColor(q.remainingPct))}
+                      style={`width: ${Math.max(0, Math.min(100, q.remainingPct))}%;`}
+                    ></div>
+                  </div>
+                  {#if q.resetAt}
+                    <span class="font-mono text-[10px] text-muted">Reset: {q.resetAt}</span>
+                  {/if}
+                </div>
+              {/each}
+            </div>
+          {/if}
+
+          <div class="flex flex-wrap items-center justify-between gap-2 border-t border-line/70 pt-2.5 text-[11.5px]">
+            <div class="flex items-center gap-2">
+              <Radio size={13} class={remoteStatus?.running ? 'text-success' : 'text-muted'} />
+              <span class="font-medium text-fg-strong">Remote Control</span>
+              <span class="font-mono text-[10.5px] text-muted">
+                {remoteStatus?.running
+                  ? `Đang bật${remoteStatus.instanceName ? ` · ${remoteStatus.instanceName}` : ''}`
+                  : 'Đang tắt'}
+              </span>
+            </div>
+            <div class="flex items-center gap-1.5">
+              {#if remoteStatus?.url}
+                <Button size="xs" variant="ghost" onclick={() => void openExternal(remoteStatus?.url || '')}>
+                  Mở URL
+                </Button>
+              {/if}
+              <Button
+                size="xs"
+                variant={remoteStatus?.running ? 'danger' : 'outline'}
+                loading={remoteBusy}
+                onclick={toggleRemoteControl}
+              >
+                {remoteStatus?.running ? 'Tắt Remote' : 'Bật Remote'}
+              </Button>
+            </div>
+          </div>
+        </section>
+
+        <!-- 2. Global Default Model / Effort / Transport / Agent -->
+        <section class="flex flex-col gap-3 rounded-md border border-line bg-bg p-4">
+          <div class="flex items-center justify-between gap-2">
+            <span class="text-[11px] font-medium tracking-wider text-muted uppercase">Cấu hình mặc định toàn cục</span>
+            <span class="text-[10.5px] text-muted">Áp dụng cho Feature mới &amp; làm fallback</span>
+          </div>
+
+          <div class="grid grid-cols-1 gap-3 sm:grid-cols-[minmax(0,1fr)_190px]">
+            <Field label="Model mặc định">
+              {#if (agyCaps?.baseModels?.length ?? 0) > 0 && (draftProvider === 'auto' || draftProvider === 'agy')}
+                <Select
+                  inputSize="sm"
+                  class="w-full"
+                  ariaLabel="Model mặc định toàn cục"
+                  options={modelSelectOptions}
+                  value={draftDefaultModel}
+                  onvaluechange={(val) => void persistSettings({ defaultModel: val })}
+                />
+              {:else}
+                <Input
+                  inputSize="sm"
+                  bind:value={draftDefaultModel}
+                  placeholder="Mặc định của Antigravity"
+                  onblur={() => void persistSettings()}
+                />
+              {/if}
+            </Field>
+
+            <Field label="Mức suy luận mặc định">
+              <Select
+                inputSize="sm"
+                class="w-full"
+                ariaLabel="Mức suy luận mặc định"
+                options={GLOBAL_EFFORT_OPTIONS}
+                value={draftDefaultEffort}
+                onvaluechange={(val) => void persistSettings({ defaultEffort: val })}
+              />
+            </Field>
+          </div>
+
+          <div class="grid grid-cols-1 gap-3 sm:grid-cols-2">
+            <Field label="Giao thức kết nối (`agy`)">
+              <Select
+                inputSize="sm"
+                class="w-full"
+                ariaLabel="Giao thức Antigravity"
+                options={TRANSPORT_OPTIONS}
+                value={draftTransport}
+                onvaluechange={(val) => void persistSettings({ agyTransport: val === 'headless' ? 'headless' : 'acp' })}
+              />
+            </Field>
+
+            <Field label="Custom Agent (--agent)">
+              <Select
+                inputSize="sm"
+                class="w-full"
+                ariaLabel="Custom Agent cho phiên ACP"
+                options={customAgentOptions}
+                value={draftAgyAgent}
+                onvaluechange={(val) => void persistSettings({ agyAgent: val })}
+              />
+            </Field>
+          </div>
+        </section>
+
+        <!-- 3. Per-Feature Override -->
+        {#if activeTask}
+          <section class="flex flex-col gap-3 rounded-md border border-line bg-bg p-4">
+            <div class="flex flex-wrap items-center justify-between gap-2">
+              <div class="flex items-center gap-2">
+                <span class="text-[11px] font-medium tracking-wider text-muted uppercase">
+                  Riêng Feature đang mở · {activeTask.title || 'Untitled'}
+                </span>
+                {#if activeTask.model?.trim()}
+                  <Badge tone="neutral">Đang ghi đè</Badge>
+                {/if}
+              </div>
+              {#if activeTask.model?.trim()}
+                <button
+                  type="button"
+                  onclick={() => {
+                    void tasks.savePatch({ model: '' });
+                    triggerSavedBadge();
+                  }}
+                  class="text-[11px] text-muted underline-offset-2 hover:text-fg-strong hover:underline"
+                >
+                  Đặt về mặc định
+                </button>
+              {/if}
+            </div>
+
+            <div class="grid grid-cols-1 gap-3 sm:grid-cols-[minmax(0,1fr)_190px]">
+              <Field label={`Model cho Feature (${featureOverrideModelLabel()})`}>
+                {#if (agyCaps?.baseModels?.length ?? 0) > 0 && (draftProvider === 'auto' || draftProvider === 'agy')}
+                  <Select
+                    inputSize="sm"
+                    class="w-full"
+                    ariaLabel="Model riêng cho Feature"
+                    options={modelSelectOptions}
+                    value={activeTask.model || ''}
+                    onvaluechange={(val) => {
+                      void tasks.savePatch({ model: val });
+                      triggerSavedBadge();
+                    }}
+                  />
+                {:else}
+                  <Input
+                    inputSize="sm"
+                    value={activeTask.model}
+                    placeholder="Theo mặc định"
+                    onchange={(e) => {
+                      void tasks.savePatch({ model: e.currentTarget.value.trim() });
+                      triggerSavedBadge();
+                    }}
+                  />
+                {/if}
+              </Field>
+
+              <Field label="Mức suy luận Feature">
+                <Select
+                  inputSize="sm"
+                  class="w-full"
+                  ariaLabel="Effort Feature"
+                  options={EFFORT_OPTIONS}
+                  value={activeTask.effort || 'high'}
+                  onvaluechange={(val) => {
+                    void tasks.savePatch({ effort: val });
+                    triggerSavedBadge();
+                  }}
+                />
+              </Field>
+            </div>
+          </section>
+        {/if}
+
+      {:else if activeSection === 'permissions'}
+        <!-- 1. Antigravity Tool Execution Policy Cards -->
+        <section class="flex flex-col gap-3">
+          <div>
+            <p class="text-[11px] font-medium tracking-wider text-muted uppercase">
+              Tool Execution Policy (Mặc định toàn cục)
+            </p>
+            <p class="mt-0.5 text-[12px] text-muted">
+              Quyết định cách Antigravity tự chạy hay hỏi duyệt khi sửa file, chạy terminal và gọi công cụ MCP.
+            </p>
+          </div>
+
+          <div class="grid grid-cols-1 gap-3 sm:grid-cols-2">
+            <button
+              type="button"
+              onclick={() => void persistSettings({ defaultAutoApprove: true })}
+              class={cx(
+                'flex flex-col gap-2 rounded-lg border p-3.5 text-left transition-colors',
+                draftDefaultAutoApprove
+                  ? 'border-success/70 bg-success-soft/25'
+                  : 'border-line bg-bg hover:border-line-strong',
+              )}
+            >
+              <div class="flex items-center justify-between gap-2">
+                <span class="inline-flex items-center gap-1.5 text-[12.5px] font-semibold text-fg-strong">
+                  <ShieldCheck size={14} class={draftDefaultAutoApprove ? 'text-success' : 'text-muted'} />
+                  Tự động duyệt (Always Proceed)
+                </span>
+                {#if draftDefaultAutoApprove}
+                  <Badge tone="success">Đang chọn</Badge>
+                {/if}
+              </div>
+              <p class="text-[11.5px] leading-relaxed text-muted">
+                Tự động duyệt sửa file, chạy lệnh terminal và gọi MCP server (kể cả <code class="font-mono">agy-fast</code>) không cần bấm Accept thủ công.
+              </p>
+            </button>
+
+            <button
+              type="button"
+              onclick={() => void persistSettings({ defaultAutoApprove: false })}
+              class={cx(
+                'flex flex-col gap-2 rounded-lg border p-3.5 text-left transition-colors',
+                !draftDefaultAutoApprove
+                  ? 'border-warning/70 bg-warning-soft/25'
+                  : 'border-line bg-bg hover:border-line-strong',
+              )}
+            >
+              <div class="flex items-center justify-between gap-2">
+                <span class="inline-flex items-center gap-1.5 text-[12.5px] font-semibold text-fg-strong">
+                  <AlertTriangle size={14} class={!draftDefaultAutoApprove ? 'text-warning' : 'text-muted'} />
+                  Hỏi duyệt trước (Request Review)
+                </span>
+                {#if !draftDefaultAutoApprove}
+                  <Badge tone="warning">Đang chọn</Badge>
+                {/if}
+              </div>
+              <p class="text-[11.5px] leading-relaxed text-muted">
+                Dừng lại và hiện thẻ xác nhận trong Antigravity Chat để bạn duyệt từng thao tác sửa code, lệnh shell hoặc MCP.
+              </p>
+            </button>
+          </div>
+
+          <div class="flex flex-wrap items-center justify-between gap-2 rounded-md border border-line bg-bg px-3.5 py-2.5">
+            <span class="text-[11.5px] text-muted">
+              Mọi Feature tạo mới sẽ tự nhận chính sách <strong class="text-fg-strong">{draftDefaultAutoApprove ? 'Always Proceed (Auto)' : 'Request Review'}</strong>. Muốn cập nhật cả các Feature cũ?
+            </span>
+            <Button
+              size="xs"
+              variant="secondary"
+              loading={bulkApplying}
+              onclick={() => void persistSettings(undefined, { applyAutoApproveToAllTasks: true })}
+            >
+              Áp dụng cho tất cả Feature hiện có
+            </Button>
+          </div>
+        </section>
+
+        <!-- 2. Per-Feature Override -->
+        {#if activeTask}
+          <section class="flex flex-col gap-2.5 rounded-md border border-line bg-bg p-4">
+            <div class="flex items-center justify-between gap-2">
+              <span class="text-[11px] font-medium tracking-wider text-muted uppercase">
+                Ghi đè riêng · {activeTask.title || 'Feature đang mở'}
+              </span>
+              <Badge tone={activeTask.autoApprove ? 'success' : 'warning'}>
+                {activeTask.autoApprove ? 'Auto' : 'Đang hỏi duyệt'}
+              </Badge>
+            </div>
+            <Toggle
+              checked={!!activeTask.autoApprove}
+              label="Tự động duyệt quyền cho Feature này"
+              description="Đồng bộ trực tiếp với nút khiên trên thanh tiêu đề Antigravity Chat và phiên ACP đang chạy"
+              onchange={(v) => {
+                void tasks.savePatch({ autoApprove: v });
+                triggerSavedBadge();
+              }}
+            />
+          </section>
+        {/if}
+
+        <!-- 3. Terminal Sandbox -->
+        <section class="flex flex-col gap-2 rounded-md border border-line bg-bg p-4">
+          <div class="flex items-center gap-2 text-[11px] font-medium tracking-wider text-muted uppercase">
+            <Terminal size={12.5} />
+            <span>Bảo mật &amp; Cô lập (Sandbox)</span>
+          </div>
+          <Toggle
+            checked={draftSandbox}
+            label="Chạy Terminal Sandbox (--sandbox)"
+            description="Cô lập các lệnh shell của Agent trong sandbox hệ điều hành (rất nên bật khi dùng Always Proceed / Auto)"
+            onchange={(v) => void persistSettings({ agySandbox: v })}
+          />
+        </section>
+
+      {:else if activeSection === 'extensions'}
+        <div class="flex flex-wrap items-center justify-between gap-2">
+          <div class="relative min-w-[200px] flex-1">
+            <Search size={12.5} class="pointer-events-none absolute top-1/2 left-2.5 -translate-y-1/2 text-muted" aria-hidden="true" />
+            <input
+              type="text"
+              bind:value={extFilter}
+              placeholder="Lọc MCP Server hoặc Plugin…"
+              aria-label="Lọc MCP Server hoặc Plugin"
+              class="h-8 w-full rounded-md border border-line bg-bg pr-3 pl-7.5 text-[12px] text-fg-strong placeholder:text-muted focus:border-line-strong focus:outline-none"
+            />
+          </div>
+          <Button size="xs" variant="outline" icon={RefreshCw} loading={loadingExtensions} onclick={loadExtensionsAndRemote}>
+            Làm mới
+          </Button>
+        </div>
+
+        <!-- MCP Servers -->
+        <div class="flex flex-col gap-2">
+          <span class="inline-flex items-center gap-1.5 font-mono text-[11px] font-medium text-muted">
+            <Server size={12} /> MCP Servers ({filteredMcpServers.length})
+          </span>
+          {#if filteredMcpServers.length === 0}
+            <div class="rounded-md border border-line bg-bg px-3.5 py-3 text-[12px] text-muted">
+              {(extensionsData?.mcpServers?.length ?? 0) === 0
+                ? 'Chưa có MCP server độc lập nào trong `agy mcp list`.'
+                : 'Không có MCP server nào khớp từ khóa lọc.'}
+            </div>
+          {:else}
+            <div class="flex flex-col divide-y divide-line overflow-hidden rounded-md border border-line bg-bg">
+              {#each filteredMcpServers as srv (srv.name)}
+                <div class="flex items-center justify-between gap-3 px-3.5 py-2.5">
+                  <div class="min-w-0 flex-1">
+                    <div class="flex items-center gap-2">
+                      <span class="font-mono text-[12px] font-semibold text-fg-strong">{srv.name}</span>
+                      <Badge tone={srv.enabled ? 'success' : 'neutral'}>{srv.type}</Badge>
+                    </div>
+                    {#if srv.target}
+                      <p class="mt-0.5 truncate font-mono text-[10.5px] text-muted" title={srv.target}>{srv.target}</p>
+                    {/if}
+                  </div>
+                  <div class="shrink-0">
+                    <Toggle
+                      checked={srv.enabled}
+                      disabled={togglingExt === `mcp:${srv.name}`}
+                      label={srv.enabled ? 'Đang bật' : 'Đang tắt'}
+                      onchange={(nextVal) => void toggleMcpServer(srv.name, nextVal)}
+                    />
+                  </div>
+                </div>
+              {/each}
+            </div>
+          {/if}
+        </div>
+
+        <!-- Plugins -->
+        <div class="flex flex-col gap-2">
+          <span class="inline-flex items-center gap-1.5 font-mono text-[11px] font-medium text-muted">
+            <Blocks size={12} /> Plugins ({filteredPlugins.length})
+          </span>
+          {#if filteredPlugins.length === 0}
+            <div class="rounded-md border border-line bg-bg px-3.5 py-3 text-[12px] text-muted">
+              {(extensionsData?.plugins?.length ?? 0) === 0
+                ? 'Chưa cài plugin nào trong `agy plugins list`.'
+                : 'Không có Plugin nào khớp từ khóa lọc.'}
+            </div>
+          {:else}
+            <div class="flex flex-col divide-y divide-line overflow-hidden rounded-md border border-line bg-bg">
+              {#each filteredPlugins as pl (pl.name)}
+                <div class="flex items-start justify-between gap-3 px-3.5 py-2.5">
+                  <div class="min-w-0 flex-1">
+                    <div class="flex flex-wrap items-center gap-1.5">
+                      <span class="font-mono text-[12px] font-semibold text-fg-strong">{pl.name}</span>
+                      {#if pl.version}
+                        <span class="font-mono text-[10px] text-muted">v{pl.version}</span>
+                      {/if}
+                      <Badge tone={pl.enabled ? 'success' : 'neutral'}>{pl.enabled ? 'Đang bật' : 'Đang tắt'}</Badge>
+                    </div>
+                    <div class="mt-1 flex flex-wrap gap-2 font-mono text-[10px] text-muted">
+                      {#if (pl.skills?.length ?? 0) > 0}<span>{pl.skills?.length} skills</span>{/if}
+                      {#if (pl.mcpServers?.length ?? 0) > 0}<span>{pl.mcpServers?.length} MCP</span>{/if}
+                      {#if (pl.agents?.length ?? 0) > 0}<span>{pl.agents?.length} agents</span>{/if}
+                      {#if (pl.rules?.length ?? 0) > 0}<span>{pl.rules?.length} rules</span>{/if}
+                      {#if (pl.hooks?.length ?? 0) > 0}<span>{pl.hooks?.length} hooks</span>{/if}
+                    </div>
+                  </div>
+                  <div class="shrink-0">
+                    <Toggle
+                      checked={pl.enabled}
+                      disabled={togglingExt === `plugin:${pl.name}`}
+                      label={pl.enabled ? 'Đang bật' : 'Đang tắt'}
+                      onchange={(nextVal) => void toggleAgyPlugin(pl.name, nextVal)}
+                    />
+                  </div>
+                </div>
+              {/each}
+            </div>
+          {/if}
+        </div>
+
+      {:else if activeSection === 'workspace'}
+        {#if activeTask}
+          <section class="flex flex-col gap-3 rounded-md border border-line bg-bg p-4">
+            <span class="text-[11px] font-medium tracking-wider text-muted uppercase">
+              Repo của Feature đang mở · {activeTask.title || 'Untitled'}
+            </span>
+            <Field label="Repo đích">
+              {#snippet actions()}
+                {#if hasNativeDialogs}
+                  <Button size="xs" variant="outline" icon={FolderOpen} onclick={browseTaskRepo}>Chọn…</Button>
+                {/if}
+              {/snippet}
+              <Input
+                mono
+                inputSize="sm"
+                value={activeTask.repoPath}
+                placeholder="/đường/dẫn/tới/repo"
+                onchange={(e) => {
+                  void tasks.savePatch({ repoPath: e.currentTarget.value.trim() });
+                  triggerSavedBadge();
+                }}
+              />
+            </Field>
+          </section>
+        {/if}
+
+        <section class="flex flex-col gap-3 rounded-md border border-line bg-bg p-4">
+          <span class="text-[11px] font-medium tracking-wider text-muted uppercase">Workspace mặc định &amp; Git</span>
+          <Field label="Thư mục Repo mặc định">
+            {#snippet actions()}
+              {#if hasNativeDialogs}
+                <Button size="xs" variant="outline" icon={FolderOpen} onclick={browseDefaultRepo}>Chọn Repo…</Button>
+              {/if}
+              {#if draftRepo.trim()}
+                <Button size="xs" variant="ghost" onclick={() => void openFolder('defaultRepo')}>Mở Finder</Button>
+              {/if}
+            {/snippet}
+            <Input
+              mono
+              inputSize="sm"
+              bind:value={draftRepo}
+              placeholder="VD: /Users/<ten>/projects/viettel-oa-frontend"
+              onblur={() => void persistSettings()}
+              onkeydown={(e) => {
+                if (e.key === 'Enter') void persistSettings();
+              }}
+            />
+          </Field>
+
+          <div class="border-t border-line/70 pt-2.5">
+            <Toggle
+              checked={gitStore.autoSwitchFeature}
+              label="Tự chuyển Feature theo nhánh Git"
+              description="Khi đổi sang nhánh Git đã có Feature gắn sẵn, tự động mở Feature đó thay vì chỉ hiện gợi ý"
+              onchange={(v) => {
+                gitStore.setAutoSwitchFeature(v);
+                triggerSavedBadge();
+              }}
+            />
+          </div>
+        </section>
+
+        <section class="flex flex-col gap-2.5 rounded-md border border-line bg-bg p-4 text-[11.5px] text-muted">
+          <span class="text-[11px] font-medium tracking-wider uppercase">Thư mục dữ liệu &amp; Figma Plugin</span>
+          <div class="flex items-center justify-between gap-2">
+            <span class="truncate" title={ui.appInfo.tasksDir}>Tasks: {ui.appInfo.tasksDir || '—'}</span>
+            <Button size="xs" variant="outline" icon={FolderOpen} onclick={() => void openFolder('tasksDir')}>
+              Mở Tasks
+            </Button>
+          </div>
+          <div class="flex items-center justify-between gap-2">
+            <span class="min-w-0 flex-1 truncate" title={ui.appInfo.figmaPluginManifestPath}>
+              Figma Plugin: {ui.appInfo.figmaPluginManifestPath || '—'}
+            </span>
+            <div class="flex shrink-0 items-center gap-1.5">
+              {#if ui.appInfo.figmaPluginManifestPath}
+                <Button size="xs" variant="ghost" icon={ClipboardCopy} onclick={() => void copyFigmaManifestPath()}>
+                  Copy path
+                </Button>
+              {/if}
+              <Button size="xs" variant="outline" icon={FolderOpen} onclick={() => void openFolder('figmaPlugin')}>
+                manifest.json
+              </Button>
+            </div>
+          </div>
+        </section>
+
+        <!-- Advanced CLI Overrides (cleanly tucked inside collapsible details) -->
+        <details class="rounded-md border border-line bg-bg p-4">
+          <summary class="flex cursor-pointer list-none items-center justify-between text-[12px] font-medium text-fg-strong select-none">
+            <span>Cấu hình Agent CLI nâng cao</span>
+            <Badge tone={activeAgent ? 'success' : 'neutral'}>
+              {activeAgent ? `Đang nối: ${activeAgent.provider}` : 'Copy Context'}
+            </Badge>
+          </summary>
+
+          <div class="mt-3 flex flex-col gap-3 border-t border-line/70 pt-3">
+            <Field label="Provider CLI thực thi">
+              <Select
+                inputSize="sm"
+                class="w-full"
+                ariaLabel="CLI thực thi khi chạy trực tiếp từ Kounter"
+                options={PROVIDER_OPTIONS}
+                value={draftProvider}
+                onvaluechange={(val) => void persistSettings({ agentProvider: normalizeProvider(val) })}
+              />
+            </Field>
+
+            {#if detectedAgents.length > 0}
+              <div class="flex flex-wrap items-center gap-1.5">
+                <span class="text-[11px] text-muted">Phát hiện trên máy:</span>
+                {#each detectedAgents as ag (ag.provider)}
+                  {@const isPicked =
+                    draftProvider === ag.provider ||
+                    (draftProvider === 'auto' && activeAgent?.provider === ag.provider)}
+                  <button
+                    type="button"
+                    title={ag.bin}
+                    onclick={() => void selectDetectedAgent(ag.provider)}
+                    class={cx(
+                      'inline-flex h-6 items-center gap-1 rounded-[4px] border px-2 text-[11px] transition-colors',
+                      isPicked
+                        ? 'border-fg/70 bg-surface-2 text-fg-strong'
+                        : 'border-line bg-surface text-muted hover:text-fg-strong',
+                    )}
+                  >
+                    <CheckCircle2 size={10} />
+                    {ag.provider}
+                  </button>
+                {/each}
+              </div>
+            {/if}
+
+            <div class="grid grid-cols-1 gap-2.5 sm:grid-cols-2">
+              <Field label="Đường dẫn Agent CLI (tùy chọn)">
+                <Input
+                  mono
+                  inputSize="sm"
+                  bind:value={draftAgy}
+                  placeholder={draftProvider === 'custom' ? '/usr/local/bin/my-agent' : 'Tự động dò trong PATH'}
+                  onblur={() => void persistSettings()}
+                />
+              </Field>
+              <Field label="Đường dẫn Python TLGP (tùy chọn)">
+                <Input
+                  mono
+                  inputSize="sm"
+                  bind:value={draftPython}
+                  placeholder="Tự động dò python3 + docx/PIL"
+                  onblur={() => void persistSettings()}
+                />
+              </Field>
+            </div>
+
+            {#if draftProvider === 'custom'}
+              <Field label={'Mẫu tham số CLI tùy chỉnh ({prompt}, {repo}, {taskDir}, {mode})'}>
+                <Input
+                  mono
+                  inputSize="sm"
+                  bind:value={draftCustomArgs}
+                  placeholder={'VD: --cwd "{repo}" -p "{prompt}"'}
+                  onblur={() => void persistSettings()}
+                />
+              </Field>
+            {/if}
+          </div>
+        </details>
+
+      {:else if activeSection === 'appearance'}
         <div class="flex flex-col gap-3">
           <div class="flex flex-wrap items-end justify-between gap-2">
             <div>
@@ -472,7 +1346,6 @@
                     : 'border-line bg-bg hover:border-line-strong',
                 )}
               >
-                <!-- Mini preview bar matching LearnHarness Theme Card -->
                 <div
                   class="flex h-7 w-full items-center justify-between rounded-[4px] border px-2"
                   style={`background:${p.colors.background}; border-color:${p.colors.border};`}
@@ -585,419 +1458,6 @@
           </div>
         </div>
 
-      {:else if activeSection === 'workspace'}
-        {#if activeTask}
-          <div class="flex flex-col gap-3 rounded-md border border-line bg-bg p-4">
-            <div class="flex flex-wrap items-center justify-between gap-2">
-              <span class="text-[11px] tracking-widest text-muted uppercase">
-                Feature đang mở · {activeTask.title || 'Untitled'}
-              </span>
-              <span class="text-[10.5px] text-muted">Tự động lưu</span>
-            </div>
-
-            <Field label="Repo đích">
-              {#snippet actions()}
-                {#if hasNativeDialogs}
-                  <Button size="xs" variant="outline" icon={FolderOpen} onclick={browseTaskRepo}>Chọn…</Button>
-                {/if}
-              {/snippet}
-              <Input
-                mono
-                inputSize="sm"
-                value={activeTask.repoPath}
-                placeholder="/đường/dẫn/tới/repo"
-                onchange={(e) => tasks.savePatch({ repoPath: e.currentTarget.value.trim() })}
-              />
-            </Field>
-
-            <div class="grid grid-cols-1 gap-2.5 sm:grid-cols-[140px_minmax(0,1fr)]">
-              <Field label="Effort">
-                <Select
-                  inputSize="sm"
-                  mono
-                  class="w-full"
-                  ariaLabel="Effort"
-                  options={EFFORT_OPTIONS}
-                  value={activeTask.effort || 'high'}
-                  onvaluechange={(val) => tasks.savePatch({ effort: val })}
-                />
-              </Field>
-
-              <Field label="Model (tùy chọn)">
-                {#if (agyCaps?.baseModels?.length ?? 0) > 0 && (draftProvider === 'auto' || draftProvider === 'agy')}
-                  <Select
-                    inputSize="sm"
-                    class="w-full"
-                    ariaLabel="Model Antigravity"
-                    options={modelSelectOptions}
-                    value={activeTask.model || ''}
-                    onvaluechange={(val) => tasks.savePatch({ model: val })}
-                  />
-                {:else}
-                  <Input
-                    inputSize="sm"
-                    value={activeTask.model}
-                    placeholder="Mặc định của Antigravity"
-                    onchange={(e) => tasks.savePatch({ model: e.currentTarget.value.trim() })}
-                  />
-                {/if}
-              </Field>
-            </div>
-
-            <div class="flex flex-col gap-2.5 border-t border-line/70 pt-2.5">
-              <Toggle
-                checked={!!activeTask.autoApprove}
-                label="Auto-approve"
-                description="Tự động đồng ý tool permissions khi chạy Agent CLI trực tiếp"
-                onchange={(v) => tasks.savePatch({ autoApprove: v })}
-              />
-              <Toggle
-                checked={gitStore.autoSwitchFeature}
-                label="Tự chuyển Feature theo nhánh Git"
-                description="Khi switch sang nhánh đã có Feature gắn sẵn, tự động mở Feature đó thay vì chỉ hiện gợi ý 1-click"
-                onchange={(v) => gitStore.setAutoSwitchFeature(v)}
-              />
-            </div>
-          </div>
-        {/if}
-
-        <div class="flex items-center justify-between gap-2">
-          <p class="font-prose text-[13.5px] text-muted">
-            Cài đặt mặc định theo máy — dùng chung cho Figma → Code, VDI, TLGP và Hiểu nghiệp vụ.
-          </p>
-          <Button size="xs" variant="primary" icon={Save} loading={saving} onclick={saveSettings}>
-            Lưu cài đặt
-          </Button>
-        </div>
-
-        <Field label="Thư mục Repo mặc định">
-          {#snippet actions()}
-            {#if hasNativeDialogs}
-              <Button size="xs" variant="outline" icon={FolderOpen} onclick={browseDefaultRepo}>Chọn Repo…</Button>
-            {/if}
-            {#if draftRepo.trim()}
-              <Button size="xs" variant="ghost" onclick={() => void openFolder('defaultRepo')}>Mở Finder</Button>
-            {/if}
-          {/snippet}
-          <Input
-            mono
-            inputSize="sm"
-            bind:value={draftRepo}
-            placeholder="VD: /Users/<ten>/projects/viettel-oa-frontend"
-          />
-        </Field>
-
-        <div class="flex flex-col gap-3 rounded-md border border-line bg-bg p-4">
-          <div class="flex flex-wrap items-center justify-between gap-2">
-            <span class="text-[11px] tracking-widest text-muted uppercase">External Agent CLI</span>
-            {#if activeAgent}
-              <Badge tone="success">Đang nối: {activeAgent.provider}</Badge>
-            {:else}
-              <Badge tone="neutral">Copy Context Mode</Badge>
-            {/if}
-          </div>
-
-          <Field label="CLI thực thi khi chạy trực tiếp từ Kounter">
-            <Select
-              inputSize="md"
-              class="w-full"
-              ariaLabel="CLI thực thi khi chạy trực tiếp từ Kounter"
-              options={PROVIDER_OPTIONS}
-              bind:value={draftProvider}
-            />
-          </Field>
-
-          {#if detectedAgents.length > 0}
-            <div class="flex flex-wrap items-center gap-1.5">
-              <span class="text-[11px] text-muted">Phát hiện trên máy:</span>
-              {#each detectedAgents as ag (ag.provider)}
-                {@const isPicked =
-                  draftProvider === ag.provider ||
-                  (draftProvider === 'auto' && activeAgent?.provider === ag.provider)}
-                <button
-                  type="button"
-                  title={ag.bin}
-                  onclick={() => void selectDetectedAgent(ag.provider)}
-                  class={cx(
-                    'inline-flex h-6 items-center gap-1 rounded-[4px] border px-2 text-[11px] transition-colors',
-                    isPicked
-                      ? 'border-fg/70 bg-surface-2 text-fg-strong'
-                      : 'border-line bg-surface text-muted hover:text-fg-strong',
-                  )}
-                >
-                  <CheckCircle2 size={10} />
-                  {ag.provider}
-                </button>
-              {/each}
-            </div>
-          {/if}
-
-          {#if draftProvider === 'auto' || draftProvider === 'agy'}
-            <div class="flex flex-col gap-2.5 border-t border-line/70 pt-3">
-              <Field label="Giao thức kết nối Antigravity Harness nguyên bản">
-                <Select
-                  inputSize="md"
-                  class="w-full"
-                  ariaLabel="Giao thức Antigravity"
-                  options={TRANSPORT_OPTIONS}
-                  bind:value={draftTransport}
-                />
-              </Field>
-
-              <Toggle
-                checked={draftSandbox}
-                label="Chạy Terminal Sandbox (--sandbox)"
-                description="Cô lập lệnh shell của Agent trong sandbox hệ điều hành (khuyên dùng cùng chế độ Auto)"
-                onchange={(v) => (draftSandbox = v)}
-              />
-
-              <div class="flex flex-col gap-2 rounded-[5px] border border-line bg-surface/50 p-3">
-                <div class="flex items-center justify-between gap-2">
-                  <div class="flex items-center gap-2 text-[11.5px]">
-                    <span class="font-medium text-fg-strong">Antigravity Harness</span>
-                    {#if agyCaps?.installed}
-                      <span class="font-mono text-[10.5px] text-success">
-                        v{agyCaps.version || '—'}{agyCaps.acpSupported ? ' · ACP v1' : ''}
-                      </span>
-                    {:else}
-                      <span class="font-mono text-[10.5px] text-muted">Chưa phát hiện `agy`</span>
-                    {/if}
-                  </div>
-                  <Button
-                    size="xs"
-                    variant="ghost"
-                    icon={RefreshCw}
-                    loading={agent.loadingCapabilities}
-                    onclick={() => void agent.loadCapabilities(true)}
-                  >
-                    Làm mới
-                  </Button>
-                </div>
-
-                {#if (agyCaps?.quota?.length ?? 0) > 0}
-                  <div class="grid grid-cols-1 gap-2 sm:grid-cols-2">
-                    {#each agyCaps?.quota ?? [] as q (`${q.group}-${q.windowLabel}`)}
-                      <div class="flex flex-col gap-1 rounded-[4px] border border-line bg-bg px-2.5 py-1.5">
-                        <div class="flex items-center justify-between gap-2 text-[10.5px]">
-                          <span class="truncate font-medium text-fg">{q.group} · {q.window === '5h' ? '5 giờ' : 'Tuần'}</span>
-                          <span class="shrink-0 font-mono text-fg-strong tabular-nums">{q.remainingPct}%</span>
-                        </div>
-                        <div class="h-1 w-full overflow-hidden rounded-full bg-surface-2">
-                          <div
-                            class={cx('h-full rounded-full', quotaBarColor(q.remainingPct))}
-                            style={`width: ${Math.max(0, Math.min(100, q.remainingPct))}%;`}
-                          ></div>
-                        </div>
-                        {#if q.resetAt}
-                          <span class="font-mono text-[9.5px] text-muted">Reset: {q.resetAt}</span>
-                        {/if}
-                      </div>
-                    {/each}
-                  </div>
-                {/if}
-
-                <div class="flex flex-wrap items-center justify-between gap-2 border-t border-line/70 pt-2.5">
-                  <div class="flex items-center gap-2 text-[11px]">
-                    <Radio size={13} class={remoteStatus?.running ? 'text-success' : 'text-muted'} />
-                    <span class="font-medium text-fg-strong">Remote Control</span>
-                    <span class="font-mono text-[10.5px] text-muted">
-                      {remoteStatus?.running
-                        ? `Đang bật${remoteStatus.instanceName ? ` · ${remoteStatus.instanceName}` : ''}`
-                        : 'Đang tắt'}
-                    </span>
-                  </div>
-                  <div class="flex items-center gap-1.5">
-                    {#if remoteStatus?.url}
-                      <Button size="xs" variant="ghost" onclick={() => void openExternal(remoteStatus?.url || '')}>
-                        Mở URL
-                      </Button>
-                    {/if}
-                    <Button
-                      size="xs"
-                      variant={remoteStatus?.running ? 'danger' : 'outline'}
-                      loading={remoteBusy}
-                      onclick={toggleRemoteControl}
-                    >
-                      {remoteStatus?.running ? 'Tắt Remote' : 'Bật Remote'}
-                    </Button>
-                    <Button
-                      size="xs"
-                      variant="outline"
-                      icon={LogIn}
-                      loading={loginBusy}
-                      onclick={launchAgyLogin}
-                      title="Mở Terminal chạy `agy acp --login` để đăng nhập tài khoản Google nguyên bản"
-                    >
-                      Đăng nhập agy
-                    </Button>
-                  </div>
-                </div>
-
-                <p class="text-[10.5px] leading-relaxed text-muted">
-                  Kounter chạy trực tiếp binary <code class="font-mono">agy</code> nguyên bản qua giao thức chính thức (<code class="font-mono">agy acp --stdio</code>, <code class="font-mono">agy models</code>, <code class="font-mono">agy usage</code>) — không can thiệp hay proxy OAuth token.
-                </p>
-              </div>
-            </div>
-          {/if}
-
-          <div class="grid grid-cols-1 gap-2.5 sm:grid-cols-2">
-            <Field label="Đường dẫn Agent CLI (tùy chọn)">
-              <Input
-                mono
-                inputSize="sm"
-                bind:value={draftAgy}
-                placeholder={draftProvider === 'custom' ? '/usr/local/bin/my-agent' : 'Tự động dò trong PATH'}
-              />
-            </Field>
-            <Field label="Đường dẫn Python TLGP (tùy chọn)">
-              <Input mono inputSize="sm" bind:value={draftPython} placeholder="Tự động dò python3 + docx/PIL" />
-            </Field>
-          </div>
-
-          {#if draftProvider === 'custom'}
-            <Field label={'Mẫu tham số CLI tùy chỉnh ({prompt}, {repo}, {taskDir}, {mode})'}>
-              <Input mono inputSize="sm" bind:value={draftCustomArgs} placeholder={'VD: --cwd "{repo}" -p "{prompt}"'} />
-            </Field>
-          {/if}
-        </div>
-
-        <div class="flex flex-col gap-2.5 border-t border-line pt-4 text-[11.5px] text-muted">
-          <div class="flex items-center justify-between gap-2">
-            <span class="truncate" title={ui.appInfo.tasksDir}>Tasks: {ui.appInfo.tasksDir || '—'}</span>
-            <Button size="xs" variant="outline" icon={FolderOpen} onclick={() => void openFolder('tasksDir')}>
-              Mở Tasks
-            </Button>
-          </div>
-          <div class="flex items-center justify-between gap-2">
-            <span class="min-w-0 flex-1 truncate" title={ui.appInfo.figmaPluginManifestPath}>
-              Figma Plugin: {ui.appInfo.figmaPluginManifestPath || '—'}
-            </span>
-            <div class="flex shrink-0 items-center gap-1.5">
-              {#if ui.appInfo.figmaPluginManifestPath}
-                <Button size="xs" variant="ghost" icon={ClipboardCopy} onclick={() => void copyFigmaManifestPath()}>
-                  Copy path
-                </Button>
-              {/if}
-              <Button size="xs" variant="outline" icon={FolderOpen} onclick={() => void openFolder('figmaPlugin')}>
-                manifest.json
-              </Button>
-            </div>
-          </div>
-        </div>
-
-      {:else if activeSection === 'extensions'}
-        <div class="flex items-center justify-between gap-2">
-          <div>
-            <p class="font-prose text-[13.5px] text-muted">
-              Quản lý trực tiếp MCP Servers, Plugins và Custom Agents từ binary <code class="font-mono">agy</code> nguyên bản.
-            </p>
-          </div>
-          <Button size="xs" variant="outline" icon={RefreshCw} loading={loadingExtensions} onclick={loadExtensionsAndRemote}>
-            Làm mới
-          </Button>
-        </div>
-
-        <!-- Custom Agent (--agent) -->
-        <div class="flex flex-col gap-2.5 rounded-md border border-line bg-bg p-4">
-          <div class="flex items-center justify-between gap-2">
-            <span class="font-mono text-[11px] font-medium text-muted">Custom Agent (--agent)</span>
-            <Button size="xs" variant="primary" icon={Save} loading={saving} onclick={saveSettings}>
-              Áp dụng
-            </Button>
-          </div>
-          <Select
-            inputSize="sm"
-            class="w-full"
-            ariaLabel="Chọn Custom Agent cho phiên ACP"
-            options={customAgentOptions}
-            bind:value={draftAgyAgent}
-          />
-          <p class="text-[11px] text-muted">
-            Khi chọn agent riêng (VD: <code class="font-mono">firestore-rules-author</code>), Kounter sẽ truyền <code class="font-mono">--agent &lt;tên&gt;</code> vào <code class="font-mono">agy acp --stdio</code>.
-          </p>
-        </div>
-
-        <!-- MCP Servers -->
-        <div class="flex flex-col gap-2">
-          <div class="flex items-center justify-between">
-            <span class="inline-flex items-center gap-1.5 font-mono text-[11px] font-medium text-muted">
-              <Server size={12} /> MCP Servers ({extensionsData?.mcpServers?.length ?? 0})
-            </span>
-          </div>
-          {#if (extensionsData?.mcpServers?.length ?? 0) === 0}
-            <div class="rounded-md border border-line bg-bg px-3.5 py-3 text-[12px] text-muted">
-              Chưa có MCP server độc lập nào trong <code class="font-mono">agy mcp list</code>.
-            </div>
-          {:else}
-            <div class="flex flex-col divide-y divide-line overflow-hidden rounded-md border border-line bg-bg">
-              {#each extensionsData?.mcpServers ?? [] as srv (srv.name)}
-                <div class="flex items-center justify-between gap-3 px-3.5 py-2.5">
-                  <div class="min-w-0 flex-1">
-                    <div class="flex items-center gap-2">
-                      <span class="font-mono text-[12px] font-semibold text-fg-strong">{srv.name}</span>
-                      <Badge tone={srv.enabled ? 'success' : 'neutral'}>{srv.type}</Badge>
-                    </div>
-                    {#if srv.target}
-                      <p class="mt-0.5 truncate font-mono text-[10.5px] text-muted" title={srv.target}>{srv.target}</p>
-                    {/if}
-                  </div>
-                  <Button
-                    size="xs"
-                    variant={srv.enabled ? 'outline' : 'primary'}
-                    loading={togglingExt === `mcp:${srv.name}`}
-                    onclick={() => void toggleMcpServer(srv.name, !srv.enabled)}
-                  >
-                    {srv.enabled ? 'Tắt' : 'Bật'}
-                  </Button>
-                </div>
-              {/each}
-            </div>
-          {/if}
-        </div>
-
-        <!-- Plugins -->
-        <div class="flex flex-col gap-2">
-          <span class="inline-flex items-center gap-1.5 font-mono text-[11px] font-medium text-muted">
-            <Blocks size={12} /> Plugins ({extensionsData?.plugins?.length ?? 0})
-          </span>
-          {#if (extensionsData?.plugins?.length ?? 0) === 0}
-            <div class="rounded-md border border-line bg-bg px-3.5 py-3 text-[12px] text-muted">
-              Chưa cài plugin nào trong <code class="font-mono">agy plugins list</code>.
-            </div>
-          {:else}
-            <div class="flex flex-col divide-y divide-line overflow-hidden rounded-md border border-line bg-bg">
-              {#each extensionsData?.plugins ?? [] as pl (pl.name)}
-                <div class="flex items-start justify-between gap-3 px-3.5 py-2.5">
-                  <div class="min-w-0 flex-1">
-                    <div class="flex flex-wrap items-center gap-1.5">
-                      <span class="font-mono text-[12px] font-semibold text-fg-strong">{pl.name}</span>
-                      {#if pl.version}
-                        <span class="font-mono text-[10px] text-muted">v{pl.version}</span>
-                      {/if}
-                      <Badge tone={pl.enabled ? 'success' : 'neutral'}>{pl.enabled ? 'Đang bật' : 'Đang tắt'}</Badge>
-                    </div>
-                    <div class="mt-1 flex flex-wrap gap-2 font-mono text-[10px] text-muted">
-                      {#if (pl.skills?.length ?? 0) > 0}<span>{pl.skills?.length} skills</span>{/if}
-                      {#if (pl.mcpServers?.length ?? 0) > 0}<span>{pl.mcpServers?.length} MCP</span>{/if}
-                      {#if (pl.agents?.length ?? 0) > 0}<span>{pl.agents?.length} agents</span>{/if}
-                      {#if (pl.rules?.length ?? 0) > 0}<span>{pl.rules?.length} rules</span>{/if}
-                      {#if (pl.hooks?.length ?? 0) > 0}<span>{pl.hooks?.length} hooks</span>{/if}
-                    </div>
-                  </div>
-                  <Button
-                    size="xs"
-                    variant={pl.enabled ? 'outline' : 'primary'}
-                    loading={togglingExt === `plugin:${pl.name}`}
-                    onclick={() => void toggleAgyPlugin(pl.name, !pl.enabled)}
-                  >
-                    {pl.enabled ? 'Tắt' : 'Bật'}
-                  </Button>
-                </div>
-              {/each}
-            </div>
-          {/if}
-        </div>
-
       {:else if activeSection === 'environment'}
         <div class="flex items-center justify-between">
           <div class="flex items-center gap-2">
@@ -1031,7 +1491,23 @@
                     <span class="font-medium text-fg-strong">{chk.label}</span>
                     <span class="truncate text-[10.5px] text-muted" title={chk.detail}>{chk.detail}</span>
                   </div>
-                  <p class="font-prose mt-0.5 text-[12.5px] text-muted">{chk.hint}</p>
+                  <div class="mt-0.5 flex items-start justify-between gap-2">
+                    <p class="font-prose min-w-0 flex-1 text-[12.5px] text-muted">{chk.hint}</p>
+                    {#if chk.fixCommand && chk.status !== 'ok'}
+                      <button
+                        type="button"
+                        onclick={() => {
+                          void copyText(chk.fixCommand || '');
+                          toasts.success(`Đã copy lệnh: ${chk.fixCommand}`);
+                        }}
+                        title={chk.fixCommand}
+                        class="inline-flex shrink-0 items-center gap-1 rounded-[4px] border border-line bg-surface px-2 py-0.5 text-[10.5px] font-medium text-fg-strong hover:border-line-strong hover:bg-surface-2"
+                      >
+                        <ClipboardCopy size={10.5} aria-hidden="true" />
+                        Copy lệnh sửa
+                      </button>
+                    {/if}
+                  </div>
                 </div>
               </div>
             {/each}
