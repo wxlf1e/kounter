@@ -101,6 +101,44 @@ pub fn extract_json_delta(base: &Map<String, Value>, target: &Map<String, Value>
     delta
 }
 
+/// Leaf counter mirroring `engine.js`'s `countLeaves`.
+pub fn count_leaves(v: &Value) -> usize {
+    match v {
+        Value::Object(map) => {
+            if map.is_empty() {
+                1
+            } else {
+                map.values().map(count_leaves).sum()
+            }
+        }
+        _ => 1,
+    }
+}
+
+/// Returns `true` when `target` deletes any key that existed in `base` or replaces a nested object
+/// with a primitive/array/smaller value that would shrink leaf count (requiring Tier 2 hunk patching).
+pub fn has_key_deletions_or_shrink(base: &Map<String, Value>, target: &Map<String, Value>) -> bool {
+    for (k, b_val) in base {
+        let Some(t_val) = target.get(k) else {
+            return true;
+        };
+        match (b_val, t_val) {
+            (Value::Object(bo), Value::Object(to)) => {
+                if has_key_deletions_or_shrink(bo, to) {
+                    return true;
+                }
+            }
+            (Value::Object(_), _) => {
+                if count_leaves(t_val) < count_leaves(b_val) {
+                    return true;
+                }
+            }
+            _ => {}
+        }
+    }
+    false
+}
+
 /// Recursively deep-merges `src` into `dst` (used when combining JSON deltas across non-contiguous commits).
 pub fn merge_json_objects(dst: &mut Map<String, Value>, src: &Map<String, Value>) {
     for (k, v) in src {

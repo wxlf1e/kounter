@@ -137,41 +137,121 @@ function multisetCount(lines, useTrim) {
   return map;
 }
 
+function nonEmptyLines(arr) {
+  return (arr || []).filter((l) => l.trim().length > 0);
+}
+
+function isDistinctiveAnchorLine(line) {
+  const trimmed = String(line || '').trim();
+  if (trimmed.length < 20) return false;
+  return !/^(\{|\}|\};|\)\s*;?|return;?|else\s*\{?|\/\/.*)$/.test(trimmed);
+}
+
+function trimLeadingBlanks(arr) {
+  let i = 0;
+  while (i < arr.length && arr[i].trim() === '') i++;
+  return { slice: arr.slice(i), trimmedCount: i };
+}
+
+function trimTrailingBlanks(arr) {
+  let end = arr.length;
+  while (end > 0 && arr[end - 1].trim() === '') end--;
+  return { slice: arr.slice(0, end), trimmedCount: arr.length - end };
+}
+
 function isHunkAlreadyApplied(lines, h, useTrim) {
   const pre = h.preContext || [];
   const add = h.addedLines || [];
   const rem = h.removedLines || [];
   const post = h.postContext || [];
+
+  // Pure-deletion hunks must never short-circuit via [...pre, ...add, ...post] alone
+  // if `rem` itself is still present in the file (e.g. when rem's tail matches pre's tail).
+  if (rem.length > 0 && add.length === 0) {
+    if (findSubarrayAll(lines, [...pre, ...rem, ...post], useTrim).length > 0) {
+      return false;
+    }
+    const remDistinct = nonEmptyLines(rem).length >= 2 || rem.some(isDistinctiveAnchorLine);
+    if (remDistinct && findSubarrayAll(lines, rem, useTrim).length > 0) {
+      return false;
+    }
+    if ((pre.length > 0 || post.length > 0) && findSubarrayAll(lines, [...pre, ...post], useTrim).length > 0) {
+      return true;
+    }
+    if (remDistinct && findSubarrayAll(lines, rem, useTrim).length === 0) {
+      return true;
+    }
+    const addNonEmpty = nonEmptyLines(add);
+    if (
+      (addNonEmpty.length >= 4 || (addNonEmpty.length >= 3 && addNonEmpty.some(isDistinctiveAnchorLine))) &&
+      findSubarrayAll(lines, add, useTrim).length > 0
+    ) {
+      return true;
+    }
+    return false;
+  }
+
   if (findSubarrayAll(lines, [...pre, ...add, ...post], useTrim).length > 0) {
     return true;
   }
+
   if (rem.length === 0 && add.length > 0) {
     // If the exact unpatched [pre, post] slot is still intact, this hunk has NOT been applied yet.
     if (pre.length > 0 && post.length > 0 && findSubarrayAll(lines, [...pre, ...post], useTrim).length > 0) {
       return false;
     }
-    const preAnchorOk = pre.filter((l) => l.trim()).length >= 2;
-    const postAnchorOk = post.filter((l) => l.trim()).length >= 2;
-    if (preAnchorOk && findSubarrayAll(lines, [...pre, ...add], useTrim).length > 0) {
+    const preClean = trimLeadingBlanks(pre).slice;
+    const postClean = trimTrailingBlanks(post).slice;
+    const preAnchorOk = nonEmptyLines(preClean).length >= 2;
+    const postAnchorOk = nonEmptyLines(postClean).length >= 2;
+    if (preAnchorOk && findSubarrayAll(lines, [...preClean, ...add], useTrim).length > 0) {
       return true;
     }
-    if (postAnchorOk && findSubarrayAll(lines, [...add, ...post], useTrim).length > 0) {
+    if (postAnchorOk && findSubarrayAll(lines, [...add, ...postClean], useTrim).length > 0) {
       return true;
     }
-    const preTail = pre.slice(-2);
-    if (preTail.filter((l) => l.trim()).length >= 2 && findSubarrayAll(lines, [...preTail, ...add], useTrim).length > 0) {
+    const preTail = trimLeadingBlanks(pre.slice(-3)).slice;
+    if (nonEmptyLines(preTail).length >= 2 && findSubarrayAll(lines, [...preTail, ...add], useTrim).length > 0) {
       return true;
     }
-    const postHead = post.slice(0, 2);
-    if (postHead.filter((l) => l.trim()).length >= 2 && findSubarrayAll(lines, [...add, ...postHead], useTrim).length > 0) {
+    const postHead = trimTrailingBlanks(post.slice(0, 3)).slice;
+    if (nonEmptyLines(postHead).length >= 2 && findSubarrayAll(lines, [...add, ...postHead], useTrim).length > 0) {
       return true;
+    }
+    // Single distinctive immediate anchor check
+    for (let i = pre.length - 1; i >= 0 && pre.length - 1 - i <= 1; i--) {
+      if (pre[i].trim() !== '') {
+        if (isDistinctiveAnchorLine(pre[i])) {
+          const anchorPlusBlanks = pre.slice(i);
+          if (findSubarrayAll(lines, [...anchorPlusBlanks, ...add], useTrim).length > 0) {
+            return true;
+          }
+        }
+        break;
+      }
+    }
+    for (let i = 0; i < post.length && i <= 1; i++) {
+      if (post[i].trim() !== '') {
+        if (isDistinctiveAnchorLine(post[i])) {
+          const blanksPlusAnchor = post.slice(0, i + 1);
+          if (findSubarrayAll(lines, [...add, ...blanksPlusAnchor], useTrim).length > 0) {
+            return true;
+          }
+        }
+        break;
+      }
+    }
+    if (h.atEof && (nonEmptyLines(add).length >= 2 || add.some(isDistinctiveAnchorLine))) {
+      if (findSubarrayAll(lines, add, useTrim).length > 0) {
+        return true;
+      }
     }
     const hasDistinctiveAdd = add.some((l) => l.trim().length >= 10);
     if (hasDistinctiveAdd && preAnchorOk && postAnchorOk) {
-      const preHits = findSubarrayAll(lines, pre, useTrim);
-      const postHits = findSubarrayAll(lines, post, useTrim);
+      const preHits = findSubarrayAll(lines, preClean, useTrim);
+      const postHits = findSubarrayAll(lines, postClean, useTrim);
       for (const pIdx of preHits) {
-        const spanStart = pIdx + pre.length;
+        const spanStart = pIdx + preClean.length;
         for (const qIdx of postHits) {
           if (qIdx >= spanStart + add.length && qIdx - spanStart <= add.length + 25) {
             if (findSubarrayAll(lines.slice(spanStart, qIdx), add, useTrim).length > 0) return true;
@@ -179,10 +259,37 @@ function isHunkAlreadyApplied(lines, h, useTrim) {
         }
       }
     }
+    const addNonEmpty = nonEmptyLines(add);
+    if (
+      (addNonEmpty.length >= 4 || (addNonEmpty.length >= 3 && addNonEmpty.some(isDistinctiveAnchorLine))) &&
+      findSubarrayAll(lines, add, useTrim).length > 0
+    ) {
+      return true;
+    }
+    return false;
   }
-  if (rem.length > 0 && add.length > 0 && findSubarrayAll(lines, [...pre, ...rem], useTrim).length === 0) {
+
+  // Replacement hunk (rem.length > 0 && add.length > 0)
+  if (findSubarrayAll(lines, [...pre, ...rem, ...post], useTrim).length > 0) {
+    const addNonEmpty = nonEmptyLines(add);
+    if (
+      (addNonEmpty.length >= 4 || (addNonEmpty.length >= 3 && addNonEmpty.some(isDistinctiveAnchorLine))) &&
+      findSubarrayAll(lines, add, useTrim).length > 0
+    ) {
+      return true;
+    }
+    return false;
+  }
+  if (findSubarrayAll(lines, [...pre, ...rem], useTrim).length === 0) {
     if (pre.length && findSubarrayAll(lines, [...pre, ...add], useTrim).length === 1) return true;
     if (post.length && findSubarrayAll(lines, [...add, ...post], useTrim).length === 1) return true;
+    if (
+      findSubarrayAll(lines, rem, useTrim).length === 0 &&
+      (nonEmptyLines(add).length >= 2 || add.some(isDistinctiveAnchorLine)) &&
+      findSubarrayAll(lines, add, useTrim).length === 1
+    ) {
+      return true;
+    }
   }
   return false;
 }
@@ -199,33 +306,80 @@ function locateHunkSlot(lines, h, useTrim) {
   }
 
   if (rem.length === 0) {
-    if (pre.filter((l) => l.trim()).length >= 2) {
-      const preHits = findSubarrayAll(lines, pre, useTrim);
+    const preClean = trimLeadingBlanks(pre).slice;
+    if (nonEmptyLines(preClean).length >= 2) {
+      const preHits = findSubarrayAll(lines, preClean, useTrim);
       if (preHits.length === 1) {
-        return { start: preHits[0] + pre.length, deleteCount: 0 };
+        return { start: preHits[0] + preClean.length, deleteCount: 0 };
       }
     }
-    if (post.filter((l) => l.trim()).length >= 2) {
-      const postHits = findSubarrayAll(lines, post, useTrim);
+    const postClean = trimTrailingBlanks(post).slice;
+    if (nonEmptyLines(postClean).length >= 2) {
+      const postHits = findSubarrayAll(lines, postClean, useTrim);
       if (postHits.length === 1) {
         return { start: postHits[0], deleteCount: 0 };
       }
     }
-    // Resilient fallback when a colleague edited 1 outer line of pre/post on features:
-    // require >= 2 non-empty immediate anchor lines AND strictly unique match (hits === 1).
-    const preTail = pre.slice(-2);
-    if (preTail.length === 2 && preTail.filter((l) => l.trim()).length >= 2) {
-      const tailHits = findSubarrayAll(lines, preTail, useTrim);
+    // Shrinking suffix of pre (resilient across blank lines and edited outer context)
+    for (let k = pre.length; k >= 2; k--) {
+      const { slice } = trimLeadingBlanks(pre.slice(-k));
+      const ne = nonEmptyLines(slice);
+      if (ne.length < 2) continue;
+      if (slice.length < preClean.length && ne.filter(isDistinctiveAnchorLine).length < 2) continue;
+      const tailHits = findSubarrayAll(lines, slice, useTrim);
       if (tailHits.length === 1) {
-        return { start: tailHits[0] + preTail.length, deleteCount: 0 };
+        return { start: tailHits[0] + slice.length, deleteCount: 0 };
       }
     }
-    const postHead = post.slice(0, 2);
-    if (postHead.length === 2 && postHead.filter((l) => l.trim()).length >= 2) {
-      const headHits = findSubarrayAll(lines, postHead, useTrim);
+    // Shrinking prefix of post
+    for (let k = post.length; k >= 2; k--) {
+      const { slice } = trimTrailingBlanks(post.slice(0, k));
+      const ne = nonEmptyLines(slice);
+      if (ne.length < 2) continue;
+      if (slice.length < postClean.length && ne.filter(isDistinctiveAnchorLine).length < 2) continue;
+      const headHits = findSubarrayAll(lines, slice, useTrim);
       if (headHits.length === 1) {
         return { start: headHits[0], deleteCount: 0 };
       }
+    }
+    // Immediate single distinctive anchor line in pre (across at most 1 trailing blank line)
+    for (let i = pre.length - 1; i >= 0 && pre.length - 1 - i <= 1; i--) {
+      if (pre[i].trim() !== '') {
+        const trailingBlanks = pre.length - 1 - i;
+        if (isDistinctiveAnchorLine(pre[i])) {
+          const aHits = findSubarrayAll(lines, [pre[i]], useTrim);
+          if (aHits.length === 1) {
+            let insertPos = aHits[0] + 1;
+            if (trailingBlanks === 1 && lines[insertPos] !== undefined && lines[insertPos].trim() === '') {
+              insertPos += 1;
+            }
+            return { start: insertPos, deleteCount: 0 };
+          }
+        }
+        break;
+      }
+    }
+    // Immediate single distinctive anchor line in post (across at most 1 leading blank line)
+    for (let i = 0; i < post.length && i <= 1; i++) {
+      if (post[i].trim() !== '') {
+        const leadingBlanks = i;
+        if (isDistinctiveAnchorLine(post[i])) {
+          const aHits = findSubarrayAll(lines, [post[i]], useTrim);
+          if (aHits.length === 1) {
+            let insertPos = aHits[0];
+            if (leadingBlanks === 1 && insertPos > 0 && lines[insertPos - 1].trim() === '') {
+              insertPos -= 1;
+            }
+            return { start: insertPos, deleteCount: 0 };
+          }
+        }
+        break;
+      }
+    }
+    // EOF append fallback when hunk originally appended at end of file
+    if (h.atEof === true && nonEmptyLines(post).length === 0) {
+      const eofIdx = lines.length > 0 && lines[lines.length - 1] === '' ? lines.length - 1 : lines.length;
+      return { start: eofIdx, deleteCount: 0 };
     }
   } else {
     const remHits = findSubarrayAll(lines, rem, useTrim);
@@ -233,33 +387,52 @@ function locateHunkSlot(lines, h, useTrim) {
       return { start: remHits[0], deleteCount: rem.length };
     }
     if (remHits.length > 1) {
+      const preNonEmpty = nonEmptyLines(pre).slice(-2);
       const preTail = pre.slice(-2);
-      const boundedPre = remHits.filter((idx) => {
-        if (!preTail.length || idx < preTail.length) return false;
-        const above = lines.slice(idx - preTail.length, idx);
-        return above.every((l, j) => (useTrim ? l.trim() === preTail[j].trim() : l === preTail[j]));
-      });
-      if (boundedPre.length === 1) {
-        return { start: boundedPre[0], deleteCount: rem.length };
+      const anchorPre = nonEmptyLines(preTail).length >= 2 ? preTail : preNonEmpty;
+      if (anchorPre.length > 0) {
+        const boundedPre = remHits.filter((idx) => {
+          const aboveAll = nonEmptyLines(preTail).length >= 2
+            ? lines.slice(Math.max(0, idx - anchorPre.length), idx)
+            : nonEmptyLines(lines.slice(Math.max(0, idx - 6), idx)).slice(-anchorPre.length);
+          if (aboveAll.length !== anchorPre.length) return false;
+          return aboveAll.every((l, j) => (useTrim ? l.trim() === anchorPre[j].trim() : l === anchorPre[j]));
+        });
+        if (boundedPre.length === 1) {
+          return { start: boundedPre[0], deleteCount: rem.length };
+        }
       }
       const postHead = post.slice(0, 2);
-      const boundedPost = remHits.filter((idx) => {
-        if (!postHead.length || idx + rem.length + postHead.length > lines.length) return false;
-        const below = lines.slice(idx + rem.length, idx + rem.length + postHead.length);
-        return below.every((l, j) => (useTrim ? l.trim() === postHead[j].trim() : l === postHead[j]));
-      });
-      if (boundedPost.length === 1) {
-        return { start: boundedPost[0], deleteCount: rem.length };
+      const anchorPost = nonEmptyLines(postHead).length >= 2 ? postHead : nonEmptyLines(post).slice(0, 2);
+      if (anchorPost.length > 0) {
+        const boundedPost = remHits.filter((idx) => {
+          const belowAll = nonEmptyLines(postHead).length >= 2
+            ? lines.slice(idx + rem.length, idx + rem.length + anchorPost.length)
+            : nonEmptyLines(lines.slice(idx + rem.length, idx + rem.length + 6)).slice(0, anchorPost.length);
+          if (belowAll.length !== anchorPost.length) return false;
+          return belowAll.every((l, j) => (useTrim ? l.trim() === anchorPost[j].trim() : l === anchorPost[j]));
+        });
+        if (boundedPost.length === 1) {
+          return { start: boundedPost[0], deleteCount: rem.length };
+        }
       }
     }
   }
   return null;
 }
 
+function previewHunkSide(arr, fromEnd) {
+  const ne = nonEmptyLines(arr);
+  if (!ne.length) return '(empty)';
+  const s = (fromEnd ? ne[ne.length - 1] : ne[0]).trim();
+  return s.length > 72 ? s.slice(0, 69) + '...' : s;
+}
+
 function applyHunksToLines(origLines, hunks, relPath) {
   const lines = origLines.slice();
   let applied = 0;
   let usedTrim = false;
+  const skippedHunks = [];
   const expectedRemovedExact = new Map();
   const expectedRemovedTrim = new Map();
 
@@ -274,7 +447,22 @@ function applyHunksToLines(origLines, hunks, relPath) {
       if (slot) usedTrim = true;
     }
     if (!slot) {
-      throw new Error('[SAFETY ABORT] Unmatched hunk #' + (hi + 1) + ' in ' + relPath);
+      const anchorPreview = previewHunkSide(h.preContext, true) !== '(empty)'
+        ? previewHunkSide(h.preContext, true)
+        : previewHunkSide(h.postContext, false);
+      const changePreview = previewHunkSide(h.addedLines, false) !== '(empty)'
+        ? '+ ' + previewHunkSide(h.addedLines, false)
+        : '- ' + previewHunkSide(h.removedLines, false);
+      const detail = 'Unmatched hunk #' + (hi + 1) + ' in ' + relPath + ' (anchor: "' + anchorPreview + '", change: "' + changePreview + '")';
+      if (process.env.VDI_SKIP_UNMATCHED === '1') {
+        skippedHunks.push(detail);
+        continue;
+      }
+      throw new Error(
+        '[SAFETY ABORT] ' +
+          detail +
+          '. Target branch may lack the surrounding code block; rebase/update branch first or set $env:VDI_SKIP_UNMATCHED="1" to skip unmatched branch-only hunks.'
+      );
     }
     for (const rl of h.removedLines || []) {
       const trimmed = rl.trim();
@@ -299,7 +487,7 @@ function applyHunksToLines(origLines, hunks, relPath) {
     }
   }
 
-  return { lines, applied };
+  return { lines, applied, skippedHunks };
 }
 
 function isObj(v) {
@@ -406,7 +594,7 @@ if (!skipPreflight && process.env.VDI_ALLOW_DIRTY !== '1') {
 // ===========================================================================
 // PHASE 1: VALIDATE & COMPUTE ALL OPERATIONS IN MEMORY (0 BYTES TOUCHED!)
 // ===========================================================================
-const stats = { created: [], updated: [], patched: [], already: [], deleted: [], stagedChunks: [] };
+const stats = { created: [], updated: [], patched: [], already: [], deleted: [], stagedChunks: [], skippedHunks: [] };
 const plannedWrites = [];
 const plannedDeletes = [];
 const plannedChunkWrites = [];
@@ -519,7 +707,10 @@ for (const item of manifest.tier2 || []) {
   const body = hasBom ? raw.slice(1) : raw;
   const fileEol = detectFileEol(body, defaultEol);
   const origLines = normLf(body).split('\n');
-  const { lines: nextLines, applied } = applyHunksToLines(origLines, item.hunks, item.path);
+  const { lines: nextLines, applied, skippedHunks } = applyHunksToLines(origLines, item.hunks, item.path);
+  if (skippedHunks && skippedHunks.length > 0) {
+    stats.skippedHunks.push(...skippedHunks);
+  }
   if (applied === 0) {
     stats.already.push(item.path);
   } else {
@@ -616,6 +807,9 @@ console.log('[=] Already up-to-date  :', stats.already.length);
 console.log('[-] Deleted files       :', stats.deleted.length, stats.deleted);
 if (stats.stagedChunks.length > 0) {
   console.log('[>] Staged binary parts :', stats.stagedChunks.length, stats.stagedChunks);
+}
+if (stats.skippedHunks.length > 0) {
+  console.log('[!] Skipped branch hunks:', stats.skippedHunks.length, stats.skippedHunks);
 }
 if (!skipPreflight) {
   try {

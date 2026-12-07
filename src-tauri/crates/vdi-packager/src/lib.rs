@@ -871,7 +871,9 @@ fn count_slice_matches(haystack: &[String], needle: &[String]) -> usize {
 
 struct RawHunk {
     old_start: i64,
+    old_count: i64,
     new_start: i64,
+    new_count: i64,
     raw_lines: Vec<String>,
 }
 
@@ -897,7 +899,7 @@ fn extract_unique_hunks(
     let raw = if scope.include_working_tree {
         git::run_str(
             repo,
-            &["diff", "--no-color", "--ignore-cr-at-eol", "-U3", &scope.base_ref, "--", rel],
+            &["diff", "--no-color", "--ignore-cr-at-eol", "-U1", &scope.base_ref, "--", rel],
         )?
     } else {
         git::run_str(
@@ -906,7 +908,7 @@ fn extract_unique_hunks(
                 "diff",
                 "--no-color",
                 "--ignore-cr-at-eol",
-                "-U3",
+                "-U1",
                 &scope.base_ref,
                 &scope.target_ref,
                 "--",
@@ -923,14 +925,16 @@ fn extract_unique_hunks(
             if let Some(c) = cur.take() {
                 hunks.push(c);
             }
-            let num = |i: usize| -> i64 {
+            let num_or = |i: usize, def: i64| -> i64 {
                 m.get(i)
                     .and_then(|x| x.as_str().parse::<i64>().ok())
-                    .unwrap_or(0)
+                    .unwrap_or(def)
             };
             cur = Some(RawHunk {
-                old_start: num(1),
-                new_start: num(3),
+                old_start: num_or(1, 0),
+                old_count: num_or(2, 1),
+                new_start: num_or(3, 0),
+                new_count: num_or(4, 1),
                 raw_lines: Vec::new(),
             });
             continue;
@@ -949,6 +953,12 @@ fn extract_unique_hunks(
 
     // Trim leading/trailing pure context inside each coalesced @@ hunk,
     // then expand outer context lines until uniquely anchored in base & target.
+    let base_len = base_lines.len() as i64;
+    let effective_base_len = if base_lines.last().map(String::as_str) == Some("") {
+        (base_len - 1).max(0)
+    } else {
+        base_len
+    };
     let mut atomic: Vec<Value> = Vec::new();
     for h in &hunks {
         let body = &h.raw_lines;
@@ -964,8 +974,16 @@ fn extract_unique_hunks(
             continue;
         }
 
-        let change_old_start = (h.old_start - 1).max(0) + lead as i64;
-        let change_new_start = (h.new_start - 1).max(0) + lead as i64;
+        let change_old_start = if h.old_count == 0 {
+            h.old_start
+        } else {
+            (h.old_start - 1).max(0)
+        } + lead as i64;
+        let change_new_start = if h.new_count == 0 {
+            h.new_start
+        } else {
+            (h.new_start - 1).max(0)
+        } + lead as i64;
         let mut removed: Vec<String> = Vec::new();
         let mut added: Vec<String> = Vec::new();
         for line in &body[lead..trail] {
@@ -982,21 +1000,25 @@ fn extract_unique_hunks(
         }
         let rem_len = removed.len() as i64;
         let add_len = added.len() as i64;
-        let base_len = base_lines.len() as i64;
+        let at_eof = removed.is_empty() && change_old_start >= effective_base_len;
 
         let mut pre_count: i64 = 3;
-        let mut post_count: i64 = 3;
+        let mut post_count: i64 = if at_eof { 0 } else { 3 };
         for _step in 0..12 {
             let pre = js_slice(
                 &base_lines,
                 (change_old_start - pre_count).max(0),
                 change_old_start,
             );
-            let post = js_slice(
-                &base_lines,
-                change_old_start + rem_len,
-                change_old_start + rem_len + post_count,
-            );
+            let post = if at_eof {
+                Vec::new()
+            } else {
+                js_slice(
+                    &base_lines,
+                    change_old_start + rem_len,
+                    change_old_start + rem_len + post_count,
+                )
+            };
             let hits = count_slice_matches(&base_lines, &concat3(&pre, &removed, &post));
 
             let after_pre = js_slice(
@@ -1004,11 +1026,15 @@ fn extract_unique_hunks(
                 (change_new_start - pre_count).max(0),
                 change_new_start,
             );
-            let after_post = js_slice(
-                &target_lines,
-                change_new_start + add_len,
-                change_new_start + add_len + post_count,
-            );
+            let after_post = if at_eof {
+                Vec::new()
+            } else {
+                js_slice(
+                    &target_lines,
+                    change_new_start + add_len,
+                    change_new_start + add_len + post_count,
+                )
+            };
             let after_hits =
                 count_slice_matches(&target_lines, &concat3(&after_pre, &added, &after_post));
 
@@ -1018,7 +1044,7 @@ fn extract_unique_hunks(
             if change_old_start - pre_count > 0 {
                 pre_count += 2;
             }
-            if change_old_start + rem_len + post_count < base_len {
+            if !at_eof && change_old_start + rem_len + post_count < base_len {
                 post_count += 2;
             }
         }
@@ -1028,16 +1054,23 @@ fn extract_unique_hunks(
             (change_old_start - pre_count).max(0),
             change_old_start,
         );
-        let post_context = js_slice(
-            &base_lines,
-            change_old_start + rem_len,
-            change_old_start + rem_len + post_count,
-        );
+        let post_context = if at_eof {
+            Vec::new()
+        } else {
+            js_slice(
+                &base_lines,
+                change_old_start + rem_len,
+                change_old_start + rem_len + post_count,
+            )
+        };
         let mut m = Map::new();
         m.insert("preContext".into(), json!(pre_context));
         m.insert("removedLines".into(), json!(removed));
         m.insert("addedLines".into(), json!(added));
         m.insert("postContext".into(), json!(post_context));
+        if at_eof {
+            m.insert("atEof".into(), json!(true));
+        }
         atomic.push(Value::Object(m));
     }
     Ok(atomic)
@@ -1417,16 +1450,18 @@ fn classify_entry_into_tiers(
         let b = jsjson::parse(strip_bom(&base_raw));
         let t = jsjson::parse(strip_bom(&target_raw));
         if let (Ok(Value::Object(bo)), Ok(Value::Object(to))) = (b, t) {
-            let delta = jsjson::extract_json_delta(&bo, &to);
-            if !delta.is_empty() {
-                let mut m = Map::new();
-                m.insert("path".into(), json!(entry.path));
-                m.insert("delta".into(), Value::Object(delta));
-                tier3.push(Value::Object(m));
+            if !jsjson::has_key_deletions_or_shrink(&bo, &to) {
+                let delta = jsjson::extract_json_delta(&bo, &to);
+                if !delta.is_empty() {
+                    let mut m = Map::new();
+                    m.insert("path".into(), json!(entry.path));
+                    m.insert("delta".into(), Value::Object(delta));
+                    tier3.push(Value::Object(m));
+                    return Ok(());
+                }
             }
-            return Ok(());
         }
-        // Fall through to hunk patching if malformed / non-object JSON
+        // Fall through to Tier 2 hunk patching on deletions, shrink, empty delta, or malformed JSON
     }
 
     let hunks = extract_unique_hunks(repo, scope, &entry.path, &base_raw, &target_raw)?;
@@ -1619,6 +1654,10 @@ pub fn pack_vdi_scripts(repo: &Path, opts: &VdiOptions) -> Result<Value> {
                         let b = jsjson::parse(strip_bom(&lossy(&sb)));
                         let t = jsjson::parse(strip_bom(&lossy(&tb)));
                         if let (Ok(Value::Object(bo)), Ok(Value::Object(to))) = (b, t) {
+                            if jsjson::has_key_deletions_or_shrink(&bo, &to) {
+                                json_ok = false;
+                                break;
+                            }
                             let seg_delta = jsjson::extract_json_delta(&bo, &to);
                             jsjson::merge_json_objects(&mut merged_delta, &seg_delta);
                         } else {
@@ -1626,13 +1665,11 @@ pub fn pack_vdi_scripts(repo: &Path, opts: &VdiOptions) -> Result<Value> {
                             break;
                         }
                     }
-                    if json_ok {
-                        if !merged_delta.is_empty() {
-                            let mut m = Map::new();
-                            m.insert("path".into(), json!(rel));
-                            m.insert("delta".into(), Value::Object(merged_delta));
-                            tier3.push(Value::Object(m));
-                        }
+                    if json_ok && !merged_delta.is_empty() {
+                        let mut m = Map::new();
+                        m.insert("path".into(), json!(rel));
+                        m.insert("delta".into(), Value::Object(merged_delta));
+                        tier3.push(Value::Object(m));
                         continue;
                     }
                 }
@@ -1718,73 +1755,194 @@ pub fn pack_vdi_scripts(repo: &Path, opts: &VdiOptions) -> Result<Value> {
             content: single,
         });
     } else {
-        // 1. Pack code (tier2 + tier3 + deletes + tier1B), splitting overflow tier1B into
-        //    `vdi-apply-part-N.ps1` so EVERY code script stays <= MAX_CLIPBOARD_PS1_BYTES!
+        // 1. Pack ALL code tiers (deletes + tier3 + tier2 + tier1B) into scripts strictly <= MAX_CLIPBOARD_PS1_BYTES.
         let code_all = render_ps1_script(
             &manifest(&[], &tier1b, &tier2, &tier3, &deletes),
             &format!("code | {}", scope.label),
         )?;
-        if code_all.len() <= MAX_CLIPBOARD_PS1_BYTES || tier1b.is_empty() {
+        if code_all.len() <= MAX_CLIPBOARD_PS1_BYTES {
             scripts.push(Script {
                 file_name: "vdi-apply.ps1".into(),
                 content: code_all,
             });
         } else {
-            let mut primary_t1b: Vec<Value> = Vec::new();
-            let mut overflow_t1b: Vec<Value> = Vec::new();
-            for item in &tier1b {
-                let mut cand = primary_t1b.clone();
-                cand.push(item.clone());
-                let ps_try = render_ps1_script(
-                    &manifest(&[], &cand, &tier2, &tier3, &deletes),
-                    &format!("code-1 | {}", scope.label),
-                )?;
-                if ps_try.len() <= MAX_CLIPBOARD_PS1_BYTES {
-                    primary_t1b = cand;
-                } else {
-                    overflow_t1b.push(item.clone());
-                }
-            }
-            scripts.push(Script {
-                file_name: "vdi-apply.ps1".into(),
-                content: render_ps1_script(
-                    &manifest(&[], &primary_t1b, &tier2, &tier3, &deletes),
-                    &format!("code-1 | {}", scope.label),
-                )?,
-            });
+        const RAW_TEXT_CHUNK_BYTES: usize = 80 * 1024;
+        let mut part_num = 1usize;
+        let next_code_file_name = |n: &mut usize| -> (usize, String) {
+            let cur = *n;
+            *n += 1;
+            let name = if cur == 1 {
+                "vdi-apply.ps1".to_string()
+            } else {
+                format!("vdi-apply-part-{cur}.ps1")
+            };
+            (cur, name)
+        };
 
-            let mut part_idx = 2usize;
-            let mut cur_batch: Vec<Value> = Vec::new();
-            for item in &overflow_t1b {
-                let mut cand = cur_batch.clone();
-                cand.push(item.clone());
-                let ps_try = render_ps1_script(
-                    &manifest(&[], &cand, &[], &[], &[]),
-                    &format!("code-{part_idx} | {}", scope.label),
+        let mut cur_t1b: Vec<Value> = Vec::new();
+        let mut cur_t2: Vec<Value> = Vec::new();
+        let mut cur_t3: Vec<Value> = Vec::new();
+        let mut cur_dels: Vec<String> = Vec::new();
+
+        let batch_has_items = |t1b: &[Value], t2: &[Value], t3: &[Value], dels: &[String]| {
+            !t1b.is_empty() || !t2.is_empty() || !t3.is_empty() || !dels.is_empty()
+        };
+
+        let flush_code_batch = |t1b: &mut Vec<Value>,
+                                t2: &mut Vec<Value>,
+                                t3: &mut Vec<Value>,
+                                dels: &mut Vec<String>,
+                                pn: &mut usize,
+                                out: &mut Vec<Script>|
+         -> Result<()> {
+            if !batch_has_items(t1b, t2, t3, dels) {
+                return Ok(());
+            }
+            let (idx, file_name) = next_code_file_name(pn);
+            let content = render_ps1_script(
+                &manifest(&[], t1b, t2, t3, dels),
+                &format!("code-{idx} | {}", scope.label),
+            )?;
+            if content.len() > MAX_CLIPBOARD_PS1_BYTES {
+                bail!("Một phần script code ({file_name}) vẫn vượt ngưỡng 145 KB ({} bytes).", content.len());
+            }
+            out.push(Script { file_name, content });
+            t1b.clear();
+            t2.clear();
+            t3.clear();
+            dels.clear();
+            Ok(())
+        };
+
+        for del in &deletes {
+            let mut cand_dels = cur_dels.clone();
+            cand_dels.push(del.clone());
+            let try_ps = render_ps1_script(
+                &manifest(&[], &cur_t1b, &cur_t2, &cur_t3, &cand_dels),
+                &format!("code-{part_num} | {}", scope.label),
+            )?;
+            if try_ps.len() <= MAX_CLIPBOARD_PS1_BYTES {
+                cur_dels = cand_dels;
+            } else {
+                flush_code_batch(&mut cur_t1b, &mut cur_t2, &mut cur_t3, &mut cur_dels, &mut part_num, &mut scripts)?;
+                cur_dels.push(del.clone());
+            }
+        }
+
+        for item in &tier3 {
+            let mut cand_t3 = cur_t3.clone();
+            cand_t3.push(item.clone());
+            let try_ps = render_ps1_script(
+                &manifest(&[], &cur_t1b, &cur_t2, &cand_t3, &cur_dels),
+                &format!("code-{part_num} | {}", scope.label),
+            )?;
+            if try_ps.len() <= MAX_CLIPBOARD_PS1_BYTES {
+                cur_t3 = cand_t3;
+            } else {
+                flush_code_batch(&mut cur_t1b, &mut cur_t2, &mut cur_t3, &mut cur_dels, &mut part_num, &mut scripts)?;
+                let solo = render_ps1_script(
+                    &manifest(&[], &[], &[], std::slice::from_ref(item), &[]),
+                    &format!("code-{part_num} | {}", scope.label),
                 )?;
-                if ps_try.len() > MAX_CLIPBOARD_PS1_BYTES && !cur_batch.is_empty() {
-                    scripts.push(Script {
-                        file_name: format!("vdi-apply-part-{part_idx}.ps1"),
-                        content: render_ps1_script(
-                            &manifest(&[], &cur_batch, &[], &[], &[]),
-                            &format!("code-{part_idx} | {}", scope.label),
-                        )?,
-                    });
-                    part_idx += 1;
-                    cur_batch = vec![item.clone()];
-                } else {
-                    cur_batch = cand;
+                if solo.len() > MAX_CLIPBOARD_PS1_BYTES {
+                    let rel = item["path"].as_str().unwrap_or("file.json");
+                    bail!("Thay đổi JSON trên `{rel}` vượt quá 145 KB ngay cả khi tách riêng ({} bytes).", solo.len());
+                }
+                cur_t3.push(item.clone());
+            }
+        }
+
+        // Expand any individual tier2 item whose hunks exceed 145KB solo so large refactored files split cleanly
+        let mut expanded_t2: Vec<Value> = Vec::new();
+        for item in &tier2 {
+            let solo = render_ps1_script(
+                &manifest(&[], &[], std::slice::from_ref(item), &[], &[]),
+                &format!("code-probe | {}", scope.label),
+            )?;
+            if solo.len() <= MAX_CLIPBOARD_PS1_BYTES {
+                expanded_t2.push(item.clone());
+            } else if let Some(hunks) = item.get("hunks").and_then(Value::as_array) {
+                if hunks.len() <= 1 {
+                    let rel = item["path"].as_str().unwrap_or("file");
+                    bail!("Thay đổi 1 hunk trên `{rel}` vượt quá 145 KB ngay cả khi tách riêng ({} bytes).", solo.len());
+                }
+                let rel = item["path"].as_str().unwrap_or_default();
+                for h in hunks {
+                    expanded_t2.push(json!({ "path": rel, "hunks": [h] }));
                 }
             }
-            if !cur_batch.is_empty() {
-                scripts.push(Script {
-                    file_name: format!("vdi-apply-part-{part_idx}.ps1"),
-                    content: render_ps1_script(
-                        &manifest(&[], &cur_batch, &[], &[], &[]),
-                        &format!("code-{part_idx} | {}", scope.label),
-                    )?,
-                });
+        }
+
+        for item in &expanded_t2 {
+            let mut cand_t2 = cur_t2.clone();
+            cand_t2.push(item.clone());
+            let try_ps = render_ps1_script(
+                &manifest(&[], &cur_t1b, &cand_t2, &cur_t3, &cur_dels),
+                &format!("code-{part_num} | {}", scope.label),
+            )?;
+            if try_ps.len() <= MAX_CLIPBOARD_PS1_BYTES {
+                cur_t2 = cand_t2;
+            } else {
+                flush_code_batch(&mut cur_t1b, &mut cur_t2, &mut cur_t3, &mut cur_dels, &mut part_num, &mut scripts)?;
+                let solo = render_ps1_script(
+                    &manifest(&[], &[], std::slice::from_ref(item), &[], &[]),
+                    &format!("code-{part_num} | {}", scope.label),
+                )?;
+                if solo.len() > MAX_CLIPBOARD_PS1_BYTES {
+                    let rel = item["path"].as_str().unwrap_or("file");
+                    bail!("Một hunk trên `{rel}` vượt quá 145 KB ngay cả khi tách riêng ({} bytes).", solo.len());
+                }
+                cur_t2.push(item.clone());
             }
+        }
+
+        for item in &tier1b {
+            let solo = render_ps1_script(
+                &manifest(&[], std::slice::from_ref(item), &[], &[], &[]),
+                &format!("code-probe | {}", scope.label),
+            )?;
+            if solo.len() > MAX_CLIPBOARD_PS1_BYTES {
+                flush_code_batch(&mut cur_t1b, &mut cur_t2, &mut cur_t3, &mut cur_dels, &mut part_num, &mut scripts)?;
+                let rel_path = item["path"].as_str().unwrap_or_default();
+                let sha = item["sha256"].as_str().unwrap_or_default();
+                let raw_bytes = B64.decode(item["contentB64"].as_str().unwrap_or_default())?;
+                let raw_parts: Vec<&[u8]> = raw_bytes.chunks(RAW_TEXT_CHUNK_BYTES).collect();
+                let total_parts = raw_parts.len().max(1);
+                for (pi, slice) in raw_parts.into_iter().enumerate() {
+                    let (idx, file_name) = next_code_file_name(&mut part_num);
+                    let mut cm = Map::new();
+                    cm.insert("path".into(), json!(rel_path));
+                    cm.insert("partIndex".into(), json!(pi + 1));
+                    cm.insert("totalParts".into(), json!(total_parts));
+                    cm.insert("sha256".into(), json!(sha));
+                    cm.insert("chunkB64".into(), json!(B64.encode(slice)));
+                    let ps_chunk = render_ps1_script(
+                        &manifest_with_chunks(&[Value::Object(cm)]),
+                        &format!("code-{idx} ({}/{total_parts}) | {}", pi + 1, scope.label),
+                    )?;
+                    if ps_chunk.len() > MAX_CLIPBOARD_PS1_BYTES {
+                        bail!("Phần chunk `{file_name}` của `{rel_path}` vượt quá 145 KB.");
+                    }
+                    scripts.push(Script { file_name, content: ps_chunk });
+                }
+                continue;
+            }
+
+            let mut cand_t1b = cur_t1b.clone();
+            cand_t1b.push(item.clone());
+            let try_ps = render_ps1_script(
+                &manifest(&[], &cand_t1b, &cur_t2, &cur_t3, &cur_dels),
+                &format!("code-{part_num} | {}", scope.label),
+            )?;
+            if try_ps.len() <= MAX_CLIPBOARD_PS1_BYTES {
+                cur_t1b = cand_t1b;
+            } else {
+                flush_code_batch(&mut cur_t1b, &mut cur_t2, &mut cur_t3, &mut cur_dels, &mut part_num, &mut scripts)?;
+                cur_t1b.push(item.clone());
+            }
+        }
+
+        flush_code_batch(&mut cur_t1b, &mut cur_t2, &mut cur_t3, &mut cur_dels, &mut part_num, &mut scripts)?;
         }
 
         // 2. Pack binaries (`tier1A`) into `vdi-apply-assets-N.ps1` <= 145KB.
@@ -1858,6 +2016,17 @@ pub fn pack_vdi_scripts(repo: &Path, opts: &VdiOptions) -> Result<Value> {
                     content: assets(&chunk, chunk_idx)?,
                 });
             }
+        }
+    }
+
+    // Enforce clipboard byte limit across ALL generated scripts (both code & assets)
+    for s in &scripts {
+        if s.content.len() > MAX_CLIPBOARD_PS1_BYTES {
+            bail!(
+                "File script {} ({} bytes) vượt quá giới hạn 145 KB clipboard.",
+                s.file_name,
+                s.content.len()
+            );
         }
     }
 
@@ -2233,5 +2402,124 @@ mod tests {
         )
         .unwrap();
         assert_eq!(res["selfTestPassed"], true);
+    }
+
+    #[test]
+    fn splits_large_tier2_and_oversized_single_tier1b_under_clipboard_limit() {
+        let dir = tempfile::tempdir().unwrap();
+        let repo = dir.path();
+        let run_git = |args: &[&str]| {
+            let out = std::process::Command::new("git")
+                .args(args)
+                .current_dir(repo)
+                .output()
+                .unwrap();
+            assert!(out.status.success(), "git {:?} failed", args);
+        };
+        run_git(&["init", "-b", "master"]);
+        run_git(&["config", "user.email", "t@k.dev"]);
+        run_git(&["config", "user.name", "Tester"]);
+
+        // Create 8 distinct files on base branch so tier2 hunks total > 160 KB of unique random text
+        for i in 0..8 {
+            let mut body = format!("// header {i}\n");
+            for ln in 0..10 {
+                body.push_str(&format!("export const c_{i}_{ln} = {ln};\n"));
+            }
+            fs::write(repo.join(format!("mod_{i}.ts")), body).unwrap();
+        }
+        run_git(&["add", "."]);
+        run_git(&["commit", "-m", "base"]);
+        run_git(&["checkout", "-b", "feat/split-test"]);
+
+        // Modify all 8 files with non-compressible pseudo-random data (~30KB each => >240KB raw / >160KB gzip+b64)
+        for i in 0..8 {
+            let mut body = format!("// header {i}\n");
+            for ln in 0..10 {
+                body.push_str(&format!("export const c_{i}_{ln} = {ln};\n"));
+            }
+            for row in 0..380 {
+                let h = sha256_hex(format!("t2-{i}-{row}").as_bytes());
+                body.push_str(&format!("export const k_{i}_{row} = '{h}';\n"));
+            }
+            fs::write(repo.join(format!("mod_{i}.ts")), body).unwrap();
+        }
+        // Also add a single >220KB high-entropy text file (`tier1B`)
+        let mut big_txt = String::new();
+        for row in 0..2800 {
+            let h = sha256_hex(format!("t1b-{row}").as_bytes());
+            big_txt.push_str(&format!("LINE_{row:04}={h}{h}\n"));
+        }
+        fs::write(repo.join("big-data.txt"), &big_txt).unwrap();
+        run_git(&["add", "."]);
+        run_git(&["commit", "-m", "large refactor + huge text asset"]);
+
+        let res = pack_vdi_scripts(
+            repo,
+            &VdiOptions {
+                scope: "branch".into(),
+                base_ref: "master".into(),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        assert_eq!(res["selfTestPassed"], true);
+        let outputs = res["outputs"].as_array().unwrap();
+        assert!(outputs.len() >= 2, "Expected split across multiple scripts, got {}", outputs.len());
+        for o in outputs {
+            let sz = o["sizeBytes"].as_u64().unwrap() as usize;
+            assert!(
+                sz <= MAX_CLIPBOARD_PS1_BYTES,
+                "Script {} exceeded 145KB cap: {} bytes",
+                o["fileName"],
+                sz
+            );
+        }
+    }
+
+    #[test]
+    fn json_key_deletion_and_object_shrink_fall_back_to_tier2() {
+        let dir = tempfile::tempdir().unwrap();
+        let repo = dir.path();
+        let run_git = |args: &[&str]| {
+            let out = std::process::Command::new("git")
+                .args(args)
+                .current_dir(repo)
+                .output()
+                .unwrap();
+            assert!(out.status.success(), "git {:?} failed", args);
+        };
+        run_git(&["init", "-b", "master"]);
+        run_git(&["config", "user.email", "t@k.dev"]);
+        run_git(&["config", "user.name", "Tester"]);
+        fs::write(
+            repo.join("vi.json"),
+            "{\n  \"KEEP\": \"ok\",\n  \"REMOVE_ME\": \"bye\",\n  \"GROUP\": {\n    \"A\": \"1\",\n    \"B\": \"2\"\n  }\n}\n",
+        )
+        .unwrap();
+        run_git(&["add", "."]);
+        run_git(&["commit", "-m", "base json"]);
+        run_git(&["checkout", "-b", "feat/json-del"]);
+
+        fs::write(
+            repo.join("vi.json"),
+            "{\n  \"KEEP\": \"ok\",\n  \"GROUP\": \"collapsed\"\n}\n",
+        )
+        .unwrap();
+        run_git(&["add", "."]);
+        run_git(&["commit", "-m", "delete key + collapse object"]);
+
+        let res = pack_vdi_scripts(
+            repo,
+            &VdiOptions {
+                scope: "branch".into(),
+                base_ref: "master".into(),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        assert_eq!(res["selfTestPassed"], true);
+        assert_eq!(res["counts"]["tier3"], 0);
+        assert!(res["counts"]["tier2"].as_u64().unwrap() >= 1);
     }
 }

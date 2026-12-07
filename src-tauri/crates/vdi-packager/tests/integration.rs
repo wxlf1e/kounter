@@ -730,3 +730,388 @@ fn locate_hunk_survives_outer_context_edit_by_colleague() {
     let out2 = run_engine_in_sandbox(&ps1, v).expect("2nd pass");
     assert!(is_zero_change(&out2), "expected 0 changes on 2nd pass:\n{out2}");
 }
+
+#[test]
+fn pure_deletion_hunk_whose_tail_matches_pre_context_applies_and_is_cross_branch_safe() {
+    let td = setup_repo();
+    let d = td.path();
+    let base_src = "\
+export class OaMgmt {
+  go(item: any): void {
+    if (item.activeRole === AdminRoleType.CSKH) {
+      this.router.navigate(['/community']);
+      return;
+    }
+
+    if (item.activeRole === AdminRoleType.DIGITAL_UTILITY) {
+      if (!item.verified) {
+        this.toast.warning('unverified');
+        return;
+      }
+      this.router.navigate(['/utilities']);
+      return;
+    }
+
+    if (item.activeRole === AdminRoleType.PACKAGE_MANAGER) {
+      this.router.navigate(['/subscription-package']);
+      return;
+    }
+  }
+}
+";
+    let tgt_src = "\
+export class OaMgmt {
+  go(item: any): void {
+    if (item.activeRole === AdminRoleType.CSKH) {
+      this.router.navigate(['/community']);
+      return;
+    }
+
+    if (item.activeRole === AdminRoleType.PACKAGE_MANAGER) {
+      this.router.navigate(['/subscription-package']);
+      return;
+    }
+  }
+}
+";
+    git(d, &["checkout", "-q", "master"]);
+    write(d, "src/app/core/oa-mgmt.ts", base_src.as_bytes());
+    commit_all(d, "add oa-mgmt");
+    git(d, &["checkout", "-q", "-B", "feat"]);
+    write(d, "src/app/core/oa-mgmt.ts", tgt_src.as_bytes());
+    commit_all(d, "remove DIGITAL_UTILITY block");
+
+    let res = pack_vdi_scripts(d, &VdiOptions::default()).expect("pack pure deletion");
+    assert_eq!(res["selfTestPassed"], true);
+    let ps1 = output_content(&res, 0);
+
+    // 1. Apply onto base (CRLF) deletes block + preserves CRLF + 2nd run is ALREADY
+    let vdi1 = tempfile::tempdir().unwrap();
+    write(
+        vdi1.path(),
+        "src/app/core/oa-mgmt.ts",
+        base_src.replace('\n', "\r\n").as_bytes(),
+    );
+    run_engine_in_sandbox(&ps1, vdi1.path()).expect("apply onto base");
+    let after1 = read(vdi1.path(), "src/app/core/oa-mgmt.ts");
+    assert_eq!(after1, tgt_src.replace('\n', "\r\n"));
+    let out1b = run_engine_in_sandbox(&ps1, vdi1.path()).expect("2nd pass base");
+    assert!(is_zero_change(&out1b), "expected 0 changes on 2nd pass:\n{out1b}");
+
+    // 2. Apply onto divergent branch where DIGITAL_UTILITY and PACKAGE_MANAGER never existed -> 0 changes (ALREADY)
+    let vdi2 = tempfile::tempdir().unwrap();
+    let divergent_src = "\
+export class OaMgmt {\r
+  go(item: any): void {\r
+    if (item.activeRole === AdminRoleType.CSKH) {\r
+      this.router.navigate(['/community']);\r
+      return;\r
+    }\r
+\r
+    this.router.navigate(['/oa-info']);\r
+  }\r
+}\r
+";
+    write(vdi2.path(), "src/app/core/oa-mgmt.ts", divergent_src.as_bytes());
+    let out_div = run_engine_in_sandbox(&ps1, vdi2.path()).expect("divergent branch must not abort");
+    assert!(is_zero_change(&out_div), "divergent branch must stay untouched:\n{out_div}");
+    assert_eq!(read(vdi2.path(), "src/app/core/oa-mgmt.ts"), divergent_src);
+}
+
+#[test]
+fn nearby_edits_separated_by_three_lines_stay_atomic_across_divergent_branch() {
+    let td = setup_repo();
+    let d = td.path();
+    let base_src = "\
+function run(flag: boolean): void {
+  stepOne();
+  stepTwo();
+  middleAlpha();
+  middleBeta();
+  middleGamma();
+  middleDelta();
+  stepSeven();
+  stepEight();
+}
+";
+    let tgt_src = "\
+function run(flag: boolean): void {
+  stepOne();
+  stepTwo();
+  addedFirstHook();
+  middleAlpha();
+  middleBeta();
+  middleGamma();
+  middleDelta();
+  addedSecondHook();
+  stepSeven();
+  stepEight();
+}
+";
+    git(d, &["checkout", "-q", "master"]);
+    write(d, "src/app/core/layout.ts", base_src.as_bytes());
+    commit_all(d, "add layout");
+    git(d, &["checkout", "-q", "-B", "feat"]);
+    write(d, "src/app/core/layout.ts", tgt_src.as_bytes());
+
+    let res = pack_vdi_scripts(d, &VdiOptions::default()).expect("pack split hunks");
+    let m: Value = serde_json::from_str(&decode_ps1_manifest(&output_content(&res, 0)).unwrap()).unwrap();
+    assert_eq!(
+        m["tier2"][0]["hunks"].as_array().unwrap().len(),
+        2,
+        "edits 4 lines apart must split into 2 independent atomic hunks under -U1"
+    );
+    let ps1 = output_content(&res, 0);
+
+    // On VDI divergent branch, colleague changed the 4 middle lines!
+    let vdi = tempfile::tempdir().unwrap();
+    let vdi_src = "\
+function run(flag: boolean): void {\r
+  stepOne();\r
+  stepTwo();\r
+  colleagueCustomMiddle1();\r
+  colleagueCustomMiddle2();\r
+  stepSeven();\r
+  stepEight();\r
+}\r
+";
+    write(vdi.path(), "src/app/core/layout.ts", vdi_src.as_bytes());
+    run_engine_in_sandbox(&ps1, vdi.path()).expect("apply both atomic hunks on divergent branch");
+    let after = read(vdi.path(), "src/app/core/layout.ts");
+    assert!(after.contains("addedFirstHook();\r\n"));
+    assert!(after.contains("addedSecondHook();\r\n"));
+    assert!(after.contains("colleagueCustomMiddle1();\r\n"));
+    assert!(after.contains("colleagueCustomMiddle2();\r\n"));
+    let out2 = run_engine_in_sandbox(&ps1, vdi.path()).expect("2nd pass");
+    assert!(is_zero_change(&out2), "expected 0 changes on 2nd pass:\n{out2}");
+}
+
+#[test]
+fn single_distinctive_anchor_blank_lines_and_eof_append_work_on_divergent_branch() {
+    let td = setup_repo();
+    let d = td.path();
+    let base_src = "\
+export class DemoService {
+  private readonly primaryPermissionHandle = new Map<string, string>();
+
+  // cache note below blank line
+  private cache = new Map<string, any>();
+  existingMethod(): void {}
+}
+
+export const EXISTING_MATRIX = { a: 1 };
+";
+    let tgt_src = "\
+export class DemoService {
+  private readonly primaryPermissionHandle = new Map<string, string>();
+  private readonly categoryLookupCache = new Map<number, string>();
+
+  // cache note below blank line
+  private cache = new Map<string, any>();
+  existingMethod(): void {}
+}
+
+export const EXISTING_MATRIX = { a: 1 };
+
+export const UTILITIES_ALLOWED_CATEGORIES = ['Gi\u{00e1}o d\u{1ee5}c', 'Tr\u{01b0}\u{1edd}ng h\u{1ecdc}'];
+";
+    git(d, &["checkout", "-q", "master"]);
+    write(d, "src/app/core/demo.service.ts", base_src.as_bytes());
+    commit_all(d, "add demo.service");
+    git(d, &["checkout", "-q", "-B", "feat"]);
+    write(d, "src/app/core/demo.service.ts", tgt_src.as_bytes());
+
+    let res = pack_vdi_scripts(d, &VdiOptions::default()).expect("pack eof + distinctive anchor");
+    let ps1 = output_content(&res, 0);
+
+    // On VDI, colleague changed BOTH the cache comment/line below AND added extra exports right before EOF
+    let vdi = tempfile::tempdir().unwrap();
+    let vdi_src = "\
+export class DemoService {\r
+  private readonly primaryPermissionHandle = new Map<string, string>();\r
+\r
+  // colleague different comment\r
+  private differentCache = new Set<string>();\r
+  existingMethod(): void {}\r
+}\r
+\r
+export const EXISTING_MATRIX = { a: 1 };\r
+export const COLLEAGUE_EXTRA_CONST = true;\r
+";
+    write(vdi.path(), "src/app/core/demo.service.ts", vdi_src.as_bytes());
+    run_engine_in_sandbox(&ps1, vdi.path()).expect("apply via distinctive anchor & atEof fallback");
+    let after = read(vdi.path(), "src/app/core/demo.service.ts");
+    assert!(after.contains("private readonly categoryLookupCache = new Map<number, string>();\r\n"));
+    assert!(after.contains("private differentCache = new Set<string>();\r\n"));
+    assert!(after.contains("export const COLLEAGUE_EXTRA_CONST = true;\r\n"));
+    assert!(after.contains("export const UTILITIES_ALLOWED_CATEGORIES = "));
+    let out2 = run_engine_in_sandbox(&ps1, vdi.path()).expect("2nd pass");
+    assert!(is_zero_change(&out2), "expected 0 changes on 2nd pass:\n{out2}");
+}
+
+#[test]
+fn skip_unmatched_pass2_is_idempotent_and_does_not_corrupt_newly_added_method() {
+    let td = setup_repo();
+    let d = td.path();
+    let base_src = "\
+export class LayoutCmp {
+  other(flag: boolean): void {
+    if (flag) {
+      stepA();
+    }
+  }
+
+  check(oaId: string): void {
+    if (this.unverified) {
+      this.router.navigate(['/oa-management/verify-management'], {
+        queryParams: { oaAccountId: oaId },
+      });
+    }
+  }
+
+  keepBetween(): number {
+    const a = 1;
+    const b = 2;
+    return a + b;
+  }
+
+  isRouteActive(): boolean {
+    return true;
+  }
+}
+";
+    let tgt_src = "\
+export class LayoutCmp {
+  other(flag: boolean): void {
+    if (flag) {
+      stepA();
+    }
+  }
+
+  check(oaId: string): void {
+    if (this.unverified) {
+      this.router.navigate(['/oa-management/verify-management'], {
+        queryParams: { oaAccountId: oaId },
+      });
+    } else if (
+      this.router.url.startsWith('/utilities') &&
+      !this.canShowUtilitiesTab()
+    ) {
+      this.redirectIfUtilitiesNotAllowed(oaId);
+    }
+  }
+
+  keepBetween(): number {
+    const a = 1;
+    const b = 2;
+    return a + b;
+  }
+
+  private redirectIfUtilitiesNotAllowed(oaId: string): void {
+    if (
+      this.router.url.startsWith('/utilities') &&
+      !this.canShowUtilitiesTab()
+    ) {
+      this.router.navigate(['/oa-management/oa-info'], {
+        queryParams: { oaAccountId: oaId },
+      });
+    }
+  }
+
+  isRouteActive(): boolean {
+    return true;
+  }
+}
+";
+    git(d, &["checkout", "-q", "master"]);
+    write(d, "src/app/layouts/layout.ts", base_src.as_bytes());
+    commit_all(d, "add layout");
+    git(d, &["checkout", "-q", "-B", "feat"]);
+    write(d, "src/app/layouts/layout.ts", tgt_src.as_bytes());
+    commit_all(d, "add redirectIfUtilitiesNotAllowed");
+
+    let res = pack_vdi_scripts(d, &VdiOptions::default()).expect("pack layout");
+    let ps1 = output_content(&res, 0);
+
+    // Divergent branch does NOT have `/oa-management/verify-management` or unique `}\n  }` tail in `check()`,
+    // only `/oa-management/oa-info` inside the newly inserted method after pass 1.
+    let vdi = tempfile::tempdir().unwrap();
+    let divergent_src = "\
+export class LayoutCmp {\r
+  other(flag: boolean): void {\r
+    if (flag) {\r
+      stepA();\r
+    }\r
+  }\r
+\r
+  check(oaId: string): void {\r
+    if (this.unverified) {\r
+      this.router.navigate(['/oa-management/oa-info'], {\r
+        queryParams: { oaAccountId: oaId },\r
+      });\r
+      this.onlyInDivergent();\r
+      return;\r
+    }\r
+  }\r
+\r
+  keepBetween(): number {\r
+    const a = 1;\r
+    const b = 2;\r
+    return a + b;\r
+  }\r
+\r
+  isRouteActive(): boolean {\r
+    return true;\r
+  }\r
+}\r
+";
+    write(vdi.path(), "src/app/layouts/layout.ts", divergent_src.as_bytes());
+
+    let mut pass1_cmd = Command::new("node");
+    let extract = "const fs=require('fs'),cp=require('child_process');\
+         const ps=fs.readFileSync('p.ps1','utf8');\
+         const b=ps.match(/\\$payloadB64\\s*=\\s*@'\\r?\\n([\\s\\S]*?)\\r?\\n'@/)[1].replace(/\\r?\\n/g,'');\
+         const e=ps.match(/\\$engineJs\\s*=\\s*@'\\r?\\n([\\s\\S]*?)\\r?\\n'@/)[1];\
+         fs.writeFileSync('.p.b64',b);fs.writeFileSync('.e.cjs',e);\
+         cp.execFileSync(process.execPath,['.e.cjs','.p.b64'],{stdio:'inherit'});";
+    write(vdi.path(), "p.ps1", ps1.as_bytes());
+    write(vdi.path(), "package.json", b"{\"name\":\"x\"}\n");
+    write(vdi.path(), "angular.json", b"{}\n");
+    pass1_cmd
+        .current_dir(vdi.path())
+        .env("VDI_SKIP_UNMATCHED", "1")
+        .args(["-e", extract]);
+    let out1 = pass1_cmd.output().expect("run pass1");
+    assert!(
+        out1.status.success(),
+        "pass 1 failed: {}",
+        String::from_utf8_lossy(&out1.stderr)
+    );
+    let out1_txt = String::from_utf8_lossy(&out1.stdout);
+    assert!(out1_txt.contains("Skipped branch hunks: 1"), "expected hunk #1 skipped in pass 1:\n{out1_txt}");
+    let after1 = read(vdi.path(), "src/app/layouts/layout.ts");
+    assert!(after1.contains("private redirectIfUtilitiesNotAllowed(oaId: string): void {"));
+    assert_eq!(after1.matches("private redirectIfUtilitiesNotAllowed").count(), 1);
+
+    let out2 = Command::new("node")
+        .current_dir(vdi.path())
+        .env("VDI_SKIP_UNMATCHED", "1")
+        .args([".e.cjs", ".p.b64"])
+        .output()
+        .expect("run pass2");
+    assert!(
+        out2.status.success(),
+        "pass 2 failed: {}",
+        String::from_utf8_lossy(&out2.stderr)
+    );
+    let after2 = read(vdi.path(), "src/app/layouts/layout.ts");
+    assert_eq!(
+        after2, after1,
+        "pass 2 with VDI_SKIP_UNMATCHED=1 must remain byte-for-byte identical to pass 1"
+    );
+    assert_eq!(
+        after2.matches("this.redirectIfUtilitiesNotAllowed(oaId);").count(),
+        0,
+        "skipped hunk #1 must not false-match inside newly inserted method"
+    );
+}
