@@ -1801,8 +1801,14 @@ def main() -> int:
     parser.add_argument("--git-delta-target", default="HEAD", help="Target branch for git delta (default: HEAD)")
     parser.add_argument("--git-delta-scope", default="", help="Optional relative feature path scope for git delta")
     parser.add_argument("--gdocs-id", default="", help="Optional Google Doc ID to push spec.json immediately after generation")
-    parser.add_argument("--gdocs-mode", default="replace_section", choices=["replace_section", "append_section", "append"])
+    parser.add_argument(
+        "--gdocs-mode",
+        default="upsert_module",
+        choices=["upsert_module", "replace_section", "append_section", "append"],
+    )
     parser.add_argument("--gdocs-tab", default="")
+    parser.add_argument("--create-backup", action="store_true", help="Create Drive backup copy before pushing to Google Docs")
+    parser.add_argument("--number-headings", default="false", help="Hardcode section numbers on pushed Google Docs headings (true|false)")
     args = parser.parse_args()
 
     out_dir = Path(args.out_dir).resolve()
@@ -1892,6 +1898,10 @@ def main() -> int:
         ]
         if args.gdocs_tab:
             cmd.extend(["--tab", args.gdocs_tab])
+        if args.create_backup:
+            cmd.append("--create-backup")
+        num_h = str(args.number_headings or "false").strip().lower() == "true"
+        cmd.extend(["--number-headings", "true" if num_h else "false"])
         push_proc = subprocess.run(cmd, capture_output=True, text=True, check=True)
         res["gdocsPush"] = json.loads(push_proc.stdout)
 

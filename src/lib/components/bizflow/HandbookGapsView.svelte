@@ -15,6 +15,7 @@
   import Button from '../ui/Button.svelte';
 
   type GapFilter = 'open' | 'resolved' | 'all';
+  type SourceFilter = 'all' | HandbookGapSource;
 
   interface Props {
     gaps: HandbookGap[];
@@ -27,6 +28,7 @@
   let { gaps, screens, savingGapId, onSaveGap, onJumpToAction }: Props = $props();
 
   let activeFilter = $state<GapFilter>('open');
+  let activeSourceFilter = $state<SourceFilter>('all');
   let draftNotes = $state<Record<string, string>>({});
   let dirtyGaps = $state<Record<string, boolean>>({});
   let copiedGapId = $state<string | null>(null);
@@ -39,10 +41,25 @@
   const openCount = $derived(gaps.filter((g) => !g.resolved).length);
   const resolvedCount = $derived(gaps.filter((g) => g.resolved).length);
 
+  const presentSources = $derived.by<HandbookGapSource[]>(() => {
+    const order: HandbookGapSource[] = [
+      'tlnv',
+      'api_vs_tlnv',
+      'figma_vs_tlnv',
+      'api_vs_figma',
+      'code_diff',
+    ];
+    const seen = new Set<string>(gaps.map((g) => g.source));
+    return order.filter((s) => seen.has(s));
+  });
+
   const filteredGaps = $derived.by(() => {
-    if (activeFilter === 'open') return gaps.filter((g) => !g.resolved);
-    if (activeFilter === 'resolved') return gaps.filter((g) => g.resolved);
-    return gaps;
+    return gaps.filter((g) => {
+      if (activeFilter === 'open' && g.resolved) return false;
+      if (activeFilter === 'resolved' && !g.resolved) return false;
+      if (activeSourceFilter !== 'all' && g.source !== activeSourceFilter) return false;
+      return true;
+    });
   });
 
   const screenById = $derived(new Map((screens ?? []).map((s) => [s.id, s])));
@@ -60,13 +77,19 @@
   }
 
   function sourceLabel(source: HandbookGapSource | string): string {
-    if (source === 'tlnv') return 'Từ TLNV';
-    if (source === 'code_diff') return 'Lệch Code';
+    if (source === 'tlnv') return 'Mơ hồ TLNV';
+    if (source === 'api_vs_tlnv') return 'Lệch TLNV ↔ API';
+    if (source === 'figma_vs_tlnv') return 'Lệch TLNV ↔ Figma';
+    if (source === 'api_vs_figma') return 'Lệch API ↔ Figma';
+    if (source === 'code_diff') return 'Lệch Code FE';
     return source || 'Khác';
   }
 
   function sourceTone(source: HandbookGapSource | string): Tone {
     if (source === 'tlnv') return 'info';
+    if (source === 'api_vs_tlnv') return 'warning';
+    if (source === 'figma_vs_tlnv') return 'accent';
+    if (source === 'api_vs_figma') return 'danger';
     if (source === 'code_diff') return 'warning';
     return 'neutral';
   }
@@ -166,10 +189,16 @@
     }
     return 'text-muted hover:text-fg-strong';
   }
+  function sourceFilterButtonClass(tab: SourceFilter): string {
+    if (activeSourceFilter === tab) {
+      return 'bg-fg-strong text-bg';
+    }
+    return 'text-muted hover:text-fg-strong';
+  }
 </script>
 
 <div class="flex flex-col gap-3">
-  <!-- Thanh lọc trạng thái -->
+  <!-- Thanh lọc trạng thái & nguồn -->
   <div class="flex flex-wrap items-center justify-between gap-2">
     <div class="inline-flex w-fit items-center gap-0.5 rounded-[6px] border border-line bg-surface p-0.5 text-[11px]">
       <button
@@ -194,6 +223,27 @@
         Tất cả ({gaps.length})
       </button>
     </div>
+
+    {#if presentSources.length > 1}
+      <div class="inline-flex flex-wrap items-center gap-0.5 rounded-[6px] border border-line bg-surface p-0.5 text-[10.5px]">
+        <button
+          type="button"
+          onclick={() => (activeSourceFilter = 'all')}
+          class="rounded-[4px] px-2 py-0.5 font-medium transition-colors {sourceFilterButtonClass('all')}"
+        >
+          Tất cả nguồn
+        </button>
+        {#each presentSources as src (src)}
+          <button
+            type="button"
+            onclick={() => (activeSourceFilter = src)}
+            class="rounded-[4px] px-2 py-0.5 font-medium transition-colors {sourceFilterButtonClass(src)}"
+          >
+            {sourceLabel(src)}
+          </button>
+        {/each}
+      </div>
+    {/if}
   </div>
 
   <!-- Trạng thái rỗng -->

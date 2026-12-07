@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import { describe, it } from 'node:test';
 import {
+  buildConnectionMermaid,
   buildFlowchartMermaid,
   buildSequenceMermaid,
   sanitizeMermaidLabel,
@@ -132,6 +133,18 @@ describe('sanitizeMermaidLabel', () => {
     const katexSafe = sanitizeMermaidLabel('Giá $$100$$ -> $$200$$');
     assert.equal(katexSafe.includes('$$'), false);
   });
+
+  it('edge: escapes %% comment delimiters so Mermaid never drops closing quotes or brackets', () => {
+    const escaped = sanitizeMermaidLabel('Chiết khấu %% tối đa 50%%');
+    assert.equal(escaped.includes('%%'), false);
+    assert.equal(escaped.includes('％％'), true);
+
+    const hb = makeHandbook();
+    hb.screens[0].actions[0].name = 'Áp mã %% khuyến mãi %%';
+    hb.screens[0].actions[0].rules = ['Giảm %% theo bậc %s'];
+    const flow = buildFlowchartMermaid(hb);
+    assert.equal(flow.chart.includes('%%'), false);
+  });
 });
 
 describe('buildFlowchartMermaid', () => {
@@ -197,6 +210,46 @@ describe('buildSequenceMermaid', () => {
     const empty = makeHandbook();
     empty.screens = [];
     const res = buildSequenceMermaid(empty);
+    assert.equal(res.chart, '');
+    assert.notEqual(res.emptyReason, '');
+  });
+});
+
+describe('buildConnectionMermaid', () => {
+  it('happy: renders full feature overview flowchart LR with Figma frames, on_load tag, uiTarget, BE handling, and open gaps', () => {
+    const hb = makeHandbook();
+    hb.screens[0].figmaScreenNames = ['Frame Thanh toán [V2]'];
+    hb.screens[0].uiDisplayRules = ['Ẩn nút Xuất hóa đơn khi giá = 0'];
+    hb.screens[0].actions[0].phase = 'on_load';
+    hb.screens[0].actions[0].apis[0].fields[1].uiTarget = 'Ô Tổng tiền góc dưới';
+    hb.screens[0].actions[0].apis[0].responseBehaviors = [
+      { condition: '200 OK', uiHandling: 'Chuyển sang màn Kết quả', status: 'ok' },
+      { condition: 'ERR_EXPIRED', uiHandling: 'Hiện toast đỏ + xóa mã', status: 'spec_only' },
+    ];
+    hb.gaps[0].source = 'api_vs_tlnv';
+
+    const overview = buildConnectionMermaid(hb);
+    assert.equal(overview.emptyReason, '');
+    assert.equal(overview.mode, 'connection');
+    assert.equal(overview.chart.startsWith('flowchart LR'), true);
+    assert.equal(overview.chart.includes('Frame Thanh toán'), true);
+    assert.equal(overview.chart.includes('Vào màn'), true);
+    assert.equal(overview.chart.includes('Ô Tổng tiền góc dưới'), true);
+    assert.equal(overview.chart.includes('ERR_EXPIRED'), true);
+    assert.equal(overview.chart.includes('Lệch TLNV↔API'), true);
+
+    const detail = buildConnectionMermaid(hb, { screenId: 'scr-checkout' });
+    assert.equal(detail.emptyReason, '');
+    assert.equal(detail.chart.includes('Data ghép vào UI'), true);
+    assert.equal(detail.chart.includes('Chuyển sang màn Kết quả'), true);
+    assert.equal(detail.chart.includes('classDef beOkNode'), true);
+    assert.equal(detail.chart.includes('classDef beSpecNode'), true);
+  });
+
+  it('edge: returns calm emptyReason when handbook has no screens', () => {
+    const empty = makeHandbook();
+    empty.screens = [];
+    const res = buildConnectionMermaid(empty);
     assert.equal(res.chart, '');
     assert.notEqual(res.emptyReason, '');
   });

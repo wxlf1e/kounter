@@ -1,6 +1,6 @@
 import { api } from './api';
 import { isBranchMismatch } from './gitBranchSync';
-import { chooseBrowserFiles, copyText, JSON_ACCEPT } from './native';
+import { copyText } from './native';
 import { gitStore } from './stores/git.svelte';
 import { tasks } from './stores/tasks.svelte';
 import { toasts } from './stores/toasts.svelte';
@@ -8,18 +8,6 @@ import { ui } from './stores/ui.svelte';
 import { errMessage } from './utils';
 
 /** Shared commands used by the sidebar, topbar, shortcuts, views, and command palette. */
-export async function importNewBundle(): Promise<void> {
-  const files = await chooseBrowserFiles(JSON_ACCEPT, true);
-  await tasks.importBundles(files, null);
-}
-
-export async function importScreenIntoTask(): Promise<void> {
-  const task = tasks.selected;
-  if (!task) return;
-  const files = await chooseBrowserFiles(JSON_ACCEPT, true);
-  await tasks.importBundles(files, task.id);
-}
-
 export function packVdi(): void {
   if (!tasks.selected) return;
   ui.setTab('vdi');

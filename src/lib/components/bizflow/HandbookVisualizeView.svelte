@@ -6,6 +6,7 @@
     Copy,
     GitBranch,
     Image as ImageIcon,
+    Layers,
     Maximize2,
     Workflow,
     X,
@@ -18,7 +19,7 @@
     buildSequenceMermaid,
     type HandbookDiagramMode,
   } from '../../bizflowDiagram';
-  import type { BusinessHandbook } from '../../bizflowHandbook';
+  import type { BusinessHandbook, HandbookFigmaScreenInfo } from '../../bizflowHandbook';
   import { copyCanvasPng, copyText } from '../../native';
   import { toasts } from '../../stores/toasts.svelte';
   import { ui } from '../../stores/ui.svelte';
@@ -27,16 +28,31 @@
   import Button from '../ui/Button.svelte';
   import EmptyState from '../ui/EmptyState.svelte';
   import Select, { type SelectOption } from '../ui/Select.svelte';
+  import HandbookVisualBoard from './HandbookVisualBoard.svelte';
+
+  type VisualizeTabMode = 'storyboard' | 'flowchart' | 'sequence';
 
   interface Props {
+    taskId: string;
     handbook: BusinessHandbook;
+    figmaScreens: HandbookFigmaScreenInfo[];
     hasCodeMap: boolean;
     initialScreenId?: string;
     onJumpToAction: (screenId: string, actionId?: string) => void;
+    onJumpToGaps?: () => void;
   }
 
-  let { handbook, hasCodeMap, initialScreenId = '', onJumpToAction }: Props = $props();
+  let {
+    taskId,
+    handbook,
+    figmaScreens,
+    hasCodeMap,
+    initialScreenId = '',
+    onJumpToAction,
+    onJumpToGaps,
+  }: Props = $props();
 
+  let viewMode = $state<VisualizeTabMode>('storyboard');
   let mode = $state<HandbookDiagramMode>('flowchart');
   let selectedScreenId = $state('');
   let selectedActionId = $state('');
@@ -96,7 +112,7 @@
 
   const screenOptions = $derived.by<SelectOption[]>(() => {
     const opts: SelectOption[] = [];
-    if (mode === 'flowchart') {
+    if (mode === 'flowchart' || mode === 'connection') {
       opts.push({ value: '', label: 'Toàn bộ Feature' });
     }
     for (const scr of screens) {
@@ -130,6 +146,12 @@
 
   // Render Mermaid SVG purely client-side with htmlLabels: false so WKWebView canvas PNG export never taints
   $effect(() => {
+    if (viewMode === 'storyboard') {
+      svgHtml = '';
+      renderError = '';
+      rendering = false;
+      return;
+    }
     const src = generated.chart.trim();
     const theme = ui.theme;
     if (!src) {
@@ -241,8 +263,11 @@
     };
   });
 
-  function switchMode(next: HandbookDiagramMode): void {
-    mode = next;
+  function switchMode(next: VisualizeTabMode): void {
+    viewMode = next;
+    if (next !== 'storyboard') {
+      mode = next;
+    }
     if (next === 'sequence' && !selectedScreenId && screens.length > 0) {
       const preferred = initialScreenId && screens.some((s) => s.id === initialScreenId);
       selectedScreenId = preferred ? initialScreenId : screens[0].id;
@@ -304,10 +329,12 @@
       });
 
       const pad = 24;
-      const scale = 2;
+      const totalW = width + pad * 2;
+      const totalH = height + pad * 2;
+      const scale = Math.min(2, 8192 / Math.max(totalW, totalH, 1));
       const canvas = document.createElement('canvas');
-      canvas.width = (width + pad * 2) * scale;
-      canvas.height = (height + pad * 2) * scale;
+      canvas.width = Math.max(1, Math.floor(totalW * scale));
+      canvas.height = Math.max(1, Math.floor(totalH * scale));
       const ctx = canvas.getContext('2d');
       if (!ctx) {
         throw new Error('Không khởi tạo được canvas vẽ ảnh.');
@@ -315,7 +342,7 @@
 
       ctx.scale(scale, scale);
       ctx.fillStyle = ui.theme === 'dark' ? '#141414' : '#f5f5f3';
-      ctx.fillRect(0, 0, width + pad * 2, height + pad * 2);
+      ctx.fillRect(0, 0, totalW, totalH);
       ctx.drawImage(img, pad, pad, width, height);
 
       const rawSlug = normalize(handbook.featureName || 'so-do-nghiep-vu')
@@ -342,8 +369,8 @@
     }
   }
 
-  function modeButtonClass(target: HandbookDiagramMode): string {
-    if (mode === target) return 'bg-fg-strong text-bg';
+  function modeButtonClass(target: VisualizeTabMode): string {
+    if (viewMode === target) return 'bg-fg-strong text-bg';
     return 'text-muted hover:text-fg-strong';
   }
 </script>
@@ -360,15 +387,24 @@
   <!-- Toolbar -->
   <div class="flex shrink-0 flex-wrap items-center justify-between gap-2 rounded-[6px] border border-line bg-surface px-3 py-2">
     <div class="flex flex-wrap items-center gap-2">
-      <!-- 2 Diagram Modes -->
+      <!-- 3 Modes -->
       <div class="inline-flex items-center gap-0.5 rounded-[5px] border border-line bg-bg p-0.5 text-[11px]">
+        <button
+          type="button"
+          onclick={() => switchMode('storyboard')}
+          class="inline-flex items-center gap-1.5 rounded-[4px] px-2.5 py-1 font-medium whitespace-nowrap transition-colors {modeButtonClass('storyboard')}"
+        >
+          <Layers size={12} aria-hidden="true" />
+          <span>Ảnh Figma &amp; 3 bước</span>
+        </button>
+
         <button
           type="button"
           onclick={() => switchMode('flowchart')}
           class="inline-flex items-center gap-1.5 rounded-[4px] px-2.5 py-1 font-medium whitespace-nowrap transition-colors {modeButtonClass('flowchart')}"
         >
           <Workflow size={12} aria-hidden="true" />
-          <span>Luồng nghiệp vụ</span>
+          <span>Sơ đồ luồng</span>
         </button>
 
         <button
@@ -381,43 +417,50 @@
         </button>
       </div>
 
-      <!-- Screen Scope -->
-      {#if screenOptions.length > 0}
-        <Select
-          inputSize="xs"
-          class="w-[190px] max-w-[230px]"
-          ariaLabel="Phạm vi màn hình"
-          options={screenOptions}
-          bind:value={selectedScreenId}
-          onvaluechange={() => (selectedActionId = '')}
-          placeholder="Chọn màn hình…"
-        />
-      {/if}
+      {#if viewMode !== 'storyboard'}
+        <!-- Screen Scope -->
+        {#if screenOptions.length > 0}
+          <Select
+            inputSize="xs"
+            class="w-[190px] max-w-[230px]"
+            ariaLabel="Phạm vi màn hình"
+            options={screenOptions}
+            bind:value={selectedScreenId}
+            onvaluechange={() => (selectedActionId = '')}
+            placeholder="Chọn màn hình…"
+          />
+        {/if}
 
-      <!-- Action Scope -->
-      {#if selectedScreenId && actionOptions.length > 1}
-        <Select
-          inputSize="xs"
-          class="w-[190px] max-w-[230px]"
-          ariaLabel="Phạm vi thao tác"
-          options={actionOptions}
-          bind:value={selectedActionId}
-          placeholder="Tất cả thao tác"
-        />
-      {/if}
+        <!-- Action Scope -->
+        {#if selectedScreenId && actionOptions.length > 1}
+          <Select
+            inputSize="xs"
+            class="w-[190px] max-w-[230px]"
+            ariaLabel="Phạm vi thao tác"
+            options={actionOptions}
+            bind:value={selectedActionId}
+            placeholder="Tất cả thao tác"
+          />
+        {/if}
 
-      {#if selectedScreenId}
-        <Button
-          size="xs"
-          variant="ghost"
-          icon={ArrowRight}
-          onclick={() => onJumpToAction(selectedScreenId, selectedActionId || undefined)}
-        >
-          Mở chi tiết
-        </Button>
+        {#if selectedScreenId}
+          <Button
+            size="xs"
+            variant="ghost"
+            icon={ArrowRight}
+            onclick={() => onJumpToAction(selectedScreenId, selectedActionId || undefined)}
+          >
+            Mở chi tiết
+          </Button>
+        {/if}
+      {:else}
+        <span class="text-[11px] text-muted">
+          Bấm vào số trên ảnh Figma hoặc thẻ bước bên phải để đối chiếu 2 chiều.
+        </span>
       {/if}
     </div>
 
+    {#if viewMode !== 'storyboard'}
     <!-- Right Controls: Zoom + Copy PNG + Copy Mermaid + Expand -->
     <div class="flex flex-wrap items-center gap-1.5">
       <div class="inline-flex items-center rounded-[5px] border border-line bg-bg px-1 py-0.5">
@@ -477,53 +520,63 @@
         Phóng to
       </Button>
     </div>
+    {/if}
   </div>
 
-  <!-- Stage 1 Hint when Sequence lacks Stage 2 APIs -->
-  {#if mode === 'sequence' && !generated.hasApis && !hasCodeMap && !generated.emptyReason}
-    <div class="flex shrink-0 items-center gap-2 rounded-[6px] border border-warning/35 bg-warning-soft/45 px-3 py-1.5 text-[11.5px] text-fg">
-      <AlertTriangle size={13} class="shrink-0 text-warning" aria-hidden="true" />
-      <span>Đang vẽ theo TLNV — bấm <strong>Ghép Code &amp; API</strong> ở thanh trên để hiện thêm Endpoint &amp; tên trường thật.</span>
-    </div>
-  {/if}
-
-  <!-- Canvas Container -->
-  <div class="flex min-h-0 flex-1 flex-col rounded-[6px] border border-line bg-surface">
-    {#if generated.title || generated.subtitle}
-      <div class="flex shrink-0 flex-wrap items-center justify-between gap-2 border-b border-line/70 px-3.5 py-2">
-        <span class="text-[12px] font-semibold text-fg-strong">{generated.title}</span>
-        {#if generated.subtitle}
-          <span class="text-[11px] text-muted">{generated.subtitle}</span>
-        {/if}
+  {#if viewMode === 'storyboard'}
+    <HandbookVisualBoard
+      {taskId}
+      {handbook}
+      {figmaScreens}
+      {initialScreenId}
+      {onJumpToAction}
+      {onJumpToGaps}
+    />
+  {:else}
+    <!-- Stage 1 Hint when Sequence lacks Stage 2 APIs -->
+    {#if mode === 'sequence' && !generated.hasApis && !hasCodeMap && !generated.emptyReason}
+      <div class="flex shrink-0 items-center gap-2 rounded-[6px] border border-warning/35 bg-warning-soft/45 px-3 py-1.5 text-[11.5px] text-fg">
+        <AlertTriangle size={13} class="shrink-0 text-warning" aria-hidden="true" />
+        <span>Đang vẽ theo TLNV — bấm <strong>Ghép Code &amp; API</strong> ở thanh trên để hiện thêm Endpoint &amp; tên trường thật.</span>
       </div>
     {/if}
 
-    <div class="min-h-0 flex-1 overflow-auto p-4">
-      {#if generated.emptyReason}
-        <div class="flex h-full items-center justify-center py-8">
-          <EmptyState compact icon={Workflow} title="Chưa thể vẽ sơ đồ" description={generated.emptyReason} />
-        </div>
-      {:else if rendering && !svgHtml}
-        <div class="flex h-full items-center justify-center gap-2 py-8 font-mono text-[11.5px] text-muted">
-          <BrailleSpinner label="Đang dựng sơ đồ" />
-          <span>Đang dựng sơ đồ trực quan…</span>
-        </div>
-      {:else if renderError}
-        <div class="rounded-[6px] border border-danger/40 bg-danger-soft/30 p-3">
-          <p class="text-[12px] font-medium text-danger">Không thể dựng sơ đồ Mermaid: {renderError}</p>
-          <pre class="mt-2 overflow-x-auto rounded-[4px] border border-line bg-bg p-2.5 font-mono text-[11px] text-fg">{generated.chart}</pre>
-        </div>
-      {:else if svgHtml}
-        <div
-          bind:this={diagramContainerEl}
-          class="inline-block min-w-full origin-top-left"
-          style={`transform: scale(${zoom});`}
-        >
-          {@html svgHtml}
+    <!-- Canvas Container -->
+    <div class="flex min-h-0 flex-1 flex-col rounded-[6px] border border-line bg-surface">
+      {#if generated.title || generated.subtitle}
+        <div class="flex shrink-0 flex-wrap items-center justify-between gap-2 border-b border-line/70 px-3.5 py-2">
+          <span class="text-[12px] font-semibold text-fg-strong">{generated.title}</span>
+          {#if generated.subtitle}
+            <span class="text-[11px] text-muted">{generated.subtitle}</span>
+          {/if}
         </div>
       {/if}
+
+      <div class="min-h-0 flex-1 overflow-auto p-4">
+        {#if generated.emptyReason}
+          <div class="flex h-full items-center justify-center py-8">
+            <EmptyState compact icon={Workflow} title="Chưa thể vẽ sơ đồ" description={generated.emptyReason} />
+          </div>
+        {:else if rendering && !svgHtml}
+          <div class="flex h-full items-center justify-center gap-2 py-8 font-mono text-[11.5px] text-muted">
+            <BrailleSpinner label="Đang dựng sơ đồ" />
+            <span>Đang dựng sơ đồ trực quan…</span>
+          </div>
+        {:else if renderError}
+          <div class="rounded-[6px] border border-danger/40 bg-danger-soft/30 p-3">
+            <p class="text-[12px] font-medium text-danger">Không thể dựng sơ đồ Mermaid: {renderError}</p>
+            <pre class="mt-2 overflow-x-auto rounded-[4px] border border-line bg-bg p-2.5 font-mono text-[11px] text-fg">{generated.chart}</pre>
+          </div>
+        {:else if svgHtml && !expanded}
+          <div bind:this={diagramContainerEl} class="inline-block min-w-full" style={`zoom: ${zoom};`}>
+            {@html svgHtml}
+          </div>
+        {:else if svgHtml && expanded}
+          <p class="py-6 text-center text-[11.5px] text-muted">Sơ đồ đang mở ở chế độ phóng to…</p>
+        {/if}
+      </div>
     </div>
-  </div>
+  {/if}
 </div>
 
 <!-- Fullscreen Meeting View Modal -->
@@ -585,7 +638,7 @@
     </div>
 
     <div class="flex min-h-0 flex-1 overflow-auto p-8">
-      <div class="m-auto origin-top-left" style={`transform: scale(${modalZoom});`}>
+      <div bind:this={diagramContainerEl} class="m-auto" style={`zoom: ${modalZoom};`}>
         {@html svgHtml}
       </div>
     </div>

@@ -201,6 +201,7 @@ pub async fn get_live_chrome_status(probe_main_tabs: bool) -> Value {
             "mainChromePort": main_port,
             "port": main_port,
             "profileDir": profile.to_string_lossy(),
+            "hasHeadlessProfile": profile.join("Default").is_dir(),
             "tabs": main_tabs,
             "devServerRunning": dev_running,
             "devServerPort": dev_port,
@@ -221,6 +222,7 @@ pub async fn get_live_chrome_status(probe_main_tabs: bool) -> Value {
                 "mainChromeAvailable": false,
                 "port": LIVE_CHROME_PORT,
                 "profileDir": profile.to_string_lossy(),
+                "hasHeadlessProfile": profile.join("Default").is_dir(),
                 "tabs": [],
                 "devServerRunning": dev_running,
                 "devServerPort": dev_port,
@@ -244,6 +246,7 @@ pub async fn get_live_chrome_status(probe_main_tabs: bool) -> Value {
                 "mainChromeAvailable": false,
                 "port": LIVE_CHROME_PORT,
                 "profileDir": profile.to_string_lossy(),
+                "hasHeadlessProfile": profile.join("Default").is_dir(),
                 "tabs": tabs,
                 "devServerRunning": dev_running,
                 "devServerPort": dev_port,
@@ -256,6 +259,7 @@ pub async fn get_live_chrome_status(probe_main_tabs: bool) -> Value {
             "mainChromeAvailable": false,
             "port": LIVE_CHROME_PORT,
             "profileDir": profile.to_string_lossy(),
+            "hasHeadlessProfile": profile.join("Default").is_dir(),
             "tabs": [],
             "devServerRunning": dev_running,
             "devServerPort": dev_port,
@@ -265,19 +269,52 @@ pub async fn get_live_chrome_status(probe_main_tabs: bool) -> Value {
 }
 
 /// Launch a visible, dedicated Chrome window for Kounter with persistent profile & CDP :9229.
-/// Fallback option when user prefers not to enable `chrome://inspect/#remote-debugging` on main Chrome.
-pub async fn launch_live_chrome(initial_url: Option<&str>) -> Result<Value> {
-    let current = get_live_chrome_status(false).await;
-    if current.get("running").and_then(Value::as_bool) == Some(true) {
-        return Ok(json!({
-            "ok": true,
-            "alreadyRunning": true,
-            "running": true,
-            "source": current.get("source").cloned().unwrap_or_else(|| json!("kounter-chrome")),
-            "port": current.get("port").cloned().unwrap_or_else(|| json!(LIVE_CHROME_PORT)),
-            "profileDir": current.get("profileDir").cloned().unwrap_or(Value::Null),
-            "tabs": current.get("tabs").cloned().unwrap_or_else(|| json!([])),
-        }));
+/// Fallback option when user prefers not to enable `chrome://inspect/#remote-debugging` on main Chrome,
+/// or when setting up the persistent Headless login profile while Main Chrome is running.
+pub async fn launch_live_chrome(initial_url: Option<&str>, force_kounter_profile: bool) -> Result<Value> {
+    if force_kounter_profile {
+        if let Ok(resp) = reqwest::Client::builder()
+            .timeout(Duration::from_millis(650))
+            .build()
+            .map_err(anyhow::Error::from)
+            .and_then(|_| Ok(()))
+        {
+            let _ = resp;
+        }
+        let client = reqwest::Client::builder().timeout(Duration::from_millis(650)).build()?;
+        let url = format!("http://127.0.0.1:{LIVE_CHROME_PORT}/json/list");
+        if let Ok(r) = client.get(&url).send().await {
+            if r.status().is_success() {
+                let parsed = r
+                    .text()
+                    .await
+                    .ok()
+                    .and_then(|t| serde_json::from_str::<Value>(&t).ok())
+                    .unwrap_or_else(|| json!([]));
+                return Ok(json!({
+                    "ok": true,
+                    "alreadyRunning": true,
+                    "running": true,
+                    "source": "kounter-chrome",
+                    "port": LIVE_CHROME_PORT,
+                    "profileDir": live_chrome_profile_dir().to_string_lossy(),
+                    "tabs": filter_page_tabs(&parsed),
+                }));
+            }
+        }
+    } else {
+        let current = get_live_chrome_status(false).await;
+        if current.get("running").and_then(Value::as_bool) == Some(true) {
+            return Ok(json!({
+                "ok": true,
+                "alreadyRunning": true,
+                "running": true,
+                "source": current.get("source").cloned().unwrap_or_else(|| json!("kounter-chrome")),
+                "port": current.get("port").cloned().unwrap_or_else(|| json!(LIVE_CHROME_PORT)),
+                "profileDir": current.get("profileDir").cloned().unwrap_or(Value::Null),
+                "tabs": current.get("tabs").cloned().unwrap_or_else(|| json!([])),
+            }));
+        }
     }
 
     let chrome_bin = util::discover_chrome_bin()
@@ -349,6 +386,12 @@ pub fn run_cdp_job(mut job: Value, timeout_secs: u64) -> Result<Value> {
         map.entry("chromeBin").or_insert_with(|| json!(chrome_bin));
         map.entry("mainChromePortFile")
             .or_insert_with(|| json!(main_port_file));
+        let is_headless = map.get("headlessOnly").and_then(Value::as_bool) == Some(true);
+        let is_ephemeral = map.get("ephemeralProfile").and_then(Value::as_bool) == Some(true);
+        if is_headless && !is_ephemeral {
+            map.entry("headlessProfileDir")
+                .or_insert_with(|| json!(live_chrome_profile_dir().to_string_lossy()));
+        }
     }
 
     let tmp_job = std::env::temp_dir().join(format!(
@@ -422,12 +465,7 @@ pub fn save_base64_image(data_b64: &str, out_path: &Path) -> Result<usize> {
     if bytes.len() > 25 * 1024 * 1024 {
         bail!("Ảnh vượt quá giới hạn 25 MB.");
     }
-    if let Some(parent) = out_path.parent() {
-        std::fs::create_dir_all(parent)?;
-    }
-    let tmp = out_path.with_extension("upload.tmp");
-    std::fs::write(&tmp, &bytes)?;
-    std::fs::rename(&tmp, out_path)?;
+    crate::util::atomic_write_bytes(out_path, &bytes)?;
     Ok(bytes.len())
 }
 
@@ -914,11 +952,86 @@ fn levenshtein_sim(a: &str, b: &str) -> f64 {
     1.0 - (prev[n] as f64 / max_len)
 }
 
+fn round4(v: f64) -> f64 {
+    (v * 10000.0).round() / 10000.0
+}
+
+fn make_norm_rect(x: f64, y: f64, w: f64, h: f64, root_w: f64, root_h: f64) -> Option<[f64; 4]> {
+    if root_w <= 0.0 || root_h <= 0.0 || w <= 0.0 || h <= 0.0 {
+        return None;
+    }
+    let nx = (x / root_w).clamp(0.0, 1.0);
+    let ny = (y / root_h).clamp(0.0, 1.0);
+    let nw = (w / root_w).min(1.0 - nx);
+    let nh = (h / root_h).min(1.0 - ny);
+    if nw <= 0.0 || nh <= 0.0 {
+        return None;
+    }
+    Some([round4(nx), round4(ny), round4(nw), round4(nh)])
+}
+
+fn norm_rect_to_json(r: Option<[f64; 4]>) -> Value {
+    match r {
+        Some([x, y, w, h]) => json!({ "x": x, "y": y, "w": w, "h": h }),
+        None => Value::Null,
+    }
+}
+
+#[derive(Clone, Debug)]
+struct CssPropProof {
+    prop: &'static str,
+    figma: String,
+    live: String,
+    ok: bool,
+    swatch_figma: Option<String>,
+    swatch_live: Option<String>,
+    css_fix: Option<String>,
+}
+
+impl CssPropProof {
+    fn to_json(&self) -> Value {
+        let mut obj = serde_json::Map::new();
+        obj.insert("prop".into(), json!(self.prop));
+        obj.insert("figma".into(), json!(self.figma));
+        obj.insert("live".into(), json!(self.live));
+        obj.insert("ok".into(), json!(self.ok));
+        if let Some(sf) = &self.swatch_figma {
+            obj.insert("swatchFigma".into(), json!(sf));
+        }
+        if let Some(sl) = &self.swatch_live {
+            obj.insert("swatchLive".into(), json!(sl));
+        }
+        if let Some(cf) = &self.css_fix {
+            obj.insert("cssFix".into(), json!(cf));
+        }
+        Value::Object(obj)
+    }
+}
+
+fn build_css_fix_block(selector: &str, props: &[CssPropProof]) -> String {
+    let decls: Vec<&str> = props
+        .iter()
+        .filter(|p| !p.ok)
+        .filter_map(|p| p.css_fix.as_deref())
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .collect();
+    if decls.is_empty() {
+        return String::new();
+    }
+    let clean_sel = selector.trim();
+    if clean_sel.is_empty() {
+        return decls.join("\n");
+    }
+    format!("{clean_sel} {{\n  {}\n}}", decls.join("\n  "))
+}
+
 #[derive(Clone, Debug)]
 struct VisualBoxSpec {
     selector: String,
     width: f64,
     height: f64,
+    norm_rect: Option<[f64; 4]>,
     bg_color: Option<Rgba>,
     has_gradient: bool,
     border: Option<BorderSpec>,
@@ -966,6 +1079,248 @@ fn is_figma_global_app_header(node: &Value, depth: usize) -> bool {
     width >= 1000.0 && height > 24.0 && height <= 115.0 && ry <= 36.0
 }
 
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct LiveCasePlan {
+    pub api_mode: String,
+    pub trigger_text: String,
+    pub label: String,
+}
+
+fn contains_ci_token(haystack_lower: &str, token: &str) -> bool {
+    let Some(pos) = haystack_lower.find(token) else {
+        return false;
+    };
+    let before_ok = pos == 0
+        || !haystack_lower[..pos]
+            .chars()
+            .next_back()
+            .map(|c| c.is_alphanumeric())
+            .unwrap_or(false);
+    let end = pos + token.len();
+    let after_ok = end == haystack_lower.len()
+        || !haystack_lower[end..]
+            .chars()
+            .next()
+            .map(|c| c.is_alphanumeric())
+            .unwrap_or(false);
+    before_ok && after_ok
+}
+
+fn extract_quoted_segment(raw: &str) -> Option<String> {
+    for (open, close) in [('"', '"'), ('\'', '\''), ('“', '”'), ('«', '»')] {
+        if let Some(start) = raw.find(open) {
+            let rest = &raw[start + open.len_utf8()..];
+            if let Some(end) = rest.find(close) {
+                let inner = rest[..end].trim();
+                if !inner.is_empty() && inner.chars().count() <= 40 {
+                    return Some(inner.to_string());
+                }
+            }
+        }
+    }
+    None
+}
+
+fn clean_trigger_phrase(raw: &str) -> String {
+    let mut s = raw
+        .trim()
+        .trim_start_matches(|c: char| c == ':' || c == '-' || c.is_whitespace())
+        .to_string();
+    let low = s.to_lowercase();
+    for lead in ["vào nút ", "vào ", "nút ", "button ", "tab ", "mục "] {
+        if low.starts_with(lead) {
+            s = s[lead.len()..].trim().to_string();
+            break;
+        }
+    }
+    let low_after = s.to_lowercase();
+    let mut cut = s.len();
+    for stop in [
+        " trên thanh",
+        " ở góc",
+        " ở cuối",
+        " trong bảng",
+        " để ",
+        " khi ",
+        ",",
+        ".",
+        ";",
+        "(",
+    ] {
+        if let Some(idx) = low_after.find(stop) {
+            cut = cut.min(idx);
+        }
+    }
+    s[..cut].trim().trim_matches(|c: char| c == '"' || c == '\'').to_string()
+}
+
+fn extract_trigger_from_condition(cond: &str, component_name: &str) -> String {
+    let trimmed = cond.trim();
+    if !trimmed.is_empty() {
+        if let Some(quoted) = extract_quoted_segment(trimmed) {
+            return quoted;
+        }
+        let low = trimmed.to_lowercase();
+        for verb in [
+            "bấm nút",
+            "nhấn nút",
+            "click nút",
+            "chọn nút",
+            "bấm",
+            "nhấn",
+            "click",
+            "chọn",
+            "mở",
+        ] {
+            if let Some(pos) = low.find(verb) {
+                let after = &low[pos + verb.len()..];
+                let cleaned = clean_trigger_phrase(after);
+                if !cleaned.is_empty() && cleaned.chars().count() <= 40 {
+                    return cleaned;
+                }
+            }
+        }
+    }
+    let comp = component_name.trim();
+    if !comp.is_empty() && comp.chars().count() <= 32 {
+        return comp.to_string();
+    }
+    String::new()
+}
+
+/// Infers how Kounter's silent background runner can reproduce a Figma frame on the live app:
+/// - Default/Filled screen -> `"none"` (audit real data with spatial matching)
+/// - Empty / Error / Loading state -> `"empty"` / `"error"` / `"loading"` via CDP Fetch intercept
+/// - Modal / Drawer / Dropdown component -> auto-click trigger extracted from `displayCondition`
+pub fn infer_live_case_plan(screen: &Value) -> LiveCasePlan {
+    let role = util::js::trim_str(screen.get("frameRole"));
+    let state_label = util::js::trim_str(screen.get("stateLabel"));
+    let name = util::js::trim_str(screen.get("name"));
+    let component_name = util::js::trim_str(screen.get("componentName"));
+    let display_condition = util::js::trim_str(screen.get("displayCondition"));
+
+    let is_comp = role == "component" || role == "shared-component" || !display_condition.is_empty();
+    if is_comp {
+        let trigger_text = extract_trigger_from_condition(&display_condition, &component_name);
+        let label = if trigger_text.is_empty() {
+            "Cần mở tay".to_string()
+        } else {
+            format!("Click: {trigger_text}")
+        };
+        return LiveCasePlan {
+            api_mode: "none".to_string(),
+            trigger_text,
+            label,
+        };
+    }
+
+    let combined = format!("{state_label} {name}").to_lowercase();
+    let empty_hit = [
+        "trống",
+        "rỗng",
+        "empty",
+        "no data",
+        "không có dữ liệu",
+        "khong co du lieu",
+        "chưa có",
+        "chua co",
+        "không tìm thấy",
+    ]
+    .iter()
+    .any(|kw| combined.contains(kw))
+        || contains_ci_token(&combined, "trong")
+        || contains_ci_token(&combined, "khong co");
+
+    if empty_hit {
+        return LiveCasePlan {
+            api_mode: "empty".to_string(),
+            trigger_text: String::new(),
+            label: "Ép rỗng (Empty)".to_string(),
+        };
+    }
+
+    let err_hit = ["lỗi", "error", "thất bại", "that bai", "500", "mất kết nối"]
+        .iter()
+        .any(|kw| combined.contains(kw))
+        || contains_ci_token(&combined, "loi");
+    if err_hit {
+        return LiveCasePlan {
+            api_mode: "error".to_string(),
+            trigger_text: String::new(),
+            label: "Ép lỗi (500)".to_string(),
+        };
+    }
+
+    let load_hit = ["đang tải", "dang tai", "loading", "skeleton", "shimmer"]
+        .iter()
+        .any(|kw| combined.contains(kw));
+    if load_hit {
+        return LiveCasePlan {
+            api_mode: "loading".to_string(),
+            trigger_text: String::new(),
+            label: "Ép Loading".to_string(),
+        };
+    }
+
+    LiveCasePlan {
+        api_mode: "none".to_string(),
+        trigger_text: String::new(),
+        label: "Data thật".to_string(),
+    }
+}
+
+fn looks_like_dynamic_sample(cleaned: &str) -> bool {
+    if RE_MOCK_VALUE.is_match(cleaned) {
+        return true;
+    }
+    let low = cleaned.to_lowercase();
+    if low.contains('@') || low.starts_with("http://") || low.starts_with("https://") {
+        return true;
+    }
+    if matches!(
+        low.as_str(),
+        "lorem ipsum" | "sample" | "example" | "n/a" | "null" | "undefined"
+    ) {
+        return true;
+    }
+    let words: Vec<&str> = cleaned.split_whitespace().collect();
+    if (2..=4).contains(&words.len()) {
+        let first_low = words[0].to_lowercase();
+        let vn_surname = matches!(
+            first_low.as_str(),
+            "nguyễn"
+                | "nguyen"
+                | "trần"
+                | "tran"
+                | "lê"
+                | "phạm"
+                | "pham"
+                | "hoàng"
+                | "hoang"
+                | "huỳnh"
+                | "huynh"
+                | "phan"
+                | "vũ"
+                | "vẽ"
+                | "võ"
+                | "đặng"
+                | "dang"
+                | "bùi"
+                | "bui"
+                | "đỗ"
+                | "hồ"
+                | "ngô"
+                | "dương"
+                | "duong"
+                | "lý"
+        );
+        if vn_surname && words.iter().all(|w| w.chars().next().map(|c| c.is_uppercase()).unwrap_or(false)) {
+            return true;
+        }
+    }
+    false
+}
+
 #[derive(Clone, Debug)]
 struct FigmaTextSpec {
     text: String,
@@ -977,6 +1332,11 @@ struct FigmaTextSpec {
     color: Option<Rgba>,
     control_box: Option<VisualBoxSpec>,
     surface_box: Option<VisualBoxSpec>,
+    norm_rect: Option<[f64; 4]>,
+    has_coords: bool,
+    norm_x: f64,
+    norm_y: f64,
+    is_dynamic_hint: bool,
 }
 
 #[derive(Clone, Debug)]
@@ -984,12 +1344,17 @@ struct LiveTextSpec {
     text: String,
     norm: String,
     selector: String,
+    shared_component: Option<String>,
     font_family: Option<String>,
     font_size: Option<f64>,
     font_weight: Option<i32>,
     line_height: Option<f64>,
     color: Option<Rgba>,
     boxes: Vec<VisualBoxSpec>,
+    norm_rect: Option<[f64; 4]>,
+    has_coords: bool,
+    norm_x: f64,
+    norm_y: f64,
 }
 
 fn count_text_leaves(node: &Value, cap: usize) -> usize {
@@ -1015,7 +1380,7 @@ fn count_text_leaves(node: &Value, cap: usize) -> usize {
     total
 }
 
-fn extract_figma_box(node: &Value) -> Option<(VisualBoxSpec, bool)> {
+fn extract_figma_box(node: &Value, root_w: f64, root_h: f64) -> Option<(VisualBoxSpec, bool)> {
     let obj = node.as_object()?;
     let css = obj.get("css").and_then(Value::as_object);
     let layout = obj.get("layout").and_then(Value::as_object);
@@ -1035,6 +1400,11 @@ fn extract_figma_box(node: &Value) -> Option<(VisualBoxSpec, bool)> {
         .and_then(Value::as_f64)
         .or_else(|| css.and_then(|c| c.get("height")).and_then(Value::as_str).and_then(parse_css_px))
         .unwrap_or(0.0);
+    let norm_rect = layout.and_then(|l| {
+        let rx = l.get("rx").and_then(Value::as_f64)?;
+        let ry = l.get("ry").and_then(Value::as_f64)?;
+        make_norm_rect(rx, ry, width, height, root_w, root_h)
+    });
 
     // Skip full-canvas page shells
     if width >= 1200.0 && height >= 750.0 {
@@ -1104,6 +1474,7 @@ fn extract_figma_box(node: &Value) -> Option<(VisualBoxSpec, bool)> {
             selector: name,
             width,
             height,
+            norm_rect,
             bg_color,
             has_gradient,
             border,
@@ -1119,6 +1490,8 @@ fn extract_figma_box(node: &Value) -> Option<(VisualBoxSpec, bool)> {
 
 fn collect_figma_text_specs(
     node: &Value,
+    root_w: f64,
+    root_h: f64,
     active_control: Option<&VisualBoxSpec>,
     active_surface: Option<(String, &VisualBoxSpec)>,
     depth: usize,
@@ -1140,7 +1513,7 @@ fn collect_figma_text_specs(
         .map(String::from)
         .unwrap_or_else(|| format!("d{depth}-{}", out.len()));
 
-    let extracted = extract_figma_box(node);
+    let extracted = extract_figma_box(node, root_w, root_h);
     // Never let an unstyled inner text wrapper (e.g., 28px text box inside a 44px button)
     // overwrite a styled ancestor control box (bg/border/radius/shadow).
     let next_control = match (&extracted, active_control) {
@@ -1156,10 +1529,39 @@ fn collect_figma_text_specs(
     if let Some(raw_txt) = obj.get("text").and_then(Value::as_str) {
         let cleaned = raw_txt.split_whitespace().collect::<Vec<_>>().join(" ");
         let n = cleaned.to_lowercase();
+        let is_dynamic_hint = looks_like_dynamic_sample(&cleaned);
+        let layout = obj.get("layout").and_then(Value::as_object);
+        let (has_coords, norm_x, norm_y, norm_rect) = match layout {
+            Some(l) if root_w > 0.0 && root_h > 0.0 => {
+                let rx = l.get("rx").and_then(Value::as_f64);
+                let ry = l.get("ry").and_then(Value::as_f64);
+                let w = l.get("width").and_then(Value::as_f64).unwrap_or(0.0);
+                let h = l.get("height").and_then(Value::as_f64).unwrap_or(0.0);
+                match (rx, ry) {
+                    (Some(x), Some(y)) if w > 0.0 && h > 0.0 => (
+                        true,
+                        (x / root_w).clamp(0.0, 1.0),
+                        (y / root_h).clamp(0.0, 1.0),
+                        make_norm_rect(x, y, w, h, root_w, root_h),
+                    ),
+                    _ => (false, 0.0, 0.0, None),
+                }
+            }
+            _ => (false, 0.0, 0.0, None),
+        };
+        let keep_node = !is_dynamic_hint || has_coords;
+        let seen_key = if has_coords {
+            let bx = (norm_x * 6.0).floor() as i32;
+            let by = (norm_y * 8.0).floor() as i32;
+            format!("{n}|{bx}|{by}")
+        } else {
+            format!("{n}|d{depth}|{}", out.len())
+        };
+
         if cleaned.chars().count() >= 2
             && cleaned.chars().count() <= 72
-            && !RE_MOCK_VALUE.is_match(&cleaned)
-            && seen_texts.insert(n.clone())
+            && keep_node
+            && seen_texts.insert(seen_key)
         {
             let font_family = css
                 .and_then(|c| c.get("font-family"))
@@ -1183,9 +1585,13 @@ fn collect_figma_text_specs(
                 .and_then(parse_css_rgba);
 
             // Attach enclosing card/panel surface once (on its first non-mock label)
-            let surface_box = if let Some((sid, sb)) = &next_surface {
-                if claimed_surfaces.insert(sid.clone()) {
-                    Some((*sb).clone())
+            let surface_box = if !is_dynamic_hint {
+                if let Some((sid, sb)) = &next_surface {
+                    if claimed_surfaces.insert(sid.clone()) {
+                        Some((*sb).clone())
+                    } else {
+                        None
+                    }
                 } else {
                     None
                 }
@@ -1203,6 +1609,11 @@ fn collect_figma_text_specs(
                 color,
                 control_box: next_control.cloned(),
                 surface_box,
+                norm_rect,
+                has_coords,
+                norm_x,
+                norm_y,
+                is_dynamic_hint,
             });
         }
     }
@@ -1211,6 +1622,8 @@ fn collect_figma_text_specs(
         for ch in children {
             collect_figma_text_specs(
                 ch,
+                root_w,
+                root_h,
                 next_control,
                 next_surface.as_ref().map(|(k, b)| (k.clone(), *b)),
                 depth + 1,
@@ -1248,7 +1661,7 @@ fn parse_live_gap(v: Option<&Value>) -> Option<f64> {
     if m > 0.0 { Some(m) } else { None }
 }
 
-fn parse_live_box(b: &Value) -> VisualBoxSpec {
+fn parse_live_box(b: &Value, vw: f64, vh: f64) -> VisualBoxSpec {
     let bw = b.get("borderWidth").and_then(Value::as_f64).unwrap_or(0.0);
     let bstyle = b
         .get("borderStyle")
@@ -1270,11 +1683,19 @@ fn parse_live_box(b: &Value) -> VisualBoxSpec {
         .get("borderRadiusPx")
         .and_then(Value::as_f64)
         .or_else(|| b.get("borderRadius").and_then(Value::as_str).and_then(parse_css_px));
+    let norm_rect = b.get("rect").and_then(Value::as_object).and_then(|r| {
+        let rx = r.get("x").and_then(Value::as_f64)?;
+        let ry = r.get("y").and_then(Value::as_f64)?;
+        let rw = r.get("width").and_then(Value::as_f64).unwrap_or(0.0);
+        let rh = r.get("height").and_then(Value::as_f64).unwrap_or(0.0);
+        make_norm_rect(rx, ry, rw, rh, vw, vh)
+    });
 
     VisualBoxSpec {
         selector: b.get("selector").and_then(Value::as_str).unwrap_or("").to_string(),
         width: b.get("width").and_then(Value::as_f64).unwrap_or(0.0),
         height: b.get("height").and_then(Value::as_f64).unwrap_or(0.0),
+        norm_rect,
         bg_color: b.get("backgroundColor").and_then(Value::as_str).and_then(parse_css_rgba),
         has_gradient: bg_img.to_ascii_lowercase().contains("gradient("),
         border,
@@ -1290,6 +1711,16 @@ fn load_live_dom_specs(dom_json: &Value) -> Vec<LiveTextSpec> {
     let Some(arr) = dom_json.get("elements").and_then(Value::as_array) else {
         return Vec::new();
     };
+    let vw = dom_json
+        .get("viewportWidth")
+        .and_then(Value::as_f64)
+        .filter(|v| *v > 0.0)
+        .unwrap_or(1440.0);
+    let vh = dom_json
+        .get("viewportHeight")
+        .and_then(Value::as_f64)
+        .filter(|v| *v > 0.0)
+        .unwrap_or(900.0);
     let mut out = Vec::with_capacity(arr.len());
     for el in arr {
         let txt = el
@@ -1300,10 +1731,31 @@ fn load_live_dom_specs(dom_json: &Value) -> Vec<LiveTextSpec> {
         if txt.is_empty() {
             continue;
         }
+
+        let rect = el.get("rect").and_then(Value::as_object);
+        let (has_coords, norm_x, norm_y, norm_rect) = match rect {
+            Some(r) => {
+                let x = r.get("x").and_then(Value::as_f64);
+                let y = r.get("y").and_then(Value::as_f64);
+                let w = r.get("width").and_then(Value::as_f64).unwrap_or(0.0);
+                let h = r.get("height").and_then(Value::as_f64).unwrap_or(0.0);
+                match (x, y) {
+                    (Some(rx), Some(ry)) if w > 0.0 && h > 0.0 => (
+                        true,
+                        (rx / vw).clamp(0.0, 1.0),
+                        (ry / vh).clamp(0.0, 1.0),
+                        make_norm_rect(rx, ry, w, h, vw, vh),
+                    ),
+                    _ => (false, 0.0, 0.0, None),
+                }
+            }
+            None => (false, 0.0, 0.0, None),
+        };
+
         let mut boxes: Vec<VisualBoxSpec> = el
             .get("boxes")
             .and_then(Value::as_array)
-            .map(|bs| bs.iter().map(parse_live_box).collect())
+            .map(|bs| bs.iter().map(|b| parse_live_box(b, vw, vh)).collect())
             .unwrap_or_default();
 
         // Backwards compatibility if a simpler live-dom-audit.json has flat fields only
@@ -1323,6 +1775,7 @@ fn load_live_dom_specs(dom_json: &Value) -> Vec<LiveTextSpec> {
                 selector: el.get("selector").and_then(Value::as_str).unwrap_or("").to_string(),
                 width: el.get("boxWidth").and_then(Value::as_f64).unwrap_or(0.0),
                 height: el.get("boxHeight").and_then(Value::as_f64).unwrap_or(0.0),
+                norm_rect,
                 bg_color: el.get("backgroundColor").and_then(Value::as_str).and_then(parse_css_rgba),
                 has_gradient: el
                     .get("backgroundImage")
@@ -1338,6 +1791,13 @@ fn load_live_dom_specs(dom_json: &Value) -> Vec<LiveTextSpec> {
             });
         }
 
+        let shared_component = el
+            .get("sharedComponent")
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(str::to_string);
+
         out.push(LiveTextSpec {
             norm: norm_text(&txt),
             text: txt,
@@ -1347,6 +1807,7 @@ fn load_live_dom_specs(dom_json: &Value) -> Vec<LiveTextSpec> {
                 .or_else(|| el.get("tag").and_then(Value::as_str))
                 .unwrap_or("")
                 .to_string(),
+            shared_component,
             font_family: el
                 .get("fontFamily")
                 .and_then(Value::as_str)
@@ -1356,6 +1817,10 @@ fn load_live_dom_specs(dom_json: &Value) -> Vec<LiveTextSpec> {
             line_height: el.get("lineHeight").and_then(Value::as_str).and_then(parse_css_px),
             color: el.get("color").and_then(Value::as_str).and_then(parse_css_rgba),
             boxes,
+            norm_rect,
+            has_coords,
+            norm_x,
+            norm_y,
         });
     }
     out
@@ -1440,6 +1905,7 @@ impl DimCounter {
     }
 }
 
+#[allow(clippy::too_many_arguments)]
 fn compare_box_specs(
     fg_box: &VisualBoxSpec,
     lv_box: &VisualBoxSpec,
@@ -1447,6 +1913,9 @@ fn compare_box_specs(
     spacing_diffs: &mut Vec<String>,
     surface_diffs: &mut Vec<String>,
     shadow_diffs: &mut Vec<String>,
+    spacing_props: &mut Vec<CssPropProof>,
+    surface_props: &mut Vec<CssPropProof>,
+    shadow_props: &mut Vec<CssPropProof>,
     dim_spacing: &mut DimCounter,
     dim_surface: &mut DimCounter,
     dim_shadow: &mut DimCounter,
@@ -1461,12 +1930,19 @@ fn compare_box_specs(
     if is_tight && !is_wrapping_cell && (18.0..=96.0).contains(&fg_box.height) && lv_box.height > 8.0 {
         let ok = (fg_box.height - lv_box.height).abs() <= 2.5;
         dim_spacing.record(ok);
+        let fg_val = format!("{}px", format_px_num(fg_box.height));
+        let lv_val = format!("{}px", format_px_num(lv_box.height));
+        spacing_props.push(CssPropProof {
+            prop: "min-height",
+            figma: fg_val.clone(),
+            live: lv_val.clone(),
+            ok,
+            swatch_figma: None,
+            swatch_live: None,
+            css_fix: if ok { None } else { Some(format!("min-height: {fg_val};")) },
+        });
         if !ok {
-            spacing_diffs.push(format!(
-                "min-height: Figma {}px ≠ Live {}px",
-                format_px_num(fg_box.height),
-                format_px_num(lv_box.height)
-            ));
+            spacing_diffs.push(format!("min-height: Figma {fg_val} ≠ Live {lv_val}"));
         }
     }
 
@@ -1480,12 +1956,19 @@ fn compare_box_specs(
             .fold(0.0f64, f64::max);
         let ok = max_diff <= 2.5;
         dim_spacing.record(ok);
+        let fg_val = format_padding(fp);
+        let lv_val = format_padding(lp);
+        spacing_props.push(CssPropProof {
+            prop: "padding",
+            figma: fg_val.clone(),
+            live: lv_val.clone(),
+            ok,
+            swatch_figma: None,
+            swatch_live: None,
+            css_fix: if ok { None } else { Some(format!("padding: {fg_val};")) },
+        });
         if !ok {
-            spacing_diffs.push(format!(
-                "padding: Figma {} ≠ Live {}",
-                format_padding(fp),
-                format_padding(lp)
-            ));
+            spacing_diffs.push(format!("padding: Figma {fg_val} ≠ Live {lv_val}"));
         }
     }
 
@@ -1494,12 +1977,19 @@ fn compare_box_specs(
         if let Some(lv_gap) = lv_box.gap {
             let ok = (fg_gap - lv_gap).abs() <= 2.5;
             dim_spacing.record(ok);
+            let fg_val = format!("{}px", format_px_num(fg_gap));
+            let lv_val = format!("{}px", format_px_num(lv_gap));
+            spacing_props.push(CssPropProof {
+                prop: "gap",
+                figma: fg_val.clone(),
+                live: lv_val.clone(),
+                ok,
+                swatch_figma: None,
+                swatch_live: None,
+                css_fix: if ok { None } else { Some(format!("gap: {fg_val};")) },
+            });
             if !ok {
-                spacing_diffs.push(format!(
-                    "gap: Figma {}px ≠ Live {}px",
-                    format_px_num(fg_gap),
-                    format_px_num(lv_gap)
-                ));
+                spacing_diffs.push(format!("gap: Figma {fg_val} ≠ Live {lv_val}"));
             }
         }
     }
@@ -1508,6 +1998,15 @@ fn compare_box_specs(
     if fg_box.has_gradient {
         let ok = lv_box.has_gradient;
         dim_surface.record(ok);
+        surface_props.push(CssPropProof {
+            prop: "background",
+            figma: "gradient".into(),
+            live: if ok { "gradient".into() } else { "none".into() },
+            ok,
+            swatch_figma: None,
+            swatch_live: None,
+            css_fix: if ok { None } else { Some("/* Kiểm tra linear-gradient theo Figma */".into()) },
+        });
         if !ok {
             surface_diffs.push("background: Figma dùng gradient nhưng Live không có gradient".into());
         }
@@ -1515,28 +2014,53 @@ fn compare_box_specs(
         if let Some(lv_bg) = lv_box.bg_color {
             let ok = fg_bg.matches(lv_bg, 14.0);
             dim_surface.record(ok);
+            let fg_hex = fg_bg.format_css();
+            let lv_hex = lv_bg.format_css();
+            surface_props.push(CssPropProof {
+                prop: "background",
+                figma: fg_hex.clone(),
+                live: lv_hex.clone(),
+                ok,
+                swatch_figma: Some(fg_hex.clone()),
+                swatch_live: Some(lv_hex.clone()),
+                css_fix: if ok { None } else { Some(format!("background-color: {fg_hex};")) },
+            });
             if !ok {
-                surface_diffs.push(format!(
-                    "background: Figma {} ≠ Live {}",
-                    fg_bg.format_css(),
-                    lv_bg.format_css()
-                ));
+                surface_diffs.push(format!("background: Figma {fg_hex} ≠ Live {lv_hex}"));
             }
         } else if is_tight && fg_bg.a >= 0.5 && !(fg_bg.r > 248 && fg_bg.g > 248 && fg_bg.b > 248) {
             dim_surface.record(false);
-            surface_diffs.push(format!(
-                "background: Figma {} ≠ Live transparent",
-                fg_bg.format_css()
-            ));
+            let fg_hex = fg_bg.format_css();
+            surface_props.push(CssPropProof {
+                prop: "background",
+                figma: fg_hex.clone(),
+                live: "transparent".into(),
+                ok: false,
+                swatch_figma: Some(fg_hex.clone()),
+                swatch_live: None,
+                css_fix: Some(format!("background-color: {fg_hex};")),
+            });
+            surface_diffs.push(format!("background: Figma {fg_hex} ≠ Live transparent"));
         }
     }
 
     // 5. Border (width + color)
     if let Some(fg_bd) = &fg_box.border {
+        let fg_str = fg_bd.format_css();
+        let fg_sw = fg_bd.color.map(|c| c.format_css());
         match &lv_box.border {
             None => {
                 dim_surface.record(false);
-                surface_diffs.push(format!("border: thiếu viền (Figma: {})", fg_bd.format_css()));
+                surface_props.push(CssPropProof {
+                    prop: "border",
+                    figma: fg_str.clone(),
+                    live: "none".into(),
+                    ok: false,
+                    swatch_figma: fg_sw,
+                    swatch_live: None,
+                    css_fix: Some(format!("border: {fg_str};")),
+                });
+                surface_diffs.push(format!("border: thiếu viền (Figma: {fg_str})"));
             }
             Some(lv_bd) => {
                 let w_ok = (fg_bd.width - lv_bd.width).abs() <= 0.6;
@@ -1546,12 +2070,18 @@ fn compare_box_specs(
                 };
                 let ok = w_ok && c_ok;
                 dim_surface.record(ok);
+                let lv_str = lv_bd.format_css();
+                surface_props.push(CssPropProof {
+                    prop: "border",
+                    figma: fg_str.clone(),
+                    live: lv_str.clone(),
+                    ok,
+                    swatch_figma: fg_sw,
+                    swatch_live: lv_bd.color.map(|c| c.format_css()),
+                    css_fix: if ok { None } else { Some(format!("border: {fg_str};")) },
+                });
                 if !ok {
-                    surface_diffs.push(format!(
-                        "border: Figma {} ≠ Live {}",
-                        fg_bd.format_css(),
-                        lv_bd.format_css()
-                    ));
+                    surface_diffs.push(format!("border: Figma {fg_str} ≠ Live {lv_str}"));
                 }
             }
         }
@@ -1571,17 +2101,31 @@ fn compare_box_specs(
                 (fg_r - lv_r).abs() <= 1.5
             };
             dim_surface.record(ok);
+            let fg_lbl = if fg_pill {
+                format!("{}px (pill)", format_px_num(fg_r))
+            } else {
+                format!("{}px", format_px_num(fg_r))
+            };
+            let lv_lbl = if lv_pill {
+                format!("{}px (pill)", format_px_num(lv_r))
+            } else {
+                format!("{}px", format_px_num(lv_r))
+            };
+            let fix_val = if fg_pill {
+                "9999px".to_string()
+            } else {
+                format!("{}px", format_px_num(fg_r))
+            };
+            surface_props.push(CssPropProof {
+                prop: "border-radius",
+                figma: fg_lbl.clone(),
+                live: lv_lbl.clone(),
+                ok,
+                swatch_figma: None,
+                swatch_live: None,
+                css_fix: if ok { None } else { Some(format!("border-radius: {fix_val};")) },
+            });
             if !ok {
-                let fg_lbl = if fg_pill {
-                    format!("{}px (pill)", format_px_num(fg_r))
-                } else {
-                    format!("{}px", format_px_num(fg_r))
-                };
-                let lv_lbl = if lv_pill {
-                    format!("{}px (pill)", format_px_num(lv_r))
-                } else {
-                    format!("{}px", format_px_num(lv_r))
-                };
                 surface_diffs.push(format!("border-radius: Figma {fg_lbl} ≠ Live {lv_lbl}"));
             }
         }
@@ -1589,32 +2133,456 @@ fn compare_box_specs(
 
     // 7. Box-Shadow
     if let Some(fg_sh) = &fg_box.box_shadow {
+        let fg_short = fg_sh.format_short();
         match &lv_box.box_shadow {
             None => {
                 dim_shadow.record(false);
-                shadow_diffs.push(format!(
-                    "box-shadow: thiếu shadow (Figma: {})",
-                    fg_sh.format_short()
-                ));
+                shadow_props.push(CssPropProof {
+                    prop: "box-shadow",
+                    figma: fg_short.clone(),
+                    live: "none".into(),
+                    ok: false,
+                    swatch_figma: None,
+                    swatch_live: None,
+                    css_fix: Some(format!("box-shadow: {fg_short};")),
+                });
+                shadow_diffs.push(format!("box-shadow: thiếu shadow (Figma: {fg_short})"));
             }
             Some(lv_sh) => {
                 let ok = shadows_match(fg_sh, lv_sh);
                 dim_shadow.record(ok);
+                let lv_short = lv_sh.format_short();
+                shadow_props.push(CssPropProof {
+                    prop: "box-shadow",
+                    figma: fg_short.clone(),
+                    live: lv_short.clone(),
+                    ok,
+                    swatch_figma: None,
+                    swatch_live: None,
+                    css_fix: if ok { None } else { Some(format!("box-shadow: {fg_short};")) },
+                });
                 if !ok {
-                    shadow_diffs.push(format!(
-                        "box-shadow: Figma ({}) ≠ Live ({})",
-                        fg_sh.format_short(),
-                        lv_sh.format_short()
-                    ));
+                    shadow_diffs.push(format!("box-shadow: Figma ({fg_short}) ≠ Live ({lv_short})"));
                 }
             }
         }
     } else if is_tight {
         if let Some(lv_sh) = &lv_box.box_shadow {
             dim_shadow.record(false);
-            shadow_diffs.push(format!(
-                "box-shadow: Figma không có shadow nhưng Live có ({})",
-                lv_sh.format_short()
+            let lv_short = lv_sh.format_short();
+            shadow_props.push(CssPropProof {
+                prop: "box-shadow",
+                figma: "none".into(),
+                live: lv_short.clone(),
+                ok: false,
+                swatch_figma: None,
+                swatch_live: None,
+                css_fix: Some("box-shadow: none;".into()),
+            });
+            shadow_diffs.push(format!("box-shadow: Figma không có shadow nhưng Live có ({lv_short})"));
+        }
+    }
+}
+
+#[derive(Default)]
+struct AuditAccum {
+    dim_typo: DimCounter,
+    dim_spacing: DimCounter,
+    dim_surface: DimCounter,
+    dim_shadow: DimCounter,
+    dim_text: DimCounter,
+    typo_issues: Vec<Value>,
+    spacing_issues: Vec<Value>,
+    surface_issues: Vec<Value>,
+    shadow_issues: Vec<Value>,
+    text_issues: Vec<Value>,
+    missing_issues: Vec<Value>,
+    ok_checks: Vec<Value>,
+}
+
+fn props_to_json(props: &[CssPropProof]) -> Value {
+    Value::Array(props.iter().map(CssPropProof::to_json).collect())
+}
+
+#[allow(clippy::too_many_arguments)]
+fn build_issue_check_json(
+    id: String,
+    category: &str,
+    label: &str,
+    selector: &str,
+    shared_component: Option<&str>,
+    detail: String,
+    figma_rect: Option<[f64; 4]>,
+    live_rect: Option<[f64; 4]>,
+    figma_text: &str,
+    live_text: &str,
+    match_kind: &str,
+    props: &[CssPropProof],
+) -> Value {
+    let mut obj = serde_json::Map::new();
+    obj.insert("id".into(), json!(id));
+    obj.insert("status".into(), json!("mismatch"));
+    obj.insert("category".into(), json!(category));
+    obj.insert("label".into(), json!(label));
+    obj.insert("selector".into(), json!(selector));
+    if let Some(sc) = shared_component.map(str::trim).filter(|s| !s.is_empty()) {
+        obj.insert("sharedComponent".into(), json!(sc));
+    }
+    obj.insert("detail".into(), json!(detail));
+    obj.insert("figmaRect".into(), norm_rect_to_json(figma_rect));
+    obj.insert("liveRect".into(), norm_rect_to_json(live_rect));
+    obj.insert("figmaText".into(), json!(figma_text));
+    obj.insert("liveText".into(), json!(live_text));
+    obj.insert("matchKind".into(), json!(match_kind));
+    obj.insert("props".into(), props_to_json(props));
+    let css_fix = build_css_fix_block(selector, props);
+    if !css_fix.is_empty() {
+        obj.insert("cssFixBlock".into(), json!(css_fix));
+    }
+    Value::Object(obj)
+}
+
+impl AuditAccum {
+    fn record_css_pair(
+        &mut self,
+        idx: usize,
+        fg: &FigmaTextSpec,
+        lv: &LiveTextSpec,
+        issue_label: &str,
+        ok_label: &str,
+        match_kind: &str,
+    ) {
+        let mut typo_diffs: Vec<String> = Vec::new();
+        let mut typo_props: Vec<CssPropProof> = Vec::new();
+
+        if let (Some(ff_f), Some(ff_l)) = (&fg.font_family, &lv.font_family) {
+            let ok = ff_f.eq_ignore_ascii_case(ff_l);
+            self.dim_typo.record(ok);
+            typo_props.push(CssPropProof {
+                prop: "font-family",
+                figma: ff_f.clone(),
+                live: ff_l.clone(),
+                ok,
+                swatch_figma: None,
+                swatch_live: None,
+                css_fix: if ok { None } else { Some(format!("font-family: '{ff_f}', sans-serif;")) },
+            });
+            if !ok {
+                typo_diffs.push(format!("font-family: Figma \"{ff_f}\" ≠ Live \"{ff_l}\""));
+            }
+        }
+        if let (Some(fs_f), Some(fs_l)) = (fg.font_size, lv.font_size) {
+            let ok = (fs_f - fs_l).abs() <= 0.8;
+            self.dim_typo.record(ok);
+            let fg_s = format!("{}px", format_px_num(fs_f));
+            let lv_s = format!("{}px", format_px_num(fs_l));
+            typo_props.push(CssPropProof {
+                prop: "font-size",
+                figma: fg_s.clone(),
+                live: lv_s.clone(),
+                ok,
+                swatch_figma: None,
+                swatch_live: None,
+                css_fix: if ok { None } else { Some(format!("font-size: {fg_s};")) },
+            });
+            if !ok {
+                typo_diffs.push(format!("font-size: Figma {fg_s} ≠ Live {lv_s}"));
+            }
+        }
+        if let (Some(fw_f), Some(fw_l)) = (fg.font_weight, lv.font_weight) {
+            let ok = (fw_f - fw_l).abs() < 90;
+            self.dim_typo.record(ok);
+            typo_props.push(CssPropProof {
+                prop: "font-weight",
+                figma: fw_f.to_string(),
+                live: fw_l.to_string(),
+                ok,
+                swatch_figma: None,
+                swatch_live: None,
+                css_fix: if ok { None } else { Some(format!("font-weight: {fw_f};")) },
+            });
+            if !ok {
+                typo_diffs.push(format!("font-weight: Figma {fw_f} ≠ Live {fw_l}"));
+            }
+        }
+        if let (Some(lh_f), Some(lh_l)) = (fg.line_height, lv.line_height) {
+            let ok = (lh_f - lh_l).abs() <= 1.8;
+            self.dim_typo.record(ok);
+            let fg_s = format!("{}px", format_px_num(lh_f));
+            let lv_s = format!("{}px", format_px_num(lh_l));
+            typo_props.push(CssPropProof {
+                prop: "line-height",
+                figma: fg_s.clone(),
+                live: lv_s.clone(),
+                ok,
+                swatch_figma: None,
+                swatch_live: None,
+                css_fix: if ok { None } else { Some(format!("line-height: {fg_s};")) },
+            });
+            if !ok {
+                typo_diffs.push(format!("line-height: Figma {fg_s} ≠ Live {lv_s}"));
+            }
+        }
+        if let (Some(c_f), Some(c_l)) = (fg.color, lv.color) {
+            let ok = c_f.matches(c_l, 14.0);
+            self.dim_typo.record(ok);
+            let fg_hex = c_f.format_css();
+            let lv_hex = c_l.format_css();
+            typo_props.push(CssPropProof {
+                prop: "color",
+                figma: fg_hex.clone(),
+                live: lv_hex.clone(),
+                ok,
+                swatch_figma: Some(fg_hex.clone()),
+                swatch_live: Some(lv_hex.clone()),
+                css_fix: if ok { None } else { Some(format!("color: {fg_hex};")) },
+            });
+            if !ok {
+                typo_diffs.push(format!("color: Figma {fg_hex} ≠ Live {lv_hex}"));
+            }
+        }
+
+        let mut ctrl_selector = lv.selector.clone();
+        let mut ctrl_spacing_diffs: Vec<String> = Vec::new();
+        let mut ctrl_surface_diffs: Vec<String> = Vec::new();
+        let mut ctrl_shadow_diffs: Vec<String> = Vec::new();
+        let mut ctrl_spacing_props: Vec<CssPropProof> = Vec::new();
+        let mut ctrl_surface_props: Vec<CssPropProof> = Vec::new();
+        let mut ctrl_shadow_props: Vec<CssPropProof> = Vec::new();
+        let mut ctrl_figma_rect = fg.norm_rect;
+        let mut ctrl_live_rect = lv.norm_rect;
+        if let Some(fg_ctrl) = &fg.control_box {
+            if fg_ctrl.norm_rect.is_some() {
+                ctrl_figma_rect = fg_ctrl.norm_rect;
+            }
+            if let Some(lv_ctrl) = pick_best_live_box(fg_ctrl, lv, true) {
+                if !lv_ctrl.selector.is_empty() {
+                    ctrl_selector = lv_ctrl.selector.clone();
+                }
+                if lv_ctrl.norm_rect.is_some() {
+                    ctrl_live_rect = lv_ctrl.norm_rect;
+                }
+                compare_box_specs(
+                    fg_ctrl,
+                    lv_ctrl,
+                    true,
+                    &mut ctrl_spacing_diffs,
+                    &mut ctrl_surface_diffs,
+                    &mut ctrl_shadow_diffs,
+                    &mut ctrl_spacing_props,
+                    &mut ctrl_surface_props,
+                    &mut ctrl_shadow_props,
+                    &mut self.dim_spacing,
+                    &mut self.dim_surface,
+                    &mut self.dim_shadow,
+                );
+            }
+        }
+
+        let mut surf_selector = lv.selector.clone();
+        let mut surf_spacing_diffs: Vec<String> = Vec::new();
+        let mut surf_surface_diffs: Vec<String> = Vec::new();
+        let mut surf_shadow_diffs: Vec<String> = Vec::new();
+        let mut surf_spacing_props: Vec<CssPropProof> = Vec::new();
+        let mut surf_surface_props: Vec<CssPropProof> = Vec::new();
+        let mut surf_shadow_props: Vec<CssPropProof> = Vec::new();
+        let mut surf_figma_rect = fg.norm_rect;
+        let mut surf_live_rect = lv.norm_rect;
+        if let Some(fg_surf) = &fg.surface_box {
+            if fg_surf.norm_rect.is_some() {
+                surf_figma_rect = fg_surf.norm_rect;
+            }
+            if let Some(lv_surf) = pick_best_live_box(fg_surf, lv, false) {
+                if !lv_surf.selector.is_empty() {
+                    surf_selector = lv_surf.selector.clone();
+                }
+                if lv_surf.norm_rect.is_some() {
+                    surf_live_rect = lv_surf.norm_rect;
+                }
+                compare_box_specs(
+                    fg_surf,
+                    lv_surf,
+                    false,
+                    &mut surf_spacing_diffs,
+                    &mut surf_surface_diffs,
+                    &mut surf_shadow_diffs,
+                    &mut surf_spacing_props,
+                    &mut surf_surface_props,
+                    &mut surf_shadow_props,
+                    &mut self.dim_spacing,
+                    &mut self.dim_surface,
+                    &mut self.dim_shadow,
+                );
+            }
+        }
+
+        let any_diff = !typo_diffs.is_empty()
+            || !ctrl_spacing_diffs.is_empty()
+            || !ctrl_surface_diffs.is_empty()
+            || !ctrl_shadow_diffs.is_empty()
+            || !surf_spacing_diffs.is_empty()
+            || !surf_surface_diffs.is_empty()
+            || !surf_shadow_diffs.is_empty();
+
+        if !any_diff {
+            let mut all_ok_props: Vec<CssPropProof> = Vec::new();
+            all_ok_props.extend(typo_props);
+            all_ok_props.extend(ctrl_spacing_props);
+            all_ok_props.extend(ctrl_surface_props);
+            all_ok_props.extend(ctrl_shadow_props);
+            all_ok_props.extend(surf_spacing_props);
+            all_ok_props.extend(surf_surface_props);
+            all_ok_props.extend(surf_shadow_props);
+
+            let mut meta_parts = Vec::new();
+            if let Some(ff) = &lv.font_family {
+                meta_parts.push(ff.clone());
+            }
+            if let Some(fs) = lv.font_size {
+                let fw_s = lv.font_weight.map(|w| format!("/{w}")).unwrap_or_default();
+                meta_parts.push(format!("{}px{fw_s}", format_px_num(fs)));
+            }
+            if let Some(c) = lv.color {
+                meta_parts.push(c.format_css());
+            }
+            let detail = if meta_parts.is_empty() {
+                "Khớp 100% Figma Spec".to_string()
+            } else {
+                format!("Khớp chuẩn ({})", meta_parts.join(" · "))
+            };
+            let mut ok_obj = json!({
+                "id": format!("ok-{idx}"),
+                "status": "ok",
+                "category": "match",
+                "label": ok_label,
+                "selector": lv.selector,
+                "detail": detail,
+                "figmaRect": norm_rect_to_json(ctrl_figma_rect.or(fg.norm_rect)),
+                "liveRect": norm_rect_to_json(ctrl_live_rect.or(lv.norm_rect)),
+                "figmaText": fg.text,
+                "liveText": lv.text,
+                "matchKind": match_kind,
+                "props": props_to_json(&all_ok_props),
+            });
+            if let Some(sc) = lv.shared_component.as_deref() {
+                if let Some(map) = ok_obj.as_object_mut() {
+                    map.insert("sharedComponent".into(), json!(sc));
+                }
+            }
+            self.ok_checks.push(ok_obj);
+            return;
+        }
+
+        if !typo_diffs.is_empty() {
+            self.typo_issues.push(build_issue_check_json(
+                format!("typ-{idx}"),
+                "typography",
+                issue_label,
+                &lv.selector,
+                lv.shared_component.as_deref(),
+                typo_diffs.join(" · "),
+                fg.norm_rect,
+                lv.norm_rect,
+                &fg.text,
+                &lv.text,
+                match_kind,
+                &typo_props,
+            ));
+        }
+        if !ctrl_spacing_diffs.is_empty() {
+            self.spacing_issues.push(build_issue_check_json(
+                format!("spc-{idx}"),
+                "spacing",
+                issue_label,
+                &ctrl_selector,
+                lv.shared_component.as_deref(),
+                ctrl_spacing_diffs.join(" · "),
+                ctrl_figma_rect,
+                ctrl_live_rect,
+                &fg.text,
+                &lv.text,
+                match_kind,
+                &ctrl_spacing_props,
+            ));
+        }
+        if !surf_spacing_diffs.is_empty() {
+            self.spacing_issues.push(build_issue_check_json(
+                format!("sspc-{idx}"),
+                "spacing",
+                issue_label,
+                &surf_selector,
+                lv.shared_component.as_deref(),
+                surf_spacing_diffs.join(" · "),
+                surf_figma_rect,
+                surf_live_rect,
+                &fg.text,
+                &lv.text,
+                match_kind,
+                &surf_spacing_props,
+            ));
+        }
+        if !ctrl_surface_diffs.is_empty() {
+            self.surface_issues.push(build_issue_check_json(
+                format!("srf-{idx}"),
+                "surface",
+                issue_label,
+                &ctrl_selector,
+                lv.shared_component.as_deref(),
+                ctrl_surface_diffs.join(" · "),
+                ctrl_figma_rect,
+                ctrl_live_rect,
+                &fg.text,
+                &lv.text,
+                match_kind,
+                &ctrl_surface_props,
+            ));
+        }
+        if !surf_surface_diffs.is_empty() {
+            self.surface_issues.push(build_issue_check_json(
+                format!("ssrf-{idx}"),
+                "surface",
+                issue_label,
+                &surf_selector,
+                lv.shared_component.as_deref(),
+                surf_surface_diffs.join(" · "),
+                surf_figma_rect,
+                surf_live_rect,
+                &fg.text,
+                &lv.text,
+                match_kind,
+                &surf_surface_props,
+            ));
+        }
+        if !ctrl_shadow_diffs.is_empty() {
+            self.shadow_issues.push(build_issue_check_json(
+                format!("shd-{idx}"),
+                "shadow",
+                issue_label,
+                &ctrl_selector,
+                lv.shared_component.as_deref(),
+                ctrl_shadow_diffs.join(" · "),
+                ctrl_figma_rect,
+                ctrl_live_rect,
+                &fg.text,
+                &lv.text,
+                match_kind,
+                &ctrl_shadow_props,
+            ));
+        }
+        if !surf_shadow_diffs.is_empty() {
+            self.shadow_issues.push(build_issue_check_json(
+                format!("sshd-{idx}"),
+                "shadow",
+                issue_label,
+                &surf_selector,
+                lv.shared_component.as_deref(),
+                surf_shadow_diffs.join(" · "),
+                surf_figma_rect,
+                surf_live_rect,
+                &fg.text,
+                &lv.text,
+                match_kind,
+                &surf_shadow_props,
             ));
         }
     }
@@ -1624,6 +2592,10 @@ fn compare_box_specs(
 /// Typography, Size/Spacing, Surface/Border/Radius, Box-Shadow, and Text Copy, writing
 /// `<screen_dir>/live-audit-report.json` with a computed `specScorePct` and Self-Check checklist.
 pub fn audit_live_dom_vs_figma(screen_dir: &Path) -> Result<Value> {
+    audit_live_dom_vs_figma_with_mode(screen_dir, true)
+}
+
+pub fn audit_live_dom_vs_figma_with_mode(screen_dir: &Path, real_data_mode: bool) -> Result<Value> {
     let ir_path = screen_dir.join("design-ir.json");
     let dom_path = screen_dir.join("live-dom-audit.json");
     if !ir_path.is_file() || !dom_path.is_file() {
@@ -1659,11 +2631,24 @@ pub fn audit_live_dom_vs_figma(screen_dir: &Path) -> Result<Value> {
         }));
     }
 
+    let root_w = ir
+        .pointer("/layout/width")
+        .and_then(Value::as_f64)
+        .filter(|v| *v > 0.0)
+        .unwrap_or(1440.0);
+    let root_h = ir
+        .pointer("/layout/height")
+        .and_then(Value::as_f64)
+        .filter(|v| *v > 0.0)
+        .unwrap_or(900.0);
+
     let mut figma_specs = Vec::new();
     let mut seen_texts = HashSet::new();
     let mut claimed_surfaces = HashSet::new();
     collect_figma_text_specs(
         &ir,
+        root_w,
+        root_h,
         None,
         None,
         0,
@@ -1673,27 +2658,19 @@ pub fn audit_live_dom_vs_figma(screen_dir: &Path) -> Result<Value> {
     );
     let live_specs = load_live_dom_specs(&dom);
 
-    let mut dim_typo = DimCounter::default();
-    let mut dim_spacing = DimCounter::default();
-    let mut dim_surface = DimCounter::default();
-    let mut dim_shadow = DimCounter::default();
-    let mut dim_text = DimCounter::default();
+    let mut acc = AuditAccum::default();
+    let mut matched_live_indices: HashSet<usize> = HashSet::new();
+    let mut unmatched_figma_indices: Vec<usize> = Vec::new();
+    let mut spatial_matched_count: usize = 0;
 
-    let mut typo_issues: Vec<Value> = Vec::new();
-    let mut spacing_issues: Vec<Value> = Vec::new();
-    let mut surface_issues: Vec<Value> = Vec::new();
-    let mut shadow_issues: Vec<Value> = Vec::new();
-    let mut text_issues: Vec<Value> = Vec::new();
-    let mut missing_issues: Vec<Value> = Vec::new();
-    let mut ok_checks: Vec<Value> = Vec::new();
-
+    // Tier 1: Exact text match (headings, column headers, buttons, static labels)
+    // Tier 1.5: Fuzzy near-match for non-dynamic static copy typos
     for (idx, fg) in figma_specs.iter().enumerate() {
-        // When the same text appears multiple times (e.g. sidebar vs card/tab), pick the closest
-        // matching live candidate deterministically instead of blindly taking the first DOM node.
         let exact = live_specs
             .iter()
-            .filter(|lv| lv.norm == fg.norm)
-            .min_by_key(|lv| {
+            .enumerate()
+            .filter(|(_, lv)| lv.norm == fg.norm)
+            .min_by_key(|(_, lv)| {
                 let mut penalty: i32 = 0;
                 if let (Some(fs_f), Some(fs_l)) = (fg.font_size, lv.font_size) {
                     if (fs_f - fs_l).abs() > 0.8 {
@@ -1717,252 +2694,120 @@ pub fn audit_live_dom_vs_figma(screen_dir: &Path) -> Result<Value> {
                 }
                 penalty
             });
-        if let Some(lv) = exact {
-            dim_text.record(true);
-            let mut typo_diffs: Vec<String> = Vec::new();
-
-            // Typography: font-family, font-size, font-weight, line-height, color
-            if let (Some(ff_f), Some(ff_l)) = (&fg.font_family, &lv.font_family) {
-                let ok = ff_f.eq_ignore_ascii_case(ff_l);
-                dim_typo.record(ok);
-                if !ok {
-                    typo_diffs.push(format!("font-family: Figma \"{ff_f}\" ≠ Live \"{ff_l}\""));
-                }
-            }
-            if let (Some(fs_f), Some(fs_l)) = (fg.font_size, lv.font_size) {
-                let ok = (fs_f - fs_l).abs() <= 0.8;
-                dim_typo.record(ok);
-                if !ok {
-                    typo_diffs.push(format!(
-                        "font-size: Figma {}px ≠ Live {}px",
-                        format_px_num(fs_f),
-                        format_px_num(fs_l)
-                    ));
-                }
-            }
-            if let (Some(fw_f), Some(fw_l)) = (fg.font_weight, lv.font_weight) {
-                let ok = (fw_f - fw_l).abs() < 90;
-                dim_typo.record(ok);
-                if !ok {
-                    typo_diffs.push(format!("font-weight: Figma {fw_f} ≠ Live {fw_l}"));
-                }
-            }
-            if let (Some(lh_f), Some(lh_l)) = (fg.line_height, lv.line_height) {
-                let ok = (lh_f - lh_l).abs() <= 1.8;
-                dim_typo.record(ok);
-                if !ok {
-                    typo_diffs.push(format!(
-                        "line-height: Figma {}px ≠ Live {}px",
-                        format_px_num(lh_f),
-                        format_px_num(lh_l)
-                    ));
-                }
-            }
-            if let (Some(c_f), Some(c_l)) = (fg.color, lv.color) {
-                let ok = c_f.matches(c_l, 14.0);
-                dim_typo.record(ok);
-                if !ok {
-                    typo_diffs.push(format!(
-                        "color: Figma {} ≠ Live {}",
-                        c_f.format_css(),
-                        c_l.format_css()
-                    ));
-                }
-            }
-
-            // Tight Control Box (Button, Pill, Tab, Badge, Input)
-            let mut ctrl_selector = lv.selector.clone();
-            let mut ctrl_spacing_diffs: Vec<String> = Vec::new();
-            let mut ctrl_surface_diffs: Vec<String> = Vec::new();
-            let mut ctrl_shadow_diffs: Vec<String> = Vec::new();
-            if let Some(fg_ctrl) = &fg.control_box {
-                if let Some(lv_ctrl) = pick_best_live_box(fg_ctrl, lv, true) {
-                    if !lv_ctrl.selector.is_empty() {
-                        ctrl_selector = lv_ctrl.selector.clone();
-                    }
-                    compare_box_specs(
-                        fg_ctrl,
-                        lv_ctrl,
-                        true,
-                        &mut ctrl_spacing_diffs,
-                        &mut ctrl_surface_diffs,
-                        &mut ctrl_shadow_diffs,
-                        &mut dim_spacing,
-                        &mut dim_surface,
-                        &mut dim_shadow,
-                    );
-                }
-            }
-
-            // Enclosing Card / Panel Surface Box (checked once per card via its first label, using the card's selector!)
-            let mut surf_selector = lv.selector.clone();
-            let mut surf_spacing_diffs: Vec<String> = Vec::new();
-            let mut surf_surface_diffs: Vec<String> = Vec::new();
-            let mut surf_shadow_diffs: Vec<String> = Vec::new();
-            if let Some(fg_surf) = &fg.surface_box {
-                if let Some(lv_surf) = pick_best_live_box(fg_surf, lv, false) {
-                    if !lv_surf.selector.is_empty() {
-                        surf_selector = lv_surf.selector.clone();
-                    }
-                    compare_box_specs(
-                        fg_surf,
-                        lv_surf,
-                        false,
-                        &mut surf_spacing_diffs,
-                        &mut surf_surface_diffs,
-                        &mut surf_shadow_diffs,
-                        &mut dim_spacing,
-                        &mut dim_surface,
-                        &mut dim_shadow,
-                    );
-                }
-            }
-
-            let any_diff = !typo_diffs.is_empty()
-                || !ctrl_spacing_diffs.is_empty()
-                || !ctrl_surface_diffs.is_empty()
-                || !ctrl_shadow_diffs.is_empty()
-                || !surf_spacing_diffs.is_empty()
-                || !surf_surface_diffs.is_empty()
-                || !surf_shadow_diffs.is_empty();
-
-            if !any_diff {
-                let mut meta_parts = Vec::new();
-                if let Some(ff) = &lv.font_family {
-                    meta_parts.push(ff.clone());
-                }
-                if let Some(fs) = lv.font_size {
-                    let fw_s = lv.font_weight.map(|w| format!("/{w}")).unwrap_or_default();
-                    meta_parts.push(format!("{}px{fw_s}", format_px_num(fs)));
-                }
-                if let Some(c) = lv.color {
-                    meta_parts.push(c.format_css());
-                }
-                let detail = if meta_parts.is_empty() {
-                    "Khớp 100% Figma Spec".to_string()
-                } else {
-                    format!("Khớp chuẩn ({})", meta_parts.join(" · "))
-                };
-                ok_checks.push(json!({
-                    "id": format!("ok-{idx}"),
-                    "status": "ok",
-                    "category": "match",
-                    "label": fg.text,
-                    "selector": lv.selector,
-                    "detail": detail,
-                }));
-            } else {
-                if !typo_diffs.is_empty() {
-                    typo_issues.push(json!({
-                        "id": format!("typ-{idx}"),
-                        "status": "mismatch",
-                        "category": "typography",
-                        "label": format!("\"{}\"", fg.text),
-                        "selector": lv.selector,
-                        "detail": typo_diffs.join(" · "),
-                    }));
-                }
-                if !ctrl_spacing_diffs.is_empty() {
-                    spacing_issues.push(json!({
-                        "id": format!("spc-{idx}"),
-                        "status": "mismatch",
-                        "category": "spacing",
-                        "label": format!("\"{}\"", fg.text),
-                        "selector": ctrl_selector,
-                        "detail": ctrl_spacing_diffs.join(" · "),
-                    }));
-                }
-                if !surf_spacing_diffs.is_empty() {
-                    spacing_issues.push(json!({
-                        "id": format!("sspc-{idx}"),
-                        "status": "mismatch",
-                        "category": "spacing",
-                        "label": format!("\"{}\"", fg.text),
-                        "selector": surf_selector,
-                        "detail": surf_spacing_diffs.join(" · "),
-                    }));
-                }
-                if !ctrl_surface_diffs.is_empty() {
-                    surface_issues.push(json!({
-                        "id": format!("srf-{idx}"),
-                        "status": "mismatch",
-                        "category": "surface",
-                        "label": format!("\"{}\"", fg.text),
-                        "selector": ctrl_selector,
-                        "detail": ctrl_surface_diffs.join(" · "),
-                    }));
-                }
-                if !surf_surface_diffs.is_empty() {
-                    surface_issues.push(json!({
-                        "id": format!("ssrf-{idx}"),
-                        "status": "mismatch",
-                        "category": "surface",
-                        "label": format!("\"{}\"", fg.text),
-                        "selector": surf_selector,
-                        "detail": surf_surface_diffs.join(" · "),
-                    }));
-                }
-                if !ctrl_shadow_diffs.is_empty() {
-                    shadow_issues.push(json!({
-                        "id": format!("shd-{idx}"),
-                        "status": "mismatch",
-                        "category": "shadow",
-                        "label": format!("\"{}\"", fg.text),
-                        "selector": ctrl_selector,
-                        "detail": ctrl_shadow_diffs.join(" · "),
-                    }));
-                }
-                if !surf_shadow_diffs.is_empty() {
-                    shadow_issues.push(json!({
-                        "id": format!("sshd-{idx}"),
-                        "status": "mismatch",
-                        "category": "shadow",
-                        "label": format!("\"{}\"", fg.text),
-                        "selector": surf_selector,
-                        "detail": surf_shadow_diffs.join(" · "),
-                    }));
-                }
-            }
+        if let Some((lv_idx, lv)) = exact {
+            matched_live_indices.insert(lv_idx);
+            acc.dim_text.record(true);
+            acc.record_css_pair(idx, fg, lv, &format!("\"{}\"", fg.text), &fg.text, "exact");
             continue;
         }
 
-        // 2. Fuzzy near-match (typo or slight copy difference)
-        if fg.norm.chars().count() >= 4 {
+        if !fg.is_dynamic_hint && fg.norm.chars().count() >= 4 {
             let best_fuzzy = live_specs
                 .iter()
-                .map(|lv| (lv, levenshtein_sim(&fg.norm, &lv.norm)))
-                .filter(|(_, sim)| *sim >= 0.74)
-                .max_by(|a, b| a.1.partial_cmp(&b.1).unwrap_or(std::cmp::Ordering::Equal));
-            if let Some((lv, _)) = best_fuzzy {
-                dim_text.record(false);
-                text_issues.push(json!({
+                .enumerate()
+                .filter(|(lv_idx, _)| !matched_live_indices.contains(lv_idx))
+                .map(|(lv_idx, lv)| (lv_idx, lv, levenshtein_sim(&fg.norm, &lv.norm)))
+                .filter(|(_, _, sim)| *sim >= 0.74)
+                .max_by(|a, b| a.2.partial_cmp(&b.2).unwrap_or(std::cmp::Ordering::Equal));
+            if let Some((lv_idx, lv, _)) = best_fuzzy {
+                matched_live_indices.insert(lv_idx);
+                acc.dim_text.record(false);
+                let mut txt_obj = json!({
                     "id": format!("txt-{idx}"),
                     "status": "mismatch",
                     "category": "text",
                     "label": format!("Sai chữ: \"{}\"", fg.text),
                     "selector": lv.selector,
                     "detail": format!("Figma \"{}\" ≠ Live \"{}\"", fg.text, lv.text),
-                }));
+                    "figmaRect": norm_rect_to_json(fg.norm_rect),
+                    "liveRect": norm_rect_to_json(lv.norm_rect),
+                    "figmaText": fg.text,
+                    "liveText": lv.text,
+                    "matchKind": "fuzzy",
+                    "props": [
+                        {
+                            "prop": "text",
+                            "figma": fg.text,
+                            "live": lv.text,
+                            "ok": false,
+                        }
+                    ],
+                });
+                if let Some(sc) = lv.shared_component.as_deref() {
+                    if let Some(map) = txt_obj.as_object_mut() {
+                        map.insert("sharedComponent".into(), json!(sc));
+                    }
+                }
+                acc.text_issues.push(txt_obj);
                 continue;
             }
         }
 
-        // 3. Static UI text missing on Live App (skip dynamic-looking numbers)
+        unmatched_figma_indices.push(idx);
+    }
+
+    // Tier 2: Spatial CSS fallback for dynamic real-data regions (different names/amounts/statuses)
+    for idx in unmatched_figma_indices {
+        let fg = &figma_specs[idx];
+        if real_data_mode && fg.has_coords {
+            let spatial_match = live_specs
+                .iter()
+                .enumerate()
+                .filter(|(lv_idx, lv)| !matched_live_indices.contains(lv_idx) && lv.has_coords)
+                .filter_map(|(lv_idx, lv)| {
+                    let dx = (fg.norm_x - lv.norm_x).abs();
+                    let dy = (fg.norm_y - lv.norm_y).abs();
+                    if dx > 0.14 || dy > 0.16 {
+                        return None;
+                    }
+                    let mut score = (dx * 1500.0 + dy * 1000.0).round() as i32;
+                    if let (Some(fs_f), Some(fs_l)) = (fg.font_size, lv.font_size) {
+                        if (fs_f - fs_l).abs() > 3.0 {
+                            score += 60;
+                        }
+                    }
+                    if let Some(fg_ctrl) = &fg.control_box {
+                        if pick_best_live_box(fg_ctrl, lv, true).is_none() {
+                            score += 80;
+                        }
+                    }
+                    Some((lv_idx, lv, score))
+                })
+                .min_by_key(|(_, _, score)| *score);
+
+            if let Some((lv_idx, lv, _)) = spatial_match {
+                matched_live_indices.insert(lv_idx);
+                spatial_matched_count += 1;
+                let dyn_issue_label = format!("[Data động] \"{}\" ↔ \"{}\"", fg.text, lv.text);
+                let dyn_ok_label = format!("[Data động] {}", lv.text);
+                acc.record_css_pair(idx, fg, lv, &dyn_issue_label, &dyn_ok_label, "spatial");
+                continue;
+            }
+        }
+
+        // Tier 3: Static UI text missing on Live App (skip dynamic sample cells / digits)
         let has_digit = fg.text.chars().any(|c| c.is_ascii_digit());
-        if fg.text.chars().count() >= 3 && !has_digit {
-            missing_issues.push(json!({
+        if !fg.is_dynamic_hint && fg.text.chars().count() >= 3 && !has_digit {
+            acc.missing_issues.push(json!({
                 "id": format!("mis-{idx}"),
                 "status": "missing",
                 "category": "missing",
                 "label": format!("Chưa thấy: \"{}\"", fg.text),
                 "selector": "",
                 "detail": "Có trong Figma nhưng chưa thấy trên DOM Live (bỏ tick nếu khác data mẫu)",
+                "figmaRect": norm_rect_to_json(fg.norm_rect),
+                "liveRect": Value::Null,
+                "figmaText": fg.text,
+                "liveText": "",
+                "matchKind": "missing",
             }));
         }
     }
 
-    let total_css_passed = dim_typo.passed + dim_spacing.passed + dim_surface.passed + dim_shadow.passed;
-    let total_css_failed = dim_typo.failed + dim_spacing.failed + dim_surface.failed + dim_shadow.failed;
+    let total_css_passed =
+        acc.dim_typo.passed + acc.dim_spacing.passed + acc.dim_surface.passed + acc.dim_shadow.passed;
+    let total_css_failed =
+        acc.dim_typo.failed + acc.dim_spacing.failed + acc.dim_surface.failed + acc.dim_shadow.failed;
     let total_css_checked = total_css_passed + total_css_failed;
     let spec_score_pct = if total_css_checked > 0 {
         Some(((total_css_passed as f64 / total_css_checked as f64) * 1000.0).round() / 10.0)
@@ -1971,8 +2816,14 @@ pub fn audit_live_dom_vs_figma(screen_dir: &Path) -> Result<Value> {
     };
 
     let dedup_by_selector = |items: Vec<Value>| -> Vec<Value> {
+        struct DedupGroup {
+            item: Value,
+            count: usize,
+            extra_figma_rects: Vec<Value>,
+            extra_live_rects: Vec<Value>,
+        }
         let mut order: Vec<String> = Vec::new();
-        let mut grouped: std::collections::HashMap<String, (Value, usize)> = std::collections::HashMap::new();
+        let mut grouped: std::collections::HashMap<String, DedupGroup> = std::collections::HashMap::new();
         for item in items {
             let sel = item.get("selector").and_then(Value::as_str).unwrap_or("").trim().to_ascii_lowercase();
             let det = item.get("detail").and_then(Value::as_str).unwrap_or("").trim().to_ascii_lowercase();
@@ -1984,48 +2835,74 @@ pub fn audit_live_dom_vs_figma(screen_dir: &Path) -> Result<Value> {
                 format!("{cat}|{lbl}|{det}")
             };
             if let Some(entry) = grouped.get_mut(&key) {
-                entry.1 += 1;
+                entry.count += 1;
+                if entry.extra_figma_rects.len() < 6 {
+                    if let Some(r) = item.get("figmaRect").filter(|v| v.is_object()) {
+                        entry.extra_figma_rects.push(r.clone());
+                    }
+                }
+                if entry.extra_live_rects.len() < 6 {
+                    if let Some(r) = item.get("liveRect").filter(|v| v.is_object()) {
+                        entry.extra_live_rects.push(r.clone());
+                    }
+                }
             } else {
                 order.push(key.clone());
-                grouped.insert(key, (item, 1));
+                grouped.insert(
+                    key,
+                    DedupGroup {
+                        item,
+                        count: 1,
+                        extra_figma_rects: Vec::new(),
+                        extra_live_rects: Vec::new(),
+                    },
+                );
             }
         }
         order
             .into_iter()
             .filter_map(|k| {
-                let (mut item, count) = grouped.remove(&k)?;
-                if count > 1 {
-                    if let Some(obj) = item.as_object_mut() {
+                let mut g = grouped.remove(&k)?;
+                if g.count > 1 {
+                    if let Some(obj) = g.item.as_object_mut() {
                         let base_lbl = obj
                             .get("label")
                             .and_then(Value::as_str)
                             .unwrap_or("")
                             .to_string();
-                        obj.insert("label".into(), json!(format!("{base_lbl} (+{} mục cùng class)", count - 1)));
-                        obj.insert("occurrences".into(), json!(count));
+                        obj.insert("label".into(), json!(format!("{base_lbl} (+{} mục cùng class)", g.count - 1)));
+                        obj.insert("occurrences".into(), json!(g.count));
+                        if !g.extra_figma_rects.is_empty() {
+                            obj.insert("extraFigmaRects".into(), Value::Array(g.extra_figma_rects));
+                        }
+                        if !g.extra_live_rects.is_empty() {
+                            obj.insert("extraLiveRects".into(), Value::Array(g.extra_live_rects));
+                        }
                     }
                 }
-                Some(item)
+                Some(g.item)
             })
             .collect()
     };
 
-    let typo_issues = dedup_by_selector(typo_issues);
-    let spacing_issues = dedup_by_selector(spacing_issues);
-    let surface_issues = dedup_by_selector(surface_issues);
-    let shadow_issues = dedup_by_selector(shadow_issues);
+    let typo_issues = dedup_by_selector(acc.typo_issues);
+    let spacing_issues = dedup_by_selector(acc.spacing_issues);
+    let surface_issues = dedup_by_selector(acc.surface_issues);
+    let shadow_issues = dedup_by_selector(acc.shadow_issues);
 
-    let ok_count = ok_checks.len();
+    let ok_count = acc.ok_checks.len();
     let css_issue_count =
-        typo_issues.len() + spacing_issues.len() + surface_issues.len() + shadow_issues.len() + text_issues.len();
-    let issue_count = css_issue_count + missing_issues.len();
+        typo_issues.len() + spacing_issues.len() + surface_issues.len() + shadow_issues.len() + acc.text_issues.len();
+    let issue_count = css_issue_count + acc.missing_issues.len();
 
     // Never report a false "0 CSS errors" when zero Figma elements matched the DOM (e.g. login redirect / wrong route / error page)
-    if ok_count == 0 && total_css_checked == 0 && text_issues.is_empty() {
+    if ok_count == 0 && total_css_checked == 0 && acc.text_issues.is_empty() {
         return Ok(json!({
             "ok": true,
             "available": false,
-            "auditVersion": 3,
+            "auditVersion": 5,
+            "realDataMode": real_data_mode,
+            "spatialMatchedCount": spatial_matched_count,
             "error": format!(
                 "Không khớp phần tử nào giữa Figma và trang live ({}). Có thể đang ở trang đăng nhập, sai route, hoặc trang chưa load xong.",
                 if captured_url.is_empty() { "không rõ URL" } else { captured_url }
@@ -2042,30 +2919,40 @@ pub fn audit_live_dom_vs_figma(screen_dir: &Path) -> Result<Value> {
     }
 
     let mut checks: Vec<Value> = Vec::new();
-    checks.extend(typo_issues.into_iter().take(18));
-    checks.extend(spacing_issues.into_iter().take(18));
-    checks.extend(surface_issues.into_iter().take(18));
-    checks.extend(shadow_issues.into_iter().take(12));
-    checks.extend(text_issues.into_iter().take(12));
-    checks.extend(missing_issues.into_iter().take(12));
-    checks.extend(ok_checks.into_iter().take(40));
+    let mut kept_issue_count = 0usize;
+    for chunk in [
+        typo_issues.into_iter().take(32).collect::<Vec<_>>(),
+        spacing_issues.into_iter().take(32).collect::<Vec<_>>(),
+        surface_issues.into_iter().take(32).collect::<Vec<_>>(),
+        shadow_issues.into_iter().take(16).collect::<Vec<_>>(),
+        acc.text_issues.into_iter().take(16).collect::<Vec<_>>(),
+        acc.missing_issues.into_iter().take(16).collect::<Vec<_>>(),
+    ] {
+        kept_issue_count += chunk.len();
+        checks.extend(chunk);
+    }
+    let truncated_issue_count = issue_count.saturating_sub(kept_issue_count);
+    checks.extend(acc.ok_checks.into_iter().take(60));
 
     let report = json!({
         "ok": true,
         "available": true,
-        "auditVersion": 3,
+        "auditVersion": 5,
+        "realDataMode": real_data_mode,
+        "spatialMatchedCount": spatial_matched_count,
         "okCount": ok_count,
         "issueCount": issue_count,
         "cssIssueCount": css_issue_count,
+        "truncatedIssueCount": truncated_issue_count,
         "specScorePct": spec_score_pct,
         "totalCssPropsPassed": total_css_passed,
         "totalCssPropsChecked": total_css_checked,
         "dimensions": {
-            "typography": dim_typo.to_json(),
-            "spacing": dim_spacing.to_json(),
-            "surface": dim_surface.to_json(),
-            "shadow": dim_shadow.to_json(),
-            "text": dim_text.to_json(),
+            "typography": acc.dim_typo.to_json(),
+            "spacing": acc.dim_spacing.to_json(),
+            "surface": acc.dim_surface.to_json(),
+            "shadow": acc.dim_shadow.to_json(),
+            "text": acc.dim_text.to_json(),
         },
         "totalFigmaElements": figma_specs.len(),
         "totalLiveElements": live_specs.len(),
@@ -2083,8 +2970,7 @@ pub fn read_saved_live_audit(screen_dir: &Path) -> Result<Value> {
     if report_path.is_file() {
         if let Ok(raw) = std::fs::read_to_string(&report_path) {
             if let Ok(parsed) = serde_json::from_str::<Value>(&raw) {
-                // Recompute automatically if an older report predates auditVersion 3 (global shell filter + selector grouping + fluid td height)
-                if parsed.get("auditVersion").and_then(Value::as_u64) == Some(3) {
+                if parsed.get("auditVersion").and_then(Value::as_u64) == Some(5) {
                     return Ok(parsed);
                 }
             }
@@ -2167,6 +3053,24 @@ pub fn ensure_local_dev_server(target_url: &str, repo_path: &str) -> Result<bool
         .spawn()
         .with_context(|| format!("Không thể tự bật `npm run {script_name}` trong `{repo}`"))?;
 
+    let err_tail = std::sync::Arc::new(std::sync::Mutex::new(Vec::<String>::new()));
+    if let Some(se) = child.stderr.take() {
+        let tail_ref = std::sync::Arc::clone(&err_tail);
+        std::thread::spawn(move || {
+            use std::io::{BufRead, BufReader};
+            let reader = BufReader::new(se);
+            for line in reader.lines().map_while(Result::ok) {
+                if let Ok(mut buf) = tail_ref.lock() {
+                    buf.push(line);
+                    if buf.len() > 24 {
+                        let drop_n = buf.len() - 24;
+                        buf.drain(0..drop_n);
+                    }
+                }
+            }
+        });
+    }
+
     let deadline = std::time::Instant::now() + std::time::Duration::from_secs(45);
     while std::time::Instant::now() < deadline {
         if port_listening() {
@@ -2174,25 +3078,17 @@ pub fn ensure_local_dev_server(target_url: &str, repo_path: &str) -> Result<bool
             return Ok(true);
         }
         if let Ok(Some(status)) = child.try_wait() {
-            let mut err_buf = String::new();
-            if let Some(mut se) = child.stderr.take() {
-                use std::io::Read;
-                let _ = se.read_to_string(&mut err_buf);
-            }
-            let tail: String = err_buf
-                .lines()
-                .rev()
-                .take(6)
-                .collect::<Vec<_>>()
-                .into_iter()
-                .rev()
-                .collect::<Vec<_>>()
-                .join(" | ");
+            let tail = err_tail
+                .lock()
+                .map(|b| b.iter().rev().take(6).cloned().collect::<Vec<_>>().into_iter().rev().collect::<Vec<_>>().join(" | "))
+                .unwrap_or_default();
             bail!("Tự bật `npm run {script_name}` thất bại (exit {status}): {tail}");
         }
         std::thread::sleep(std::time::Duration::from_millis(500));
     }
 
+    let _ = child.kill();
+    let _ = child.wait();
     bail!(
         "Đã tự bật `npm run {script_name}` nhưng sau 45s vẫn chưa thấy localhost:{port} phản hồi. Hãy kiểm tra terminal xem code có lỗi biên dịch không."
     );
@@ -2295,11 +3191,23 @@ pub fn pick_best_matching_screen(
                 let ir_path = s_dir.join("design-ir.json");
                 if let Ok(raw) = std::fs::read_to_string(&ir_path) {
                     if let Ok(ir) = serde_json::from_str::<Value>(&raw) {
+                        let root_w = ir
+                            .pointer("/layout/width")
+                            .and_then(Value::as_f64)
+                            .filter(|v| *v > 0.0)
+                            .unwrap_or(1440.0);
+                        let root_h = ir
+                            .pointer("/layout/height")
+                            .and_then(Value::as_f64)
+                            .filter(|v| *v > 0.0)
+                            .unwrap_or(900.0);
                         let mut fg_specs = Vec::new();
                         let mut seen = HashSet::new();
                         let mut claimed = HashSet::new();
                         collect_figma_text_specs(
                             &ir,
+                            root_w,
+                            root_h,
                             None,
                             None,
                             0,
@@ -2307,12 +3215,14 @@ pub fn pick_best_matching_screen(
                             &mut claimed,
                             &mut fg_specs,
                         );
-                        if !fg_specs.is_empty() {
-                            let matched = fg_specs
+                        let static_specs: Vec<&FigmaTextSpec> =
+                            fg_specs.iter().filter(|f| !f.is_dynamic_hint).collect();
+                        if !static_specs.is_empty() {
+                            let matched = static_specs
                                 .iter()
                                 .filter(|f| live_texts.contains(&f.norm))
                                 .count();
-                            let recall = matched as f64 / fg_specs.len() as f64;
+                            let recall = matched as f64 / static_specs.len() as f64;
                             let precision = matched as f64 / live_texts.len().max(1) as f64;
                             // Weighted F-score + absolute matched anchor count
                             score += recall * 90.0 + precision * 35.0 + (matched.min(25) as f64) * 1.4;
@@ -2368,7 +3278,15 @@ pub fn aggregate_cluster_live_audit(
         category: String,
         label: String,
         selector: String,
+        shared_component: String,
         detail: String,
+        figma_rect: Option<Value>,
+        live_rect: Option<Value>,
+        figma_text: String,
+        live_text: String,
+        match_kind: String,
+        props: Option<Value>,
+        css_fix_block: String,
         screen_ids: Vec<String>,
         screen_names: Vec<String>,
     }
@@ -2445,11 +3363,27 @@ pub fn aggregate_cluster_live_audit(
             let category = ch.get("category").and_then(Value::as_str).unwrap_or("style").to_string();
             let label = ch.get("label").and_then(Value::as_str).unwrap_or("").to_string();
             let selector = ch.get("selector").and_then(Value::as_str).unwrap_or("").to_string();
+            let shared_component = ch
+                .get("sharedComponent")
+                .and_then(Value::as_str)
+                .unwrap_or("")
+                .trim()
+                .to_string();
             let detail = ch.get("detail").and_then(Value::as_str).unwrap_or("").to_string();
+            let figma_rect = ch.get("figmaRect").filter(|v| v.is_object()).cloned();
+            let live_rect = ch.get("liveRect").filter(|v| v.is_object()).cloned();
+            let figma_text = ch.get("figmaText").and_then(Value::as_str).unwrap_or("").to_string();
+            let live_text = ch.get("liveText").and_then(Value::as_str).unwrap_or("").to_string();
+            let match_kind = ch.get("matchKind").and_then(Value::as_str).unwrap_or("").to_string();
+            let props = ch.get("props").filter(|v| v.is_array()).cloned();
+            let css_fix_block = ch.get("cssFixBlock").and_then(Value::as_str).unwrap_or("").to_string();
 
             if status == "ok" {
                 let key = norm_text(&label);
                 if let Some(existing) = ok_map.get_mut(&key) {
+                    if existing.shared_component.is_empty() && !shared_component.is_empty() {
+                        existing.shared_component = shared_component;
+                    }
                     if !existing.screen_ids.iter().any(|x| x == sid) {
                         existing.screen_ids.push(sid.to_string());
                         existing.screen_names.push(sname.clone());
@@ -2463,7 +3397,15 @@ pub fn aggregate_cluster_live_audit(
                             category,
                             label,
                             selector,
+                            shared_component,
                             detail,
+                            figma_rect,
+                            live_rect,
+                            figma_text,
+                            live_text,
+                            match_kind,
+                            props,
+                            css_fix_block,
                             screen_ids: vec![sid.to_string()],
                             screen_names: vec![sname.clone()],
                         },
@@ -2477,6 +3419,9 @@ pub fn aggregate_cluster_live_audit(
                     format!("{}|{}|{}", category, norm_text(&label), norm_text(&detail))
                 };
                 if let Some(existing) = issue_map.get_mut(&key) {
+                    if existing.shared_component.is_empty() && !shared_component.is_empty() {
+                        existing.shared_component = shared_component;
+                    }
                     if !existing.screen_ids.iter().any(|x| x == sid) {
                         existing.screen_ids.push(sid.to_string());
                         existing.screen_names.push(sname.clone());
@@ -2490,7 +3435,15 @@ pub fn aggregate_cluster_live_audit(
                             category,
                             label,
                             selector,
+                            shared_component,
                             detail,
+                            figma_rect,
+                            live_rect,
+                            figma_text,
+                            live_text,
+                            match_kind,
+                            props,
+                            css_fix_block,
                             screen_ids: vec![sid.to_string()],
                             screen_names: vec![sname.clone()],
                         },
@@ -2526,32 +3479,77 @@ pub fn aggregate_cluster_live_audit(
             if m.category != "missing" {
                 css_issue_count += 1;
             }
-            checks.push(json!({
-                "id": format!("cl-iss-{idx}"),
-                "status": m.status,
-                "category": m.category,
-                "label": m.label,
-                "selector": m.selector,
-                "detail": m.detail,
-                "screenIds": m.screen_ids,
-                "screenNames": m.screen_names,
-            }));
+            let mut item = serde_json::Map::new();
+            item.insert("id".into(), json!(format!("cl-iss-{idx}")));
+            item.insert("status".into(), json!(m.status));
+            item.insert("category".into(), json!(m.category));
+            item.insert("label".into(), json!(m.label));
+            item.insert("selector".into(), json!(m.selector));
+            if !m.shared_component.is_empty() {
+                item.insert("sharedComponent".into(), json!(m.shared_component));
+            }
+            item.insert("detail".into(), json!(m.detail));
+            item.insert("screenIds".into(), json!(m.screen_ids));
+            item.insert("screenNames".into(), json!(m.screen_names));
+            if let Some(fr) = &m.figma_rect {
+                item.insert("figmaRect".into(), fr.clone());
+            }
+            if let Some(lr) = &m.live_rect {
+                item.insert("liveRect".into(), lr.clone());
+            }
+            if !m.figma_text.is_empty() {
+                item.insert("figmaText".into(), json!(m.figma_text));
+            }
+            if !m.live_text.is_empty() {
+                item.insert("liveText".into(), json!(m.live_text));
+            }
+            if !m.match_kind.is_empty() {
+                item.insert("matchKind".into(), json!(m.match_kind));
+            }
+            if let Some(props) = &m.props {
+                item.insert("props".into(), props.clone());
+            }
+            if !m.css_fix_block.is_empty() {
+                item.insert("cssFixBlock".into(), json!(m.css_fix_block));
+            }
+            checks.push(Value::Object(item));
         }
     }
 
     let ok_count = ok_order.len();
     for (idx, k) in ok_order.iter().take(50).enumerate() {
         if let Some(m) = ok_map.get(k) {
-            checks.push(json!({
-                "id": format!("cl-ok-{idx}"),
-                "status": m.status,
-                "category": m.category,
-                "label": m.label,
-                "selector": m.selector,
-                "detail": m.detail,
-                "screenIds": m.screen_ids,
-                "screenNames": m.screen_names,
-            }));
+            let mut item = serde_json::Map::new();
+            item.insert("id".into(), json!(format!("cl-ok-{idx}")));
+            item.insert("status".into(), json!(m.status));
+            item.insert("category".into(), json!(m.category));
+            item.insert("label".into(), json!(m.label));
+            item.insert("selector".into(), json!(m.selector));
+            if !m.shared_component.is_empty() {
+                item.insert("sharedComponent".into(), json!(m.shared_component));
+            }
+            item.insert("detail".into(), json!(m.detail));
+            item.insert("screenIds".into(), json!(m.screen_ids));
+            item.insert("screenNames".into(), json!(m.screen_names));
+            if let Some(fr) = &m.figma_rect {
+                item.insert("figmaRect".into(), fr.clone());
+            }
+            if let Some(lr) = &m.live_rect {
+                item.insert("liveRect".into(), lr.clone());
+            }
+            if !m.figma_text.is_empty() {
+                item.insert("figmaText".into(), json!(m.figma_text));
+            }
+            if !m.live_text.is_empty() {
+                item.insert("liveText".into(), json!(m.live_text));
+            }
+            if !m.match_kind.is_empty() {
+                item.insert("matchKind".into(), json!(m.match_kind));
+            }
+            if let Some(props) = &m.props {
+                item.insert("props".into(), props.clone());
+            }
+            checks.push(Value::Object(item));
         }
     }
 
@@ -3015,5 +4013,240 @@ mod tests {
         let th_issues: Vec<&Value> = checks.iter().filter(|c| c["selector"] == "th" && c["status"] == "mismatch").collect();
         assert_eq!(th_issues.len(), 1, "Expected 1 grouped th check: {checks:?}");
         assert_eq!(th_issues[0]["occurrences"].as_u64(), Some(2));
+    }
+
+    #[test]
+    fn infer_live_case_plan_detects_empty_error_loading_and_modal_trigger() {
+        assert_eq!(
+            infer_live_case_plan(&json!({
+                "frameRole": "screen",
+                "name": "Quản lý nhân sự",
+                "stateLabel": "Mặc định"
+            })),
+            LiveCasePlan {
+                api_mode: "none".into(),
+                trigger_text: String::new(),
+                label: "Data thật".into(),
+            }
+        );
+
+        assert_eq!(
+            infer_live_case_plan(&json!({
+                "frameRole": "state",
+                "name": "Quản lý nhân sự - Trống",
+                "stateLabel": "Trống"
+            }))
+            .api_mode,
+            "empty"
+        );
+
+        assert_eq!(
+            infer_live_case_plan(&json!({
+                "frameRole": "state",
+                "name": "Màn danh sách - Lỗi server",
+                "stateLabel": "Lỗi"
+            }))
+            .api_mode,
+            "error"
+        );
+
+        assert_eq!(
+            infer_live_case_plan(&json!({
+                "frameRole": "state",
+                "name": "Skeleton",
+                "stateLabel": "Đang tải"
+            }))
+            .api_mode,
+            "loading"
+        );
+
+        let modal_plan = infer_live_case_plan(&json!({
+            "frameRole": "component",
+            "componentName": "Modal Upload Excel",
+            "displayCondition": "Khi bấm nút \"Import Excel\" trên toolbar"
+        }));
+        assert_eq!(modal_plan.api_mode, "none");
+        assert_eq!(modal_plan.trigger_text, "Import Excel");
+        assert_eq!(modal_plan.label, "Click: Import Excel");
+    }
+
+    #[test]
+    fn audit_live_dom_matches_dynamic_real_data_spatially_without_false_missing() {
+        let tmp = tempfile::tempdir().unwrap();
+        let sdir = tmp.path();
+        std::fs::write(
+            sdir.join("design-ir.json"),
+            serde_json::to_string(&json!({
+                "id": "root",
+                "layout": { "width": 1440, "height": 900 },
+                "children": [
+                    {
+                        "id": "hdr-name",
+                        "text": "Họ và tên",
+                        "layout": { "rx": 100, "ry": 120, "width": 160, "height": 24 },
+                        "css": { "font-size": "14px", "color": "#1D1D1D" }
+                    },
+                    {
+                        "id": "cell-name",
+                        "text": "Nguyễn Văn A",
+                        "layout": { "rx": 100, "ry": 200, "width": 180, "height": 22 },
+                        "css": { "font-size": "14px", "color": "#1D1D1D" }
+                    },
+                    {
+                        "id": "cell-salary",
+                        "text": "15.000.000 đ",
+                        "layout": { "rx": 360, "ry": 200, "width": 140, "height": 22 },
+                        "css": { "font-size": "14px", "color": "#1D1D1D" }
+                    }
+                ]
+            }))
+            .unwrap(),
+        )
+        .unwrap();
+
+        std::fs::write(
+            sdir.join("live-dom-audit.json"),
+            serde_json::to_string(&json!({
+                "url": "http://localhost:4200/employees",
+                "viewportWidth": 1440,
+                "viewportHeight": 900,
+                "elements": [
+                    {
+                        "tag": "th",
+                        "selector": "th.col-name",
+                        "text": "Họ và tên",
+                        "fontSize": "14px",
+                        "color": "rgb(29, 29, 29)",
+                        "rect": { "x": 100, "y": 120, "width": 160, "height": 24 },
+                        "boxes": []
+                    },
+                    {
+                        "tag": "td",
+                        "selector": "td.emp-name",
+                        "text": "Trần Thị Minh Châu",
+                        "fontSize": "12px",
+                        "color": "rgb(238, 0, 51)",
+                        "rect": { "x": 108, "y": 204, "width": 190, "height": 22 },
+                        "boxes": []
+                    },
+                    {
+                        "tag": "td",
+                        "selector": "td.emp-salary",
+                        "text": "42.500.000 đ",
+                        "fontSize": "14px",
+                        "color": "rgb(29, 29, 29)",
+                        "rect": { "x": 365, "y": 204, "width": 140, "height": 22 },
+                        "boxes": []
+                    }
+                ]
+            }))
+            .unwrap(),
+        )
+        .unwrap();
+
+        let report = audit_live_dom_vs_figma(sdir).unwrap();
+        assert_eq!(report["auditVersion"].as_u64(), Some(5));
+        assert_eq!(report["realDataMode"].as_bool(), Some(true));
+        assert_eq!(report["spatialMatchedCount"].as_u64(), Some(2), "{report}");
+        let checks = report["checks"].as_array().unwrap();
+        // No false missing alerts for Figma placeholder name or amount
+        assert!(!checks.iter().any(|c| c["category"] == "missing"), "{checks:?}");
+        // Dynamic employee cell CSS mismatches ARE caught spatially WITH Visual Proof rects + props + cssFixBlock!
+        let emp_issue = checks
+            .iter()
+            .find(|c| {
+                c["category"] == "typography"
+                    && c["selector"] == "td.emp-name"
+                    && c["label"].as_str().unwrap_or("").contains("[Data động]")
+            })
+            .expect("Expected dynamic emp-name typography mismatch");
+        assert!(emp_issue["figmaRect"]["x"].as_f64().is_some());
+        assert!(emp_issue["liveRect"]["x"].as_f64().is_some());
+        assert_eq!(emp_issue["matchKind"].as_str(), Some("spatial"));
+        let props = emp_issue["props"].as_array().unwrap();
+        assert!(props.iter().any(|p| p["prop"] == "font-size" && p["ok"] == false));
+        let color_p = props.iter().find(|p| p["prop"] == "color").unwrap();
+        assert_eq!(color_p["swatchFigma"].as_str(), Some("#1D1D1D"));
+        assert_eq!(color_p["swatchLive"].as_str(), Some("#EE0033"));
+        let fix_block = emp_issue["cssFixBlock"].as_str().unwrap();
+        assert!(fix_block.contains("td.emp-name") && fix_block.contains("font-size: 14px;"), "{fix_block}");
+
+        // OK checks also include rects & passed props
+        let ok_hdr = checks.iter().find(|c| c["status"] == "ok" && c["label"] == "Họ và tên").unwrap();
+        assert!(ok_hdr["figmaRect"]["w"].as_f64().is_some());
+        assert!(ok_hdr["liveRect"]["w"].as_f64().is_some());
+        assert!(ok_hdr["props"].as_array().unwrap().iter().all(|p| p["ok"] == true));
+    }
+
+    #[test]
+    fn dedup_preserves_extra_rects_and_cluster_preserves_props_and_css_fix() {
+        let tmp = tempfile::tempdir().unwrap();
+        let tasks_dir = tmp.path();
+        let tid = "feat-proof";
+        let s1 = tasks_dir.join(tid).join("screens/s1");
+        let s2 = tasks_dir.join(tid).join("screens/s2");
+        std::fs::create_dir_all(&s1).unwrap();
+        std::fs::create_dir_all(&s2).unwrap();
+
+        let make_ir = |title: &str| {
+            json!({
+                "id": "r",
+                "layout": { "width": 1440, "height": 900 },
+                "children": [
+                    { "id": "t", "text": title, "layout": { "rx": 40, "ry": 40, "width": 200, "height": 28 }, "css": { "font-size": "20px", "color": "#1D1D1D" } },
+                    { "id": "c1", "text": "Cột 1", "layout": { "rx": 40, "ry": 120, "width": 80, "height": 20 }, "css": { "font-size": "14px", "color": "#1D1D1D" } },
+                    { "id": "c2", "text": "Cột 2", "layout": { "rx": 180, "ry": 120, "width": 80, "height": 20 }, "css": { "font-size": "14px", "color": "#1D1D1D" } }
+                ]
+            })
+        };
+        std::fs::write(s1.join("design-ir.json"), serde_json::to_string(&make_ir("Màn một")).unwrap()).unwrap();
+        std::fs::write(s2.join("design-ir.json"), serde_json::to_string(&make_ir("Màn hai")).unwrap()).unwrap();
+
+        let make_dom = |title: &str| {
+            json!({
+                "url": "http://localhost:4200/demo",
+                "viewportWidth": 1440,
+                "viewportHeight": 900,
+                "elements": [
+                    { "selector": "h1", "text": title, "fontSize": "20px", "color": "rgb(29, 29, 29)", "rect": { "x": 40, "y": 40, "width": 200, "height": 28 }, "boxes": [] },
+                    { "selector": "th.col", "sharedComponent": "app-base-table", "text": "Cột 1", "fontSize": "12px", "color": "rgb(29, 29, 29)", "rect": { "x": 40, "y": 120, "width": 80, "height": 20 }, "boxes": [] },
+                    { "selector": "th.col", "text": "Cột 2", "fontSize": "12px", "color": "rgb(29, 29, 29)", "rect": { "x": 180, "y": 120, "width": 80, "height": 20 }, "boxes": [] }
+                ]
+            })
+        };
+        std::fs::write(s1.join("live-dom-audit.json"), serde_json::to_string(&make_dom("Màn một")).unwrap()).unwrap();
+        std::fs::write(s2.join("live-dom-audit.json"), serde_json::to_string(&make_dom("Màn hai")).unwrap()).unwrap();
+
+        let r1 = audit_live_dom_vs_figma(&s1).unwrap();
+        let th_issue = r1["checks"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|c| c["selector"] == "th.col" && c["status"] == "mismatch")
+            .unwrap();
+        assert_eq!(th_issue["occurrences"].as_u64(), Some(2));
+        assert_eq!(th_issue["extraLiveRects"].as_array().unwrap().len(), 1);
+        assert_eq!(th_issue["extraFigmaRects"].as_array().unwrap().len(), 1);
+
+        let task = json!({
+            "id": tid,
+            "screens": [
+                { "id": "s1", "name": "M1", "hasLivePreview": true },
+                { "id": "s2", "name": "M2", "hasLivePreview": true }
+            ]
+        });
+        let cluster = aggregate_cluster_live_audit(tasks_dir, &task, &["s1".into(), "s2".into()]).unwrap();
+        let cl_iss = cluster["checks"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|c| c["status"] == "mismatch" && c["selector"] == "th.col")
+            .unwrap();
+        assert!(!cl_iss["props"].as_array().unwrap().is_empty());
+        assert!(cl_iss["cssFixBlock"].as_str().unwrap().contains("font-size: 14px;"));
+        assert!(cl_iss["figmaRect"]["x"].as_f64().is_some());
+        assert!(cl_iss["liveRect"]["x"].as_f64().is_some());
+        assert_eq!(th_issue["sharedComponent"].as_str(), Some("app-base-table"));
+        assert_eq!(cl_iss["sharedComponent"].as_str(), Some("app-base-table"));
     }
 }

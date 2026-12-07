@@ -1,31 +1,33 @@
 //! Sổ tay Nghiệp vụ 2 bước (Business Handbook) — `<taskDir>/bizflow/handbook.json`.
 //!
 //! Pipeline:
-//! 1. Stage 1 (`Tóm tắt TLNV`): đọc TLNV gốc (.md/.txt/.docx) -> AI chỉ đọc -> tóm tắt màn hình,
-//!    thao tác, ngoại lệ & điểm cần làm rõ (`source: "tlnv"`).
+//! 1. Stage 1 (`Tổng hợp TLNV + API + Figma`): đọc TLNV (`.md/.txt/.docx/.pdf`), tài liệu API
+//!    (`.md/.pdf/.txt/.docx/.json/.yaml`) & Figma manifest (`task.screens`) -> AI chỉ đọc ->
+//!    bóc tách màn hình, logic hiển thị UI, thao tác (`on_load`/`user_action`), API + vùng UI,
+//!    nhánh phản hồi BE & điểm cần làm rõ (`tlnv`, `api_vs_tlnv`, `figma_vs_tlnv`, `api_vs_figma`).
 //! 2. Stage 2 (`Ghép Code & API`): kết hợp Knowledge Graph (`bugfix_graph`) + Component Inspector
 //!    (`component_inspector`) -> AI chỉ đọc -> gắn `codeRef`, `apis` + `fields`, kiểm tra
-//!    `edgeCases`, phát hiện `codeDeviations` & `gaps` (`source: "code_diff"`).
+//!    `responseBehaviors` + `edgeCases`, phát hiện `codeDeviations` & `gaps` (`source: "code_diff"`).
 
 use std::collections::HashSet;
 use std::path::{Path, PathBuf};
 
 use anyhow::{anyhow, bail, Result};
-use once_cell::sync::Lazy;
-use regex::Regex;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 
 use crate::bugfix_graph::{build_feature_code_graph, discover_feature_dirs, resolve_default_scope_dir};
 use crate::component_inspector::inspect_component;
-use crate::prompts::{clean_tlnv_markdown, read_tlnv_source};
-use crate::tasks::{obj_mut, task_dir, task_id_of};
+use crate::prompts::{clean_tlnv_markdown, read_doc_source, DocReadResult};
+use crate::tasks::{obj_mut, screen_dir, task_dir, task_id_of};
 use crate::util::{self, js};
 
 pub const SCHEMA_VERSION: u32 = 2;
-const MAX_TLNV_TOTAL_BYTES: usize = 48 * 1024;
+const MAX_TLNV_TOTAL_BYTES: usize = 36 * 1024;
+const MAX_API_TOTAL_BYTES: usize = 36 * 1024;
+const MAX_FIGMA_MANIFEST_BYTES: usize = 16 * 1024;
 const MAX_GROUNDING_BYTES: usize = 28 * 1024;
-const MAX_EXISTING_CONTEXT_BYTES: usize = 24 * 1024;
+const MAX_EXISTING_CONTEXT_BYTES: usize = 36 * 1024;
 
 fn default_schema_version() -> u32 {
     SCHEMA_VERSION
@@ -33,6 +35,14 @@ fn default_schema_version() -> u32 {
 
 fn default_direction() -> String {
     "both".to_string()
+}
+
+fn default_phase() -> String {
+    "user_action".to_string()
+}
+
+fn default_behavior_status() -> String {
+    "spec_only".to_string()
 }
 
 fn default_edge_status() -> String {
@@ -60,6 +70,7 @@ pub struct HandbookFieldMapping {
     pub ui_label: String,
     pub api_field: String,
     pub direction: String, // "request" | "response" | "both"
+    pub ui_target: String, // Vùng UI / control nhận hoặc gửi dữ liệu
     pub note: String,
 }
 
@@ -69,7 +80,28 @@ impl Default for HandbookFieldMapping {
             ui_label: String::new(),
             api_field: String::new(),
             direction: default_direction(),
+            ui_target: String::new(),
             note: String::new(),
+        }
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase", default)]
+pub struct HandbookResponseBehavior {
+    pub condition: String,
+    pub ui_handling: String,
+    pub status: String, // "spec_only" | "ok" | "missing" | "mismatch"
+    pub actual_in_code: Option<String>,
+}
+
+impl Default for HandbookResponseBehavior {
+    fn default() -> Self {
+        Self {
+            condition: String::new(),
+            ui_handling: String::new(),
+            status: default_behavior_status(),
+            actual_in_code: None,
         }
     }
 }
@@ -82,6 +114,7 @@ pub struct HandbookActionApi {
     pub purpose: String,
     pub code_ref: Option<String>,
     pub fields: Vec<HandbookFieldMapping>,
+    pub response_behaviors: Vec<HandbookResponseBehavior>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
@@ -126,17 +159,34 @@ impl Default for HandbookDeviation {
     }
 }
 
-#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq, Eq)]
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase", default)]
 pub struct HandbookAction {
     pub id: String,
     pub name: String,
+    pub phase: String, // "on_load" | "user_action" | "background"
     pub trigger: String,
     pub code_ref: Option<String>,
     pub rules: Vec<String>,
     pub apis: Vec<HandbookActionApi>,
     pub edge_cases: Vec<HandbookEdgeCase>,
     pub code_deviations: Vec<HandbookDeviation>,
+}
+
+impl Default for HandbookAction {
+    fn default() -> Self {
+        Self {
+            id: String::new(),
+            name: String::new(),
+            phase: default_phase(),
+            trigger: String::new(),
+            code_ref: None,
+            rules: Vec::new(),
+            apis: Vec::new(),
+            edge_cases: Vec::new(),
+            code_deviations: Vec::new(),
+        }
+    }
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq, Eq)]
@@ -147,6 +197,8 @@ pub struct HandbookScreen {
     pub summary: String,
     pub route: Option<String>,
     pub component_file: Option<String>,
+    pub figma_screen_names: Vec<String>,
+    pub ui_display_rules: Vec<String>,
     pub actions: Vec<HandbookAction>,
 }
 
@@ -161,7 +213,7 @@ pub struct HandbookGap {
     pub screen_id: Option<String>,
     pub action_id: Option<String>,
     pub question_for_team: String,
-    pub source: String, // "tlnv" | "code_diff"
+    pub source: String, // "tlnv" | "api_vs_tlnv" | "figma_vs_tlnv" | "api_vs_figma" | "code_diff"
     pub resolved: bool,
     pub resolution_note: String,
 }
@@ -191,6 +243,8 @@ pub struct BusinessHandbook {
     pub feature_name: String,
     pub summary: String,
     pub tlnv_sources: Vec<HandbookSource>,
+    pub api_sources: Vec<HandbookSource>,
+    pub figma_screens: Vec<String>,
     pub feature_scope: String,
     pub summarized_at: Option<String>,
     pub mapped_at: Option<String>,
@@ -207,6 +261,8 @@ impl Default for BusinessHandbook {
             feature_name: String::new(),
             summary: String::new(),
             tlnv_sources: Vec::new(),
+            api_sources: Vec::new(),
+            figma_screens: Vec::new(),
             feature_scope: String::new(),
             summarized_at: None,
             mapped_at: None,
@@ -218,8 +274,71 @@ impl Default for BusinessHandbook {
     }
 }
 
-static RE_HANDBOOK_FENCE: Lazy<Regex> =
-    Lazy::new(|| Regex::new(r"(?s)```(kounter-handbook|json)?\s*(\{.*?\})\s*```").unwrap());
+fn extract_balanced_json_object(src: &str, start_brace: usize) -> Option<&str> {
+    let bytes = src.as_bytes();
+    if bytes.get(start_brace) != Some(&b'{') {
+        return None;
+    }
+    let mut depth: usize = 0;
+    let mut in_string = false;
+    let mut escaped = false;
+    let mut i = start_brace;
+    while i < bytes.len() {
+        let b = bytes[i];
+        if in_string {
+            if escaped {
+                escaped = false;
+            } else if b == b'\\' {
+                escaped = true;
+            } else if b == b'"' {
+                in_string = false;
+            }
+            i += 1;
+            continue;
+        }
+        match b {
+            b'"' => in_string = true,
+            b'{' => depth += 1,
+            b'}' => {
+                depth = depth.saturating_sub(1);
+                if depth == 0 {
+                    return src.get(start_brace..=i);
+                }
+            }
+            _ => {}
+        }
+        i += 1;
+    }
+    None
+}
+
+fn find_fenced_json_candidates(src: &str) -> Vec<(String, String)> {
+    let mut out = Vec::new();
+    let mut search_from = 0usize;
+    while let Some(rel) = src[search_from..].find("```") {
+        let fence_start = search_from + rel;
+        let after_ticks = fence_start + 3;
+        let line_end = src[after_ticks..]
+            .find('\n')
+            .map(|n| after_ticks + n)
+            .unwrap_or(src.len());
+        let tag = src[after_ticks..line_end].trim().to_string();
+        let body_start = if line_end < src.len() { line_end + 1 } else { line_end };
+        if let Some(brace_rel) = src[body_start..].find('{') {
+            let obj_start = body_start + brace_rel;
+            let between = src[body_start..obj_start].trim();
+            if between.is_empty() {
+                if let Some(json_slice) = extract_balanced_json_object(src, obj_start) {
+                    out.push((tag, json_slice.to_string()));
+                    search_from = obj_start + json_slice.len();
+                    continue;
+                }
+            }
+        }
+        search_from = after_ticks;
+    }
+    out
+}
 
 // ---------------------------------------------------------------------------------------------
 // Helpers
@@ -287,8 +406,8 @@ fn git_branch_and_head(repo_root: &Path) -> (Option<String>, Option<String>) {
     (branch, head)
 }
 
-fn task_tlnv_sources(task: &Value) -> Vec<HandbookSource> {
-    task.get("tlnvFiles")
+fn task_doc_sources(task: &Value, key: &str) -> Vec<HandbookSource> {
+    task.get(key)
         .and_then(Value::as_array)
         .map(|arr| {
             arr.iter()
@@ -311,54 +430,289 @@ fn task_tlnv_sources(task: &Value) -> Vec<HandbookSource> {
         .unwrap_or_default()
 }
 
-fn format_tlnv_sources_clipped(sources: &[HandbookSource], total_budget: usize) -> (String, usize) {
+fn task_tlnv_sources(task: &Value) -> Vec<HandbookSource> {
+    task_doc_sources(task, "tlnvFiles")
+}
+
+fn task_api_sources(task: &Value) -> Vec<HandbookSource> {
+    task_doc_sources(task, "apiFiles")
+}
+
+fn is_structured_api_ext(path: &Path) -> bool {
+    let ext = path
+        .extension()
+        .map(|e| e.to_string_lossy().to_ascii_lowercase())
+        .unwrap_or_default();
+    matches!(ext.as_str(), "json" | "yaml" | "yml")
+}
+
+fn format_doc_sources_clipped(
+    sources: &[HandbookSource],
+    total_budget: usize,
+    allow_structured_api: bool,
+) -> (String, usize) {
     let mut remaining = total_budget;
     let mut blocks = Vec::new();
-    let mut readable_count = 0usize;
+    let mut usable_count = 0usize;
 
     for (idx, src) in sources.iter().enumerate() {
-        let Some(raw) = read_tlnv_source(Path::new(&src.abs_path)) else {
-            blocks.push(format!(
-                "### Nguồn {}: {}\n- Đường dẫn: `{}`\n- Trạng thái: Không đọc được định dạng hoặc file không tồn tại.\n",
-                idx + 1,
-                src.name,
-                src.abs_path
-            ));
-            continue;
-        };
-        readable_count += 1;
-        let clean = clean_tlnv_markdown(&raw);
-        if remaining == 0 {
-            blocks.push(format!(
-                "### Nguồn {}: {}\n- Đường dẫn: `{}`\n_(Đã chạm giới hạn dung lượng ngữ cảnh — hãy đọc trực tiếp file gốc theo đường dẫn trên nếu cần chi tiết)_\n",
-                idx + 1,
-                src.name,
-                src.abs_path
-            ));
-            continue;
+        let p = Path::new(&src.abs_path);
+        match read_doc_source(p, allow_structured_api) {
+            DocReadResult::Unreadable => {
+                blocks.push(format!(
+                    "### Nguồn {}: {}\n- Đường dẫn: `{}`\n- Trạng thái: Không đọc được định dạng hoặc file không tồn tại.\n",
+                    idx + 1,
+                    src.name,
+                    src.abs_path
+                ));
+            }
+            DocReadResult::ScannedEmpty => {
+                usable_count += 1;
+                blocks.push(format!(
+                    "### Nguồn {}: {}\n- Đường dẫn: `{}`\n- Trạng thái: File PDF dạng ảnh/scan (không trích xuất được lớp text trực tiếp). Hãy dùng công cụ đọc trực tiếp file gốc tại đường dẫn trên nếu agent hỗ trợ đọc PDF/ảnh.\n",
+                    idx + 1,
+                    src.name,
+                    src.abs_path
+                ));
+            }
+            DocReadResult::Text(raw) => {
+                usable_count += 1;
+                let clean = if is_structured_api_ext(p) {
+                    raw.trim().to_string()
+                } else {
+                    clean_tlnv_markdown(&raw)
+                };
+                if remaining == 0 {
+                    blocks.push(format!(
+                        "### Nguồn {}: {}\n- Đường dẫn: `{}`\n_(Đã chạm giới hạn dung lượng ngữ cảnh — hãy đọc trực tiếp file gốc theo đường dẫn trên nếu cần chi tiết)_\n",
+                        idx + 1,
+                        src.name,
+                        src.abs_path
+                    ));
+                    continue;
+                }
+                let clipped = clip_utf8_bytes(&clean, remaining);
+                let was_clipped = clipped.len() < clean.len();
+                remaining = remaining.saturating_sub(clipped.len());
+                let suffix = if was_clipped {
+                    format!(
+                        "\n... (đã cắt bớt để giữ prompt gọn; xem đầy đủ tại `{}`)",
+                        src.abs_path
+                    )
+                } else {
+                    String::new()
+                };
+                blocks.push(format!(
+                    "### Nguồn {}: {}\n- Đường dẫn: `{}`\n\n{}{}\n",
+                    idx + 1,
+                    src.name,
+                    src.abs_path,
+                    clipped,
+                    suffix
+                ));
+            }
         }
-        let clipped = clip_utf8_bytes(&clean, remaining);
-        let was_clipped = clipped.len() < clean.len();
-        remaining = remaining.saturating_sub(clipped.len());
-        let suffix = if was_clipped {
-            format!(
-                "\n... (đã cắt bớt để giữ prompt gọn; xem đầy đủ tại `{}`)",
-                src.abs_path
-            )
-        } else {
-            String::new()
-        };
-        blocks.push(format!(
-            "### Nguồn {}: {}\n- Đường dẫn: `{}`\n\n{}{}\n",
-            idx + 1,
-            src.name,
-            src.abs_path,
-            clipped,
-            suffix
-        ));
     }
 
-    (blocks.join("\n"), readable_count)
+    (blocks.join("\n"), usable_count)
+}
+
+fn task_figma_screens_summary(tasks_dir: &Path, task: &Value) -> Vec<Value> {
+    let task_id = task_id_of(task);
+    task.get("screens")
+        .and_then(Value::as_array)
+        .map(|arr| {
+            arr.iter()
+                .filter_map(|s| {
+                    let id = js::trim_str(s.get("id"));
+                    if id.is_empty() {
+                        return None;
+                    }
+                    let screen_name = js::trim_str(s.get("screenName"));
+                    let fallback_name = js::trim_str(s.get("name"));
+                    let name = if !screen_name.is_empty() {
+                        screen_name
+                    } else if !fallback_name.is_empty() {
+                        fallback_name
+                    } else {
+                        id.clone()
+                    };
+                    let frame_role = js::or_str(s.get("frameRole"), "screen");
+                    let parent_screen_id = js::trim_str(s.get("parentScreenId"));
+                    let state_of_screen_id = js::trim_str(s.get("stateOfScreenId"));
+                    let state_label = js::trim_str(s.get("stateLabel"));
+                    let included = s.get("included").and_then(Value::as_bool).unwrap_or(true);
+                    let route_hint = js::trim_str(s.get("routeHint"));
+                    let display_condition = js::trim_str(s.get("displayCondition"));
+                    let notes = js::trim_str(s.get("notes"));
+
+                    let sdir = screen_dir(tasks_dir, &task_id, &id).ok();
+                    let has_ref_disk = sdir
+                        .as_ref()
+                        .map(|d| d.join("reference.png").is_file())
+                        .unwrap_or(false);
+                    let has_summary_disk = sdir
+                        .as_ref()
+                        .map(|d| d.join("design-summary.md").is_file())
+                        .unwrap_or(false);
+
+                    Some(json!({
+                        "id": id,
+                        "name": name,
+                        "frameRole": frame_role,
+                        "parentScreenId": if parent_screen_id.is_empty() { Value::Null } else { json!(parent_screen_id) },
+                        "stateOfScreenId": if state_of_screen_id.is_empty() { Value::Null } else { json!(state_of_screen_id) },
+                        "stateLabel": state_label,
+                        "included": included,
+                        "routeHint": route_hint,
+                        "displayCondition": display_condition,
+                        "notes": notes,
+                        "hasReferencePng": has_ref_disk || js::truthy(s.get("hasReferencePng")),
+                        "hasDesignSummary": has_summary_disk,
+                    }))
+                })
+                .collect()
+        })
+        .unwrap_or_default()
+}
+
+fn format_figma_manifest(tasks_dir: &Path, task: &Value, total_budget: usize) -> (String, Vec<String>) {
+    let task_id = task_id_of(task);
+    let raw_screens = task.get("screens").and_then(Value::as_array).cloned().unwrap_or_default();
+    if raw_screens.is_empty() {
+        return (String::new(), Vec::new());
+    }
+
+    struct FigmaEntry {
+        idx: usize,
+        id: String,
+        screen_group_key: String,
+        display_name: String,
+        frame_role: String,
+        included: bool,
+        state_label: String,
+        route_hint: String,
+        display_condition: String,
+        notes: String,
+        summary_path: Option<PathBuf>,
+        ref_path: Option<PathBuf>,
+    }
+
+    let mut entries: Vec<FigmaEntry> = Vec::new();
+    let mut screen_names: Vec<String> = Vec::new();
+    let mut seen_names: HashSet<String> = HashSet::new();
+
+    for (idx, s) in raw_screens.iter().enumerate() {
+        let id = js::trim_str(s.get("id"));
+        if id.is_empty() {
+            continue;
+        }
+        let sname = js::trim_str(s.get("screenName"));
+        let screen_group_key = sname.to_lowercase();
+        let fname = js::trim_str(s.get("name"));
+        let base_name = if !sname.is_empty() {
+            sname
+        } else if !fname.is_empty() {
+            fname
+        } else {
+            id.clone()
+        };
+        let state_label = js::trim_str(s.get("stateLabel"));
+        let display_name = if !state_label.is_empty() {
+            format!("{base_name} [{state_label}]")
+        } else {
+            base_name
+        };
+        if seen_names.insert(display_name.clone()) {
+            screen_names.push(display_name.clone());
+        }
+
+        let sdir = screen_dir(tasks_dir, &task_id, &id).ok();
+        let summary_path = sdir.as_ref().map(|d| d.join("design-summary.md")).filter(|p| p.is_file());
+        let ref_path = sdir.as_ref().map(|d| d.join("reference.png")).filter(|p| p.is_file());
+
+        entries.push(FigmaEntry {
+            idx,
+            id,
+            screen_group_key,
+            display_name,
+            frame_role: js::or_str(s.get("frameRole"), "screen"),
+            included: s.get("included").and_then(Value::as_bool).unwrap_or(true),
+            state_label,
+            route_hint: js::trim_str(s.get("routeHint")),
+            display_condition: js::trim_str(s.get("displayCondition")),
+            notes: js::trim_str(s.get("notes")),
+            summary_path,
+            ref_path,
+        });
+    }
+
+    // Prioritize included primary screens (`frameRole == "screen"`) so large 30+ frame sets keep core screen UI details.
+    entries.sort_by_key(|e| {
+        let is_primary = e.frame_role.eq_ignore_ascii_case("screen");
+        (!e.included, !is_primary, e.idx)
+    });
+
+    let mut remaining = total_budget;
+    let mut emitted_group_notes: HashSet<String> = HashSet::new();
+    let mut blocks: Vec<String> = Vec::new();
+    for entry in &entries {
+        let mut meta_bits: Vec<String> = vec![format!("role: `{}`", entry.frame_role)];
+        if !entry.included {
+            meta_bits.push("bỏ chọn (`included: false`)".to_string());
+        }
+        if !entry.route_hint.is_empty() {
+            meta_bits.push(format!("routeHint: `{}`", entry.route_hint));
+        }
+        if !entry.display_condition.is_empty() {
+            meta_bits.push(format!("displayCondition: {}", entry.display_condition));
+        }
+        if !entry.state_label.is_empty() {
+            meta_bits.push(format!("state: `{}`", entry.state_label));
+        }
+
+        let mut line = format!("- **{}** (`{}`) — {}", entry.display_name, entry.id, meta_bits.join(" · "));
+        if !entry.screen_group_key.is_empty() && emitted_group_notes.insert(entry.screen_group_key.clone()) {
+            let group_note = crate::prompts::lookup_screen_group_note(task, &entry.screen_group_key);
+            if !group_note.is_empty() {
+                line.push_str(&format!(
+                    "\n  - Ghi chú chung màn hình: {}",
+                    clip_utf8_bytes(&group_note, 300)
+                ));
+            }
+        }
+        if !entry.notes.is_empty() {
+            let short_note = clip_utf8_bytes(&entry.notes, 240);
+            line.push_str(&format!("\n  - Ghi chú Figma: {short_note}"));
+        }
+        if let Some(rp) = &entry.ref_path {
+            line.push_str(&format!("\n  - Ảnh tham chiếu: `{}`", util::path_str(rp)));
+        }
+
+        if let Some(sp) = &entry.summary_path {
+            let sp_str = util::path_str(sp);
+            if remaining > 400 {
+                if let Ok(raw_sum) = std::fs::read_to_string(sp) {
+                    let per_cap = remaining.min(1200);
+                    let snippet = clip_utf8_bytes(raw_sum.trim(), per_cap);
+                    if !snippet.is_empty() {
+                        remaining = remaining.saturating_sub(snippet.len() + 120);
+                        let clipped_tag = if snippet.len() < raw_sum.trim().len() { " (cắt gọn)" } else { "" };
+                        line.push_str(&format!(
+                            "\n  - Tóm tắt UI Figma{clipped_tag} (`{sp_str}`):\n```markdown\n{snippet}\n```"
+                        ));
+                    } else {
+                        line.push_str(&format!("\n  - File tóm tắt UI: `{sp_str}`"));
+                    }
+                }
+            } else {
+                line.push_str(&format!("\n  - File tóm tắt UI: `{sp_str}`"));
+            }
+        }
+        blocks.push(line);
+    }
+
+    (blocks.join("\n"), screen_names)
 }
 
 fn normalize_direction(raw: &str) -> String {
@@ -385,9 +739,29 @@ fn normalize_severity(raw: &str) -> String {
     }
 }
 
+fn normalize_action_phase(raw: &str) -> String {
+    match raw.trim().to_ascii_lowercase().replace('-', "_").as_str() {
+        "on_load" | "onload" | "init" | "load" | "mount" | "vao_man" => "on_load".into(),
+        "background" | "polling" | "socket" | "auto" => "background".into(),
+        _ => "user_action".into(),
+    }
+}
+
+fn normalize_behavior_status(raw: &str) -> String {
+    match raw.trim().to_ascii_lowercase().replace('-', "_").as_str() {
+        "ok" | "matched" | "pass" | "done" => "ok".into(),
+        "missing" | "absent" => "missing".into(),
+        "mismatch" | "partial" | "diff" | "deviation" => "mismatch".into(),
+        _ => "spec_only".into(),
+    }
+}
+
 fn normalize_gap_source(raw: &str) -> String {
     match raw.trim().to_ascii_lowercase().replace('-', "_").as_str() {
         "code_diff" | "codediff" | "code" => "code_diff".into(),
+        "api_vs_tlnv" | "tlnv_vs_api" | "api_mismatch" | "api_doc" | "api" => "api_vs_tlnv".into(),
+        "figma_vs_tlnv" | "tlnv_vs_figma" | "figma_mismatch" | "figma" => "figma_vs_tlnv".into(),
+        "api_vs_figma" | "figma_vs_api" => "api_vs_figma".into(),
         _ => "tlnv".into(),
     }
 }
@@ -441,6 +815,7 @@ fn normalize_handbook(hb: &mut BusinessHandbook) {
             } else {
                 act.id = act.id.trim().to_string();
             }
+            act.phase = normalize_action_phase(&act.phase);
             for api in &mut act.apis {
                 let m = api.method.trim();
                 if !m.is_empty() {
@@ -448,6 +823,9 @@ fn normalize_handbook(hb: &mut BusinessHandbook) {
                 }
                 for f in &mut api.fields {
                     f.direction = normalize_direction(&f.direction);
+                }
+                for rb in &mut api.response_behaviors {
+                    rb.status = normalize_behavior_status(&rb.status);
                 }
             }
             for ec in &mut act.edge_cases {
@@ -470,7 +848,31 @@ fn normalize_handbook(hb: &mut BusinessHandbook) {
     }
 }
 
-fn merge_resolved_gaps(prev: Option<&BusinessHandbook>, next: &mut BusinessHandbook) {
+fn titles_overlap_for_gap(a: &str, b: &str) -> bool {
+    let a_words: HashSet<String> = a
+        .to_lowercase()
+        .split(|c: char| !c.is_alphanumeric())
+        .filter(|w| w.len() >= 2)
+        .map(str::to_string)
+        .collect();
+    let b_words: HashSet<String> = b
+        .to_lowercase()
+        .split(|c: char| !c.is_alphanumeric())
+        .filter(|w| w.len() >= 2)
+        .map(str::to_string)
+        .collect();
+    if a_words.is_empty() || b_words.is_empty() {
+        return false;
+    }
+    let inter = a_words.intersection(&b_words).count();
+    inter * 2 >= a_words.len().min(b_words.len())
+}
+
+fn merge_resolved_gaps(
+    prev: Option<&BusinessHandbook>,
+    next: &mut BusinessHandbook,
+    allow_id_only_match: bool,
+) {
     let Some(prev_hb) = prev else {
         return;
     };
@@ -490,11 +892,14 @@ fn merge_resolved_gaps(prev: Option<&BusinessHandbook>, next: &mut BusinessHandb
             if matched_prev_indices.contains(&idx) {
                 return false;
             }
-            let same_id = !pg.id.trim().is_empty() && pg.id == ng.id;
             let same_title = !pg.title.trim().is_empty()
                 && pg.title.trim().eq_ignore_ascii_case(ng.title.trim())
                 && pg.source == ng.source;
-            same_id || same_title
+            if same_title {
+                return true;
+            }
+            let same_id = !pg.id.trim().is_empty() && pg.id == ng.id;
+            same_id && (allow_id_only_match || titles_overlap_for_gap(&pg.title, &ng.title))
         });
         if let Some(idx) = found_idx {
             matched_prev_indices.insert(idx);
@@ -555,17 +960,12 @@ pub fn load(tasks_dir: &Path, task_id: &str) -> Result<Option<BusinessHandbook>>
 
 pub fn save(tasks_dir: &Path, task_id: &str, handbook: &BusinessHandbook) -> Result<PathBuf> {
     let p = handbook_path(tasks_dir, task_id)?;
-    if let Some(parent) = p.parent() {
-        std::fs::create_dir_all(parent)?;
-    }
     let body = serde_json::to_string_pretty(handbook)?;
-    let tmp = p.with_file_name(".handbook.json.tmp");
-    std::fs::write(&tmp, body.as_bytes())?;
-    std::fs::rename(&tmp, &p)?;
+    util::atomic_write_bytes(&p, body.as_bytes())?;
     Ok(p)
 }
 
-/// `{ ok, exists, handbook, tlnvFiles, featureDirs, defaultScope }` used by `GET /bizflow`.
+/// `{ ok, exists, handbook, tlnvFiles, apiFiles, apiNote, figmaScreens, featureDirs, defaultScope }` used by `GET /bizflow`.
 pub fn load_response(tasks_dir: &Path, task: &Value) -> Result<Value> {
     let task_id = task_id_of(task);
     let handbook = load(tasks_dir, &task_id)?;
@@ -574,6 +974,13 @@ pub fn load_response(tasks_dir: &Path, task: &Value) -> Result<Value> {
         .and_then(Value::as_array)
         .cloned()
         .unwrap_or_default();
+    let api_files = task
+        .get("apiFiles")
+        .and_then(Value::as_array)
+        .cloned()
+        .unwrap_or_default();
+    let api_note = js::trim_str(task.get("apiNote"));
+    let figma_screens = task_figma_screens_summary(tasks_dir, task);
 
     let repo_raw = js::trim_str(task.get("repoPath"));
     let repo_root = util::resolve_abs(&repo_raw);
@@ -591,13 +998,65 @@ pub fn load_response(tasks_dir: &Path, task: &Value) -> Result<Value> {
         (Vec::new(), js::trim_str(task.get("targetFeatureDir")))
     };
 
+    let mut stale_reasons: Vec<String> = Vec::new();
+    if let Some(ref hb) = handbook {
+        if !repo_raw.is_empty() && repo_root.is_dir() && hb.mapped_at.is_some() {
+            let (cur_branch, cur_head) = git_branch_and_head(&repo_root);
+            if let (Some(prev_b), Some(cur_b)) = (hb.repo_branch.as_deref(), cur_branch.as_deref()) {
+                if !prev_b.is_empty() && prev_b != cur_b {
+                    stale_reasons.push(format!("Nhánh Git đã đổi ({prev_b} → {cur_b})"));
+                }
+            }
+            if let (Some(prev_h), Some(cur_h)) = (hb.repo_head.as_deref(), cur_head.as_deref()) {
+                if !prev_h.is_empty() && prev_h != cur_h {
+                    stale_reasons.push(format!("Code trên nhánh đã thay đổi (HEAD {prev_h} → {cur_h})"));
+                }
+            }
+        }
+        let cur_tlnv: HashSet<String> = task_tlnv_sources(task)
+            .into_iter()
+            .map(|s| s.abs_path)
+            .filter(|s| !s.is_empty())
+            .collect();
+        let prev_tlnv: HashSet<String> = hb
+            .tlnv_sources
+            .iter()
+            .map(|s| s.abs_path.clone())
+            .filter(|s| !s.is_empty())
+            .collect();
+        if cur_tlnv != prev_tlnv {
+            stale_reasons.push("Danh sách tài liệu TLNV đã thay đổi".into());
+        }
+        let cur_api: HashSet<String> = task_api_sources(task)
+            .into_iter()
+            .map(|s| s.abs_path)
+            .filter(|s| !s.is_empty())
+            .collect();
+        let prev_api: HashSet<String> = hb
+            .api_sources
+            .iter()
+            .map(|s| s.abs_path.clone())
+            .filter(|s| !s.is_empty())
+            .collect();
+        if cur_api != prev_api {
+            stale_reasons.push("Danh sách tài liệu API đã thay đổi".into());
+        }
+    }
+    let last_parse_error = js::trim_str(task.get("bizflowParseError"));
+
     Ok(json!({
         "ok": true,
         "exists": handbook.is_some(),
         "handbook": handbook,
         "tlnvFiles": tlnv_files,
+        "apiFiles": api_files,
+        "apiNote": api_note,
+        "figmaScreens": figma_screens,
         "featureDirs": feature_dirs,
         "defaultScope": default_scope,
+        "isStale": !stale_reasons.is_empty(),
+        "staleReasons": stale_reasons,
+        "lastParseError": last_parse_error,
     }))
 }
 
@@ -620,6 +1079,508 @@ pub fn update_gap_resolution(
     Ok(Some(hb))
 }
 
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+#[serde(rename_all = "camelCase", default)]
+pub struct FigmaNodeBox {
+    pub node_id: String,
+    pub name: String,
+    pub text: String,
+    pub kind: String,
+    pub x: f64,
+    pub y: f64,
+    pub w: f64,
+    pub h: f64,
+}
+
+impl Default for FigmaNodeBox {
+    fn default() -> Self {
+        Self {
+            node_id: String::new(),
+            name: String::new(),
+            text: String::new(),
+            kind: String::new(),
+            x: 0.0,
+            y: 0.0,
+            w: 0.0,
+            h: 0.0,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+#[serde(rename_all = "camelCase", default)]
+pub struct HandbookPinOverride {
+    pub pin_key: String,
+    pub figma_screen_id: String,
+    pub x: f64,
+    pub y: f64,
+    pub w: f64,
+    pub h: f64,
+}
+
+impl Default for HandbookPinOverride {
+    fn default() -> Self {
+        Self {
+            pin_key: String::new(),
+            figma_screen_id: String::new(),
+            x: 0.0,
+            y: 0.0,
+            w: 0.08,
+            h: 0.04,
+        }
+    }
+}
+
+pub fn pins_path(tasks_dir: &Path, task_id: &str) -> Result<PathBuf> {
+    Ok(task_dir(tasks_dir, task_id)?.join("bizflow").join("pins.json"))
+}
+
+pub fn load_pins(tasks_dir: &Path, task_id: &str) -> Result<Vec<HandbookPinOverride>> {
+    let p = pins_path(tasks_dir, task_id)?;
+    if !p.exists() {
+        return Ok(Vec::new());
+    }
+    let raw = std::fs::read_to_string(&p)?;
+    let parsed: Vec<HandbookPinOverride> = serde_json::from_str(&raw).unwrap_or_default();
+    Ok(parsed)
+}
+
+fn save_pins(tasks_dir: &Path, task_id: &str, pins: &[HandbookPinOverride]) -> Result<()> {
+    let p = pins_path(tasks_dir, task_id)?;
+    let body = serde_json::to_string_pretty(pins)?;
+    util::atomic_write_bytes(&p, body.as_bytes())?;
+    Ok(())
+}
+
+pub fn upsert_pin(
+    tasks_dir: &Path,
+    task_id: &str,
+    mut pin: HandbookPinOverride,
+    remove: bool,
+) -> Result<Vec<HandbookPinOverride>> {
+    pin.pin_key = pin.pin_key.trim().to_string();
+    pin.figma_screen_id = pin.figma_screen_id.trim().to_string();
+    if pin.pin_key.is_empty() || pin.figma_screen_id.is_empty() {
+        bail!("Thiếu pinKey hoặc figmaScreenId để lưu ghim.");
+    }
+    let mut pins = load_pins(tasks_dir, task_id)?;
+    pins.retain(|p| !(p.pin_key == pin.pin_key && p.figma_screen_id == pin.figma_screen_id));
+    if !remove {
+        pin.x = pin.x.clamp(0.0, 1.0);
+        pin.y = pin.y.clamp(0.0, 1.0);
+        pin.w = pin.w.clamp(0.01, (1.0 - pin.x).max(0.01));
+        pin.h = pin.h.clamp(0.01, (1.0 - pin.y).max(0.01));
+        pins.push(pin);
+    }
+    save_pins(tasks_dir, task_id, &pins)?;
+    Ok(pins)
+}
+
+pub fn extract_figma_screen_boxes(
+    tasks_dir: &Path,
+    task_id: &str,
+    screen_id: &str,
+) -> Result<Option<Value>> {
+    let Ok(sdir) = screen_dir(tasks_dir, task_id, screen_id) else {
+        return Ok(None);
+    };
+    let ir_path = sdir.join("design-ir.json");
+    if !ir_path.is_file() {
+        return Ok(None);
+    }
+    let Ok(raw) = std::fs::read_to_string(&ir_path) else {
+        return Ok(None);
+    };
+    let Ok(ir) = serde_json::from_str::<Value>(&raw) else {
+        return Ok(None);
+    };
+
+    let root_w = ir
+        .pointer("/layout/width")
+        .and_then(Value::as_f64)
+        .filter(|&v| v > 1.0)
+        .unwrap_or(1440.0);
+    let root_h = ir
+        .pointer("/layout/height")
+        .and_then(Value::as_f64)
+        .filter(|&v| v > 1.0)
+        .unwrap_or(900.0);
+
+    fn walk_boxes(
+        node: &Value,
+        depth: usize,
+        parent_rx: f64,
+        parent_ry: f64,
+        root_w: f64,
+        root_h: f64,
+        text_boxes: &mut Vec<FigmaNodeBox>,
+        other_boxes: &mut Vec<FigmaNodeBox>,
+    ) {
+        let Some(obj) = node.as_object() else { return };
+        let lay = obj.get("layout").and_then(Value::as_object);
+        let cur_rx = lay
+            .and_then(|l| l.get("rx").and_then(Value::as_f64))
+            .unwrap_or_else(|| {
+                let lx = lay.and_then(|l| l.get("x").and_then(Value::as_f64)).unwrap_or(0.0);
+                parent_rx + lx
+            });
+        let cur_ry = lay
+            .and_then(|l| l.get("ry").and_then(Value::as_f64))
+            .unwrap_or_else(|| {
+                let ly = lay.and_then(|l| l.get("y").and_then(Value::as_f64)).unwrap_or(0.0);
+                parent_ry + ly
+            });
+        let w = lay.and_then(|l| l.get("width").and_then(Value::as_f64)).unwrap_or(0.0);
+        let h = lay.and_then(|l| l.get("height").and_then(Value::as_f64)).unwrap_or(0.0);
+
+        let kind = obj
+            .get("type")
+            .and_then(Value::as_str)
+            .unwrap_or("")
+            .trim()
+            .to_string();
+        let name = obj
+            .get("name")
+            .and_then(Value::as_str)
+            .unwrap_or("")
+            .trim()
+            .to_string();
+        let text = obj
+            .get("text")
+            .and_then(Value::as_str)
+            .unwrap_or("")
+            .trim()
+            .to_string();
+
+        if depth > 0 && w >= 6.0 && h >= 6.0 && (!text.is_empty() || !name.is_empty()) {
+            let nx = (cur_rx / root_w).clamp(0.0, 1.0);
+            let ny = (cur_ry / root_h).clamp(0.0, 1.0);
+            let nw = (w / root_w).clamp(0.0, (1.0 - nx).max(0.0));
+            let nh = (h / root_h).clamp(0.0, (1.0 - ny).max(0.0));
+            let is_giant_wrapper = nw > 0.92 && nh > 0.92 && text.is_empty();
+            if !is_giant_wrapper && nw > 0.0 && nh > 0.0 {
+                let item = FigmaNodeBox {
+                    node_id: obj
+                        .get("id")
+                        .and_then(Value::as_str)
+                        .unwrap_or("")
+                        .trim()
+                        .to_string(),
+                    name,
+                    text: text.clone(),
+                    kind: kind.clone(),
+                    x: nx,
+                    y: ny,
+                    w: nw,
+                    h: nh,
+                };
+                if !text.is_empty() || kind.eq_ignore_ascii_case("TEXT") {
+                    text_boxes.push(item);
+                } else {
+                    other_boxes.push(item);
+                }
+            }
+        }
+
+        if let Some(children) = obj.get("children").and_then(Value::as_array) {
+            for ch in children {
+                walk_boxes(ch, depth + 1, cur_rx, cur_ry, root_w, root_h, text_boxes, other_boxes);
+            }
+        }
+    }
+
+    let mut text_boxes = Vec::new();
+    let mut other_boxes = Vec::new();
+    walk_boxes(&ir, 0, 0.0, 0.0, root_w, root_h, &mut text_boxes, &mut other_boxes);
+
+    let mut combined = Vec::with_capacity(240);
+    combined.extend(text_boxes.into_iter().take(160));
+    let rem = 240usize.saturating_sub(combined.len());
+    combined.extend(other_boxes.into_iter().take(rem));
+
+    Ok(Some(json!({
+        "screenId": screen_id,
+        "width": root_w,
+        "height": root_h,
+        "boxes": combined,
+    })))
+}
+
+pub fn load_visual_map_response(tasks_dir: &Path, task: &Value) -> Result<Value> {
+    let task_id = task_id_of(task);
+    let pins = load_pins(tasks_dir, &task_id)?;
+    let mut map = serde_json::Map::new();
+
+    if let Some(screens) = task.get("screens").and_then(Value::as_array) {
+        for s in screens.iter().take(40) {
+            let sid = js::trim_str(s.get("id"));
+            if sid.is_empty() {
+                continue;
+            }
+            if let Some(entry) = extract_figma_screen_boxes(tasks_dir, &task_id, &sid)? {
+                map.insert(sid, entry);
+            }
+        }
+    }
+
+    Ok(json!({
+        "ok": true,
+        "pins": pins,
+        "figmaBoxesByScreen": Value::Object(map),
+    }))
+}
+
+fn normalized_tokens(s: &str) -> Vec<String> {
+    let folded = util::sanitize_slug(s, "");
+    const STOP: &[&str] = &[
+        "bam", "nhan", "nut", "man", "hinh", "hien", "thi", "khong", "duoc", "chua",
+        "trong", "cua", "cho", "voi", "khi", "sau", "truoc", "nhung", "van", "loi",
+        "co", "la", "va", "hay", "hoac", "bi", "ra", "vao", "len", "xuong",
+    ];
+    let mut seen = HashSet::new();
+    let mut out = Vec::new();
+    for tok in folded.split('-').filter(|t| t.len() >= 2 && !STOP.contains(t)) {
+        if seen.insert(tok.to_string()) {
+            out.push(tok.to_string());
+        }
+    }
+    out
+}
+
+fn candidate_stems(candidate_files: &[String]) -> Vec<String> {
+    let mut stems = Vec::new();
+    for raw in candidate_files {
+        let norm = raw.trim().replace('\\', "/").to_ascii_lowercase();
+        if norm.is_empty() {
+            continue;
+        }
+        stems.push(norm.clone());
+        let file = norm.rsplit('/').next().unwrap_or("");
+        let stripped = file
+            .strip_suffix(".component.ts")
+            .or_else(|| file.strip_suffix(".component.html"))
+            .or_else(|| file.strip_suffix(".component.scss"))
+            .or_else(|| file.strip_suffix(".service.ts"))
+            .or_else(|| file.strip_suffix(".ts"))
+            .or_else(|| file.strip_suffix(".html"))
+            .unwrap_or(file);
+        if stripped.len() >= 3 {
+            stems.push(stripped.to_string());
+        }
+    }
+    stems
+}
+
+fn ref_matches_candidates(code_ref: Option<&str>, stems: &[String]) -> bool {
+    let Some(raw) = code_ref.map(str::trim).filter(|s| !s.is_empty()) else {
+        return false;
+    };
+    let clean = raw.split('#').next().unwrap_or(raw).split(':').next().unwrap_or(raw);
+    let norm = clean.trim().replace('\\', "/").to_ascii_lowercase();
+    stems.iter().any(|st| norm.contains(st) || st.contains(&norm))
+}
+
+/// Extracts only the matching screens, actions, APIs, edge cases, and resolved gap notes
+/// from `bizflow/handbook.json` for Fix Bug packets (zero LLM cost, bounded UTF-8 bytes).
+pub fn extract_relevant_handbook_context(
+    tasks_dir: &Path,
+    task_id: &str,
+    query_text: &str,
+    candidate_files: &[String],
+    max_bytes: usize,
+) -> Option<String> {
+    let hb = load(tasks_dir, task_id).ok().flatten()?;
+    if hb.screens.is_empty() && hb.gaps.is_empty() {
+        return None;
+    }
+
+    let q_tokens = normalized_tokens(query_text);
+    let stems = candidate_stems(candidate_files);
+
+    let mut scored_actions: Vec<(usize, usize, i32)> = Vec::new();
+    let mut screen_overlaps: HashSet<usize> = HashSet::new();
+
+    for (si, scr) in hb.screens.iter().enumerate() {
+        let scr_file_hit = ref_matches_candidates(scr.component_file.as_deref(), &stems);
+        if scr_file_hit {
+            screen_overlaps.insert(si);
+        }
+        let scr_norm = util::sanitize_slug(&format!("{} {}", scr.name, scr.summary), "");
+
+        for (ai, act) in scr.actions.iter().enumerate() {
+            let mut score = 0i32;
+            let action_file_hit = scr_file_hit
+                || ref_matches_candidates(act.code_ref.as_deref(), &stems)
+                || act.apis.iter().any(|api| ref_matches_candidates(api.code_ref.as_deref(), &stems));
+            if action_file_hit {
+                score += 12;
+            }
+
+            let mut primary_hay = format!("{} {} {}", scr_norm, util::sanitize_slug(&act.name, ""), util::sanitize_slug(&act.trigger, ""));
+            for api in &act.apis {
+                primary_hay.push(' ');
+                primary_hay.push_str(&util::sanitize_slug(&format!("{} {}", api.endpoint, api.purpose), ""));
+            }
+            let secondary_hay = util::sanitize_slug(
+                &format!(
+                    "{} {} {}",
+                    act.rules.join(" "),
+                    act.edge_cases.iter().map(|e| format!("{} {}", e.scenario, e.expected_by_tlnv)).collect::<Vec<_>>().join(" "),
+                    act.code_deviations.iter().map(|d| d.description.as_str()).collect::<Vec<_>>().join(" ")
+                ),
+                "",
+            );
+
+            let mut primary_hits = 0i32;
+            let mut secondary_hits = 0i32;
+            for tok in &q_tokens {
+                if primary_hay.contains(tok) {
+                    primary_hits += 1;
+                } else if secondary_hay.contains(tok) {
+                    secondary_hits += 1;
+                }
+            }
+            score += primary_hits.min(5) * 4 + secondary_hits.min(4) * 2;
+            if score >= 6 {
+                scored_actions.push((si, ai, score));
+            }
+        }
+    }
+
+    scored_actions.sort_by(|a, b| b.2.cmp(&a.2).then_with(|| a.0.cmp(&b.0)).then_with(|| a.1.cmp(&b.1)));
+    let mut picked: Vec<(usize, usize)> = scored_actions.into_iter().take(3).map(|(si, ai, _)| (si, ai)).collect();
+
+    if picked.is_empty() && hb.screens.len() <= 2 && !screen_overlaps.is_empty() {
+        for &si in &screen_overlaps {
+            for ai in 0..hb.screens[si].actions.len().min(2) {
+                picked.push((si, ai));
+                if picked.len() >= 2 {
+                    break;
+                }
+            }
+        }
+    }
+
+    let picked_screen_ids: HashSet<&str> = picked.iter().map(|(si, _)| hb.screens[*si].id.as_str()).collect();
+    let picked_action_ids: HashSet<&str> = picked.iter().map(|(si, ai)| hb.screens[*si].actions[*ai].id.as_str()).collect();
+
+    let mut matched_gaps: Vec<(&HandbookGap, i32)> = Vec::new();
+    for gap in &hb.gaps {
+        let mut gscore = 0i32;
+        if gap.action_id.as_deref().is_some_and(|aid| picked_action_ids.contains(aid)) {
+            gscore += 10;
+        }
+        if gap.screen_id.as_deref().is_some_and(|sid| picked_screen_ids.contains(sid)) {
+            gscore += 6;
+        }
+        let g_hay = util::sanitize_slug(&format!("{} {} {}", gap.title, gap.detail, gap.resolution_note), "");
+        let tok_hits = q_tokens.iter().filter(|tok| g_hay.contains(tok.as_str())).count() as i32;
+        if tok_hits >= 2 {
+            gscore += tok_hits * 3;
+        }
+        if gap.resolved && !gap.resolution_note.trim().is_empty() && gscore > 0 {
+            gscore += 4;
+        }
+        if gscore >= 6 {
+            matched_gaps.push((gap, gscore));
+        }
+    }
+    matched_gaps.sort_by(|a, b| b.1.cmp(&a.1));
+    matched_gaps.truncate(4);
+
+    if picked.is_empty() && matched_gaps.is_empty() {
+        return None;
+    }
+
+    let mut lines: Vec<String> = Vec::new();
+    let fname = if hb.feature_name.trim().is_empty() { "Tính năng" } else { hb.feature_name.trim() };
+    let fsum = hb.summary.trim();
+    if fsum.is_empty() {
+        lines.push(format!("- **Tính năng**: {fname}"));
+    } else {
+        lines.push(format!("- **Tính năng**: {fname} — {fsum}"));
+    }
+
+    let mut last_screen: Option<usize> = None;
+    for (si, ai) in picked {
+        let scr = &hb.screens[si];
+        let act = &scr.actions[ai];
+        if last_screen != Some(si) {
+            let sref = scr.component_file.as_deref().filter(|s| !s.trim().is_empty()).map(|s| format!(" (`{s}`)")).unwrap_or_default();
+            lines.push(format!("- **Màn hình `{}`**{sref}: {}", scr.name, scr.summary.trim()));
+            if !scr.ui_display_rules.is_empty() {
+                lines.push(format!(
+                    "  - Logic hiển thị UI: {}",
+                    scr.ui_display_rules.iter().take(4).cloned().collect::<Vec<_>>().join("; ")
+                ));
+            }
+            last_screen = Some(si);
+        }
+        let cref = act.code_ref.as_deref().filter(|s| !s.trim().is_empty()).map(|s| format!(" [`{s}`]")).unwrap_or_default();
+        let phase_prefix = if act.phase == "on_load" { "[Vào màn] " } else { "" };
+        lines.push(format!("  - **{phase_prefix}Thao tác: {}**{cref} — Kích hoạt: {}", act.name, act.trigger));
+        if !act.rules.is_empty() {
+            lines.push("    - Quy tắc TLNV:".into());
+            for rule in act.rules.iter().take(6) {
+                lines.push(format!("      • {rule}"));
+            }
+        }
+        for api in act.apis.iter().take(3) {
+            let api_ref = api.code_ref.as_deref().filter(|s| !s.trim().is_empty()).map(|s| format!(" (`{s}`)")).unwrap_or_default();
+            let fields: Vec<String> = api
+                .fields
+                .iter()
+                .take(5)
+                .map(|f| {
+                    if f.ui_target.trim().is_empty() {
+                        format!("{}↔`{}`", f.ui_label, f.api_field)
+                    } else {
+                        format!("{} ({})↔`{}`", f.ui_label, f.ui_target.trim(), f.api_field)
+                    }
+                })
+                .collect();
+            let field_suffix = if fields.is_empty() {
+                String::new()
+            } else {
+                format!(" [trường: {}]", fields.join(", "))
+            };
+            lines.push(format!("    - API `{}` `{}`{api_ref}: {}{field_suffix}", api.method, api.endpoint, api.purpose));
+            for rb in api.response_behaviors.iter().take(4) {
+                lines.push(format!(
+                    "    - Phản hồi BE [{}]: {} → {}",
+                    rb.status, rb.condition, rb.ui_handling
+                ));
+            }
+        }
+        for ec in act.edge_cases.iter().take(4) {
+            let actual = ec.actual_in_code.as_deref().filter(|s| !s.trim().is_empty()).map(|s| format!(" | Code: {s}")).unwrap_or_default();
+            lines.push(format!("    - Biên [{}]: {} → TLNV: {}{actual}", ec.status, ec.scenario, ec.expected_by_tlnv));
+        }
+        for dev in act.code_deviations.iter().take(3) {
+            lines.push(format!("    - Lệch TLNV ({}): {} (TLNV: {} | Code: {})", dev.severity, dev.description, dev.tlnv_says, dev.code_does));
+        }
+    }
+
+    if !matched_gaps.is_empty() {
+        lines.push("- **Điểm nghiệp vụ đã chốt / cần lưu ý**:".into());
+        for (gap, _) in matched_gaps {
+            if gap.resolved && !gap.resolution_note.trim().is_empty() {
+                lines.push(format!("  • [Đã chốt] {}: {}", gap.title, gap.resolution_note.trim()));
+            } else {
+                lines.push(format!("  • [Cần lưu ý - {}] {}: {}", gap.severity, gap.title, gap.question_for_team));
+            }
+        }
+    }
+
+    let joined = lines.join("\n");
+    let clipped = clip_utf8_bytes(&joined, max_bytes);
+    if clipped.len() < joined.len() {
+        Some(format!("{clipped}\n... (đã rút gọn Sổ tay nghiệp vụ)"))
+    } else {
+        Some(clipped.to_string())
+    }
+}
+
 // ---------------------------------------------------------------------------------------------
 // Prompt builders (Stage 1 & Stage 2)
 // ---------------------------------------------------------------------------------------------
@@ -629,35 +1590,56 @@ const HANDBOOK_SCHEMA_EXAMPLE: &str = r#"```kounter-handbook
   "featureName": "Tên tính năng bằng tiếng Việt dễ hiểu",
   "summary": "Tóm tắt ngắn gọn 2-3 câu mục tiêu nghiệp vụ của tính năng",
   "tlnvSources": [{ "name": "ten-file.docx", "absPath": "/abs/path/to/file.docx" }],
+  "apiSources": [{ "name": "api-spec.md", "absPath": "/abs/path/to/api-spec.md" }],
+  "figmaScreens": ["Ten man hinh Figma"],
   "screens": [
     {
       "id": "scr-1",
       "name": "Tên màn hình / khu vực UI",
       "summary": "Người dùng làm gì trên màn hình này",
+      "figmaScreenNames": ["Tên frame Figma tương ứng (nếu có)"],
+      "uiDisplayRules": [
+        "Logic hiển thị UI từ TLNV/Figma (VD: Chỉ hiện nút Gia hạn khi gói status = ACTIVE)"
+      ],
       "route": null,
       "componentFile": null,
       "actions": [
         {
           "id": "act-1",
-          "name": "Tên thao tác (VD: Tạo mới gói cước)",
-          "trigger": "Khi người dùng bấm nút Tạo mới hoặc gửi form",
+          "name": "Tên thao tác (VD: Tải danh sách khi vào màn / Tạo mới gói cước)",
+          "phase": "on_load|user_action|background",
+          "trigger": "Khi vừa mở màn hình hoặc khi người dùng bấm nút",
           "codeRef": null,
           "rules": ["Điều kiện/quy tắc nghiệp vụ quan trọng bằng tiếng Việt dễ hiểu"],
           "apis": [
             {
               "method": "POST",
-              "endpoint": "/v1/example (nếu TLNV có nêu, không có thì để mảng rỗng)",
+              "endpoint": "/v1/example (từ tài liệu API hoặc TLNV, không có thì để mảng rỗng)",
               "purpose": "Mục đích gọi API",
               "codeRef": null,
               "fields": [
-                { "uiLabel": "Tên trên UI", "apiField": "fieldName", "direction": "request|response|both", "note": "Ghi chú validate/hiển thị" }
+                {
+                  "uiLabel": "Tên trường trên UI",
+                  "apiField": "fieldName",
+                  "direction": "request|response|both",
+                  "uiTarget": "Vùng UI / bảng / modal / nút hiển thị hoặc lấy dữ liệu",
+                  "note": "Ghi chú validate / format / điều kiện hiển thị"
+                }
+              ],
+              "responseBehaviors": [
+                {
+                  "condition": "BE trả HTTP 200 nhưng data.items rỗng []",
+                  "uiHandling": "Hiện Empty State + ẩn nút Xuất Excel",
+                  "status": "spec_only",
+                  "actualInCode": null
+                }
               ]
             }
           ],
           "edgeCases": [
             {
               "scenario": "Tình huống ngoại lệ / biên",
-              "expectedByTlnv": "TLNV quy định xử lý thế nào",
+              "expectedByTlnv": "TLNV/API quy định xử lý thế nào",
               "actualInCode": null,
               "status": "tlnv_only"
             }
@@ -671,13 +1653,13 @@ const HANDBOOK_SCHEMA_EXAMPLE: &str = r#"```kounter-handbook
     {
       "id": "gap-1",
       "severity": "high",
-      "category": "missing_rule",
-      "title": "Tiêu đề ngắn gọn điểm chưa rõ",
-      "detail": "Giải thích chi tiết chỗ thiếu/mơ hồ trong TLNV",
+      "category": "missing_rule|ambiguous|conflict|api_mismatch|missing_case",
+      "title": "Tiêu đề ngắn gọn điểm chưa rõ hoặc lệch giữa TLNV / API / Figma",
+      "detail": "Giải thích chi tiết chỗ thiếu, mơ hồ hoặc xung đột giữa các nguồn",
       "screenId": "scr-1",
       "actionId": "act-1",
-      "questionForTeam": "Câu hỏi cụ thể để hỏi BA/BE/QA chốt phương án",
-      "source": "tlnv",
+      "questionForTeam": "Câu hỏi cụ thể để hỏi BA/BE/QA/Design chốt phương án",
+      "source": "tlnv|api_vs_tlnv|figma_vs_tlnv|api_vs_figma",
       "resolved": false,
       "resolutionNote": ""
     }
@@ -685,48 +1667,100 @@ const HANDBOOK_SCHEMA_EXAMPLE: &str = r#"```kounter-handbook
 }
 ```"#;
 
-pub fn build_summarize_prompt(task: &Value) -> Result<String> {
-    let sources = task_tlnv_sources(task);
-    if sources.is_empty() {
-        bail!("Feature chưa có file TLNV. Hãy gắn file TLNV (.md / .txt / .docx) trước khi tóm tắt.");
+pub fn build_summarize_prompt(tasks_dir: &Path, task: &Value, include_figma: bool) -> Result<String> {
+    let tlnv_sources = task_tlnv_sources(task);
+    let api_sources = task_api_sources(task);
+    if tlnv_sources.is_empty() && api_sources.is_empty() {
+        bail!("Feature chưa có file TLNV hoặc tài liệu API. Hãy gắn ít nhất một tài liệu (.md / .pdf / .docx / .txt) trước khi tổng hợp.");
     }
 
-    let (tlnv_body, readable_count) = format_tlnv_sources_clipped(&sources, MAX_TLNV_TOTAL_BYTES);
-    if readable_count == 0 {
-        bail!("Không đọc được file TLNV nào (chỉ hỗ trợ .md / .txt / .markdown / .docx).");
+    let (tlnv_body, tlnv_usable) = if tlnv_sources.is_empty() {
+        (String::new(), 0usize)
+    } else {
+        format_doc_sources_clipped(&tlnv_sources, MAX_TLNV_TOTAL_BYTES, false)
+    };
+    let (api_body, api_usable) = if api_sources.is_empty() {
+        (String::new(), 0usize)
+    } else {
+        format_doc_sources_clipped(&api_sources, MAX_API_TOTAL_BYTES, true)
+    };
+
+    if tlnv_usable + api_usable == 0 {
+        bail!("Không đọc được file TLNV hoặc tài liệu API nào (hỗ trợ .md / .pdf / .docx / .txt / .json / .yaml).");
     }
+
+    let (figma_manifest, figma_screen_names) = if include_figma {
+        format_figma_manifest(tasks_dir, task, MAX_FIGMA_MANIFEST_BYTES)
+    } else {
+        (String::new(), Vec::new())
+    };
 
     let title = js::or_str(task.get("title"), "Tính năng");
     let tlnv_note = js::trim_str(task.get("tlnvNote"));
-    let file_list = sources
-        .iter()
-        .map(|s| format!("- `{}` (`{}`)", s.name, s.abs_path))
-        .collect::<Vec<_>>()
-        .join("\n");
+    let api_note = js::trim_str(task.get("apiNote"));
 
     let mut prompt = String::new();
     prompt.push_str(&format!(
-        "# Yêu cầu: Lập Sổ tay Nghiệp vụ (Giai đoạn 1 — Tóm tắt TLNV) cho tính năng \"{title}\"\n\n"
+        "# Yêu cầu: Lập Sổ tay Nghiệp vụ 3 nguồn (Giai đoạn 1 — TLNV + Tài liệu API + Figma) cho tính năng \"{title}\"\n\n"
     ));
     prompt.push_str("## QUY TẮC BẮT BUỘC — CHỈ ĐỌC (READ-ONLY)\n");
     prompt.push_str("- TUYỆT ĐỐI KHÔNG tạo, sửa, hoặc xóa bất kỳ file nào trong workspace hay thư mục task.\n");
-    prompt.push_str("- KHÔNG chạy lệnh chỉnh sửa code. Nếu cần xem thêm nội dung bị cắt của file TLNV, chỉ dùng công cụ đọc file tại đường dẫn tuyệt đối bên dưới.\n\n");
+    prompt.push_str("- KHÔNG chạy lệnh chỉnh sửa code. Nếu cần xem thêm nội dung bị cắt của file TLNV/API/Figma hoặc đọc file PDF scan, chỉ dùng công cụ đọc file tại đường dẫn tuyệt đối bên dưới.\n\n");
 
-    prompt.push_str("## Tài liệu TLNV đính kèm\n");
-    prompt.push_str(&file_list);
-    prompt.push('\n');
+    prompt.push_str("## Nguồn đầu vào đính kèm\n");
+    if !tlnv_sources.is_empty() {
+        let list = tlnv_sources
+            .iter()
+            .map(|s| format!("  - `{}` (`{}`)", s.name, s.abs_path))
+            .collect::<Vec<_>>()
+            .join("\n");
+        prompt.push_str(&format!("- **Tài liệu TLNV ({} file):**\n{list}\n", tlnv_sources.len()));
+    } else {
+        prompt.push_str("- **Tài liệu TLNV:** _(Chưa gắn — hãy phân tích dựa trên tài liệu API và Figma hiện có)_\n");
+    }
+    if !api_sources.is_empty() {
+        let list = api_sources
+            .iter()
+            .map(|s| format!("  - `{}` (`{}`)", s.name, s.abs_path))
+            .collect::<Vec<_>>()
+            .join("\n");
+        prompt.push_str(&format!("- **Tài liệu API ({} file):**\n{list}\n", api_sources.len()));
+    }
+    if !figma_screen_names.is_empty() {
+        prompt.push_str(&format!(
+            "- **Thiết kế Figma ({} màn/frame đã import):** {}\n",
+            figma_screen_names.len(),
+            figma_screen_names.join(", ")
+        ));
+    }
     if !tlnv_note.is_empty() {
-        prompt.push_str(&format!("\n### Ghi chú thêm từ người dùng\n{tlnv_note}\n"));
+        prompt.push_str(&format!("\n### Ghi chú TLNV từ người dùng\n{tlnv_note}\n"));
+    }
+    if !api_note.is_empty() {
+        prompt.push_str(&format!("\n### Ghi chú API từ người dùng\n{api_note}\n"));
     }
 
-    prompt.push_str("\n## Cách trình bày & yêu cầu đầu ra\n");
-    prompt.push_str("- Viết hoàn toàn bằng **tiếng Việt tự nhiên, dễ hiểu hàng ngày** cho PM/QA/Dev (tổ chức theo từng **Màn hình** và **Thao tác người dùng**, tránh thuật ngữ học thuật khô cứng).\n");
-    prompt.push_str("- Tách rõ từng màn hình (`screens`) và từng thao tác (`actions`): điều kiện/quy tắc nghiệp vụ (`rules`), API nếu tài liệu có nhắc (`apis`), kịch bản biên/ngoại lệ (`edgeCases` với `status: \"tlnv_only\"`, `actualInCode: null`).\n");
-    prompt.push_str("- Mọi điểm mơ hồ, thiếu điều kiện, thiếu message lỗi hoặc mâu thuẫn trong TLNV đưa vào `gaps` với `source: \"tlnv\"` và `questionForTeam` thật cụ thể.\n");
+    prompt.push_str("\n## Cách trình bày & yêu cầu đối chiếu chéo\n");
+    prompt.push_str("- Viết hoàn toàn bằng **tiếng Việt tự nhiên, dễ hiểu hàng ngày** cho PM/QA/Dev (tổ chức theo từng **Màn hình** và **Thao tác / Vào màn**, tránh thuật ngữ học thuật khô cứng).\n");
+    prompt.push_str("- Với từng **Màn hình (`screens[]`)**: gắn tên frame Figma tương ứng vào `figmaScreenNames[]` và tổng hợp các quy tắc ẩn/hiện/disabled/trạng thái ban đầu vào `uiDisplayRules[]`.\n");
+    prompt.push_str("- Phân biệt rõ `actions[].phase`: dùng **`\"on_load\"`** cho luồng tự gọi API / load dữ liệu ngay khi vào màn hình, **`\"user_action\"`** khi người dùng thao tác (bấm nút, tìm kiếm, submit...), hoặc **`\"background\"`** nếu chạy nền.\n");
+    prompt.push_str("- Với từng **API (`apis[]`)**: điền `fields[]` kèm **`uiTarget`** (chỉ rõ trường data đổ vào vùng/cột/nút nào trên UI hay chi phối điều kiện hiển thị nào) và **`responseBehaviors[]`** (liệt kê cụ thể từng tình huống BE trả về: HTTP 200 có data, data rỗng, mã lỗi nghiệp vụ, timeout... → UI xử lý tương ứng, đặt `status: \"spec_only\"`, `actualInCode: null`).\n");
+    prompt.push_str("- Đối chiếu chéo 3 chiều để phát hiện lỗ hổng/mâu thuẫn và đưa vào `gaps[]` với đúng `source`: **`\"tlnv\"`** (mơ hồ/thiếu rule trong TLNV), **`\"api_vs_tlnv\"`** (TLNV đòi trường/rule nhưng API thiếu hoặc lệch kiểu/mã lỗi), **`\"figma_vs_tlnv\"`** (Figma có nút/trạng thái mà TLNV chưa tả hoặc ngược lại), **`\"api_vs_figma\"`** (UI Figma hiển thị trường chưa có trong API response/request).\n");
     prompt.push_str("- Kết thúc câu trả lời bằng đúng **1 khối code fence** ```` ```kounter-handbook ... ``` ```` chứa JSON hợp lệ theo mẫu sau:\n\n");
     prompt.push_str(HANDBOOK_SCHEMA_EXAMPLE);
-    prompt.push_str("\n\n## Nội dung TLNV đã trích xuất (tối đa 48 KB)\n\n");
-    prompt.push_str(&tlnv_body);
+
+    if !tlnv_body.is_empty() {
+        prompt.push_str("\n\n## Nội dung TLNV đã trích xuất (tối đa 36 KB)\n\n");
+        prompt.push_str(&tlnv_body);
+    }
+    if !api_body.is_empty() {
+        prompt.push_str("\n\n## Nội dung Tài liệu API đã trích xuất (tối đa 36 KB)\n\n");
+        prompt.push_str(&api_body);
+    }
+    if !figma_manifest.is_empty() {
+        prompt.push_str("\n\n## Tổng quan màn hình Figma của Feature (tối đa 16 KB)\n\n");
+        prompt.push_str(&figma_manifest);
+    }
 
     Ok(prompt)
 }
@@ -906,10 +1940,11 @@ pub fn build_map_code_prompt(
     let grounding_joined = grounding_parts.join("\n");
     let grounding_clipped = clip_utf8_bytes(&grounding_joined, MAX_GROUNDING_BYTES);
 
-    // Build business context: prefer existing handbook.json (Stage 1), fallback to reading TLNV files directly
-    let sources = task_tlnv_sources(task);
-    if existing.is_none() && sources.is_empty() {
-        bail!("Chưa có Sổ tay nghiệp vụ hoặc file TLNV. Hãy gắn file TLNV và chạy \"Tóm tắt TLNV\" trước khi ghép code.");
+    // Build business context: prefer existing handbook.json (Stage 1), fallback to reading TLNV & API files directly
+    let tlnv_sources = task_tlnv_sources(task);
+    let api_sources = task_api_sources(task);
+    if existing.is_none() && tlnv_sources.is_empty() && api_sources.is_empty() {
+        bail!("Chưa có Sổ tay nghiệp vụ, file TLNV hoặc tài liệu API. Hãy gắn tài liệu và chạy \"Tổng hợp TLNV + API\" trước khi ghép code.");
     }
     let business_context = if let Some(hb) = &existing {
         let raw_json = serde_json::to_string_pretty(hb).unwrap_or_default();
@@ -919,12 +1954,21 @@ pub fn build_map_code_prompt(
         } else {
             ""
         };
-        format!("## Sổ tay hiện tại (Giai đoạn 1 — hãy giữ nguyên ý nghĩa đúng & làm giàu bằng code thực tế)\n```json\n{clipped}{suffix}\n```")
-    } else if !sources.is_empty() {
-        let (tlnv_body, _) = format_tlnv_sources_clipped(&sources, MAX_EXISTING_CONTEXT_BYTES);
-        format!("## Tài liệu TLNV gốc (Chưa chạy Giai đoạn 1 — hãy đọc TLNV kết hợp code thực tế để lập Sổ tay hoàn chỉnh)\n{tlnv_body}")
+        format!("## Sổ tay hiện tại (Giai đoạn 1 — hãy giữ nguyên apiSources, figmaScreens, figmaScreenNames, uiDisplayRules, phase, uiTarget & làm giàu bằng code thực tế)\n```json\n{clipped}{suffix}\n```")
     } else {
-        "## Ngữ cảnh TLNV\nChưa có handbook Giai đoạn 1 và chưa gắn file TLNV — hãy lập sổ tay nghiệp vụ dựa trên code thực tế trong scope.".to_string()
+        let mut fallback_parts: Vec<String> = Vec::new();
+        if !tlnv_sources.is_empty() {
+            let (tlnv_body, _) = format_doc_sources_clipped(&tlnv_sources, MAX_EXISTING_CONTEXT_BYTES / 2, false);
+            fallback_parts.push(format!("### Tài liệu TLNV gốc\n{tlnv_body}"));
+        }
+        if !api_sources.is_empty() {
+            let (api_body, _) = format_doc_sources_clipped(&api_sources, MAX_EXISTING_CONTEXT_BYTES / 2, true);
+            fallback_parts.push(format!("### Tài liệu API gốc\n{api_body}"));
+        }
+        format!(
+            "## Tài liệu gốc (Chưa chạy Giai đoạn 1 — hãy đọc kết hợp code thực tế để lập Sổ tay hoàn chỉnh)\n{}",
+            fallback_parts.join("\n\n")
+        )
     };
 
     let title = js::or_str(task.get("title"), "Tính năng");
@@ -936,11 +1980,12 @@ pub fn build_map_code_prompt(
     prompt.push_str("- TUYỆT ĐỐI KHÔNG sửa, tạo, hay xóa bất kỳ file nào trong repo hoặc thư mục task.\n");
     prompt.push_str("- Chỉ kiểm tra file code trong repo ở chế độ đọc để xác nhận số dòng (`file#Lx-Ly`), DTO, và logic thực tế.\n\n");
     prompt.push_str("## Nhiệm vụ đối chiếu Code & API\n");
-    prompt.push_str("- Gắn `route`, `componentFile`, và `codeRef` (`relative/path.ts#L10-L45`) cho từng màn hình và thao tác.\n");
-    prompt.push_str("- Trong mỗi `apis[]`, điền đủ `method`, `endpoint`, `purpose`, `codeRef` và ánh xạ `fields[]` (`uiLabel` ↔ `apiField`, `direction`: `request`|`response`|`both`, `note`).\n");
+    prompt.push_str("- Gắn `route`, `componentFile`, và `codeRef` (`relative/path.ts#L10-L45`) cho từng màn hình và thao tác; bảo toàn `figmaScreenNames`, `uiDisplayRules` và `actions[].phase` (`on_load`|`user_action`|`background`).\n");
+    prompt.push_str("- Trong mỗi `apis[]`, điền đủ `method`, `endpoint`, `purpose`, `codeRef` và ánh xạ `fields[]` (`uiLabel`, `apiField`, `direction`, `uiTarget`, `note`).\n");
+    prompt.push_str("- Đối chiếu `apis[].responseBehaviors[]` với xử lý thực tế trong code FE: điền `actualInCode` và cập nhật `status` (`ok` | `missing` | `mismatch` | `spec_only`).\n");
     prompt.push_str("- Đối chiếu `edgeCases[]`: cập nhật `actualInCode` và `status` (`ok` | `missing` | `mismatch` | `tlnv_only`).\n");
-    prompt.push_str("- Ghi nhận mọi sai lệch giữa TLNV và code thực tế vào `codeDeviations[]` (`severity`: `high`|`medium`).\n");
-    prompt.push_str("- Giữ lại các `gaps` từ TLNV (`source: \"tlnv\"`) và bổ sung các phát hiện sai lệch/thiếu hụt mới vào `gaps` với `source: \"code_diff\"`.\n");
+    prompt.push_str("- Ghi nhận mọi sai lệch giữa tài liệu (TLNV/API) và code thực tế vào `codeDeviations[]` (`severity`: `high`|`medium`).\n");
+    prompt.push_str("- Giữ lại các `gaps` từ Giai đoạn 1 (`tlnv`, `api_vs_tlnv`, `figma_vs_tlnv`, `api_vs_figma`) và bổ sung các phát hiện sai lệch/thiếu hụt mới vào `gaps` với `source: \"code_diff\"`.\n");
     prompt.push_str("- Trả về đúng **1 khối code fence** ```` ```kounter-handbook ... ``` ```` chứa JSON đầy đủ.\n\n");
     prompt.push_str("## Ngữ cảnh Code thực tế (Knowledge Graph + Component Inspector)\n");
     prompt.push_str(grounding_clipped);
@@ -955,16 +2000,14 @@ pub fn build_map_code_prompt(
 // ---------------------------------------------------------------------------------------------
 
 pub fn parse_handbook_response(response_text: &str) -> Option<BusinessHandbook> {
-    let caps: Vec<_> = RE_HANDBOOK_FENCE.captures_iter(response_text).collect();
+    let candidates = find_fenced_json_candidates(response_text);
 
     let mut chosen: Option<Value> = None;
     for prefer_tagged in [true, false] {
-        for cap in caps.iter().rev() {
-            let tag = cap.get(1).map(|m| m.as_str()).unwrap_or("");
+        for (tag, raw_json) in candidates.iter().rev() {
             if prefer_tagged && tag != "kounter-handbook" {
                 continue;
             }
-            let raw_json = cap.get(2).map(|m| m.as_str()).unwrap_or("");
             if let Ok(v) = serde_json::from_str::<Value>(raw_json) {
                 if v.get("screens").and_then(Value::as_array).is_some() {
                     chosen = Some(v);
@@ -978,13 +2021,19 @@ pub fn parse_handbook_response(response_text: &str) -> Option<BusinessHandbook> 
     }
 
     if chosen.is_none() {
-        if let (Some(start), Some(end)) = (response_text.find('{'), response_text.rfind('}')) {
-            if start < end {
-                if let Ok(v) = serde_json::from_str::<Value>(&response_text[start..=end]) {
+        let mut idx = 0;
+        while let Some(rel) = response_text[idx..].find('{') {
+            let start = idx + rel;
+            if let Some(raw_json) = extract_balanced_json_object(response_text, start) {
+                if let Ok(v) = serde_json::from_str::<Value>(raw_json) {
                     if v.get("screens").and_then(Value::as_array).is_some() {
                         chosen = Some(v);
+                        break;
                     }
                 }
+                idx = start + raw_json.len();
+            } else {
+                idx = start + 1;
             }
         }
     }
@@ -998,6 +2047,7 @@ pub fn parse_handbook_response(response_text: &str) -> Option<BusinessHandbook> 
 pub fn apply_summarize_result(
     tasks_dir: &Path,
     task: &mut Value,
+    include_figma: bool,
     run_status: &str,
     response_text: &str,
 ) -> Result<()> {
@@ -1005,8 +2055,13 @@ pub fn apply_summarize_result(
         return Ok(());
     }
     let Some(mut next) = parse_handbook_response(response_text) else {
+        obj_mut(task).insert(
+            "bizflowParseError".into(),
+            json!("Antigravity đã chạy xong nhưng kết quả trả về không chứa khối JSON `kounter-handbook` hợp lệ (hoặc bị cắt giữa chừng). Hãy chạy lại Tổng hợp TLNV."),
+        );
         return Ok(());
     };
+    obj_mut(task).remove("bizflowParseError");
     let task_id = task_id_of(task);
     let prev = load(tasks_dir, &task_id)?;
 
@@ -1026,8 +2081,19 @@ pub fn apply_summarize_result(
     if next.tlnv_sources.is_empty() {
         next.tlnv_sources = task_tlnv_sources(task);
     }
+    if next.api_sources.is_empty() {
+        next.api_sources = task_api_sources(task);
+    }
+    if include_figma {
+        if next.figma_screens.is_empty() {
+            let (_, figma_names) = format_figma_manifest(tasks_dir, task, 0);
+            next.figma_screens = figma_names;
+        }
+    } else {
+        next.figma_screens.clear();
+    }
 
-    merge_resolved_gaps(prev.as_ref(), &mut next);
+    merge_resolved_gaps(prev.as_ref(), &mut next, false);
     normalize_handbook(&mut next);
 
     save(tasks_dir, &task_id, &next)?;
@@ -1047,8 +2113,13 @@ pub fn apply_map_code_result(
         return Ok(());
     }
     let Some(mut next) = parse_handbook_response(response_text) else {
+        obj_mut(task).insert(
+            "bizflowParseError".into(),
+            json!("Antigravity đã chạy xong Ghép Code & API nhưng không trả về khối JSON `kounter-handbook` hợp lệ. Hãy thử chạy lại."),
+        );
         return Ok(());
     };
+    obj_mut(task).remove("bizflowParseError");
     let task_id = task_id_of(task);
     let prev = load(tasks_dir, &task_id)?;
 
@@ -1080,8 +2151,20 @@ pub fn apply_map_code_result(
             .filter(|v| !v.is_empty())
             .unwrap_or_else(|| task_tlnv_sources(task));
     }
+    if next.api_sources.is_empty() {
+        next.api_sources = prev
+            .as_ref()
+            .map(|p| p.api_sources.clone())
+            .filter(|v| !v.is_empty())
+            .unwrap_or_else(|| task_api_sources(task));
+    }
+    if next.figma_screens.is_empty() {
+        if let Some(p) = &prev {
+            next.figma_screens = p.figma_screens.clone();
+        }
+    }
 
-    merge_resolved_gaps(prev.as_ref(), &mut next);
+    merge_resolved_gaps(prev.as_ref(), &mut next, true);
     normalize_handbook(&mut next);
 
     save(tasks_dir, &task_id, &next)?;
@@ -1147,7 +2230,10 @@ mod tests {
         assert_eq!(hb.schema_version, SCHEMA_VERSION);
         assert_eq!(hb.feature_name, "Quản lý gói cước");
         assert_eq!(hb.screens.len(), 1);
+        assert_eq!(hb.screens[0].actions[0].phase, "user_action");
         assert_eq!(hb.screens[0].actions[0].apis[0].fields[0].direction, "both");
+        assert_eq!(hb.screens[0].actions[0].apis[0].fields[0].ui_target, "");
+        assert!(hb.screens[0].actions[0].apis[0].response_behaviors.is_empty());
         assert_eq!(hb.screens[0].actions[0].edge_cases[0].status, "tlnv_only");
         assert_eq!(hb.screens[0].actions[0].code_deviations[0].severity, "medium");
         assert!(hb.gaps.is_empty());
@@ -1156,6 +2242,8 @@ mod tests {
     #[test]
     fn build_summarize_prompt_truncates_large_utf8_tlnv_safely() {
         let tmp = tempfile::tempdir().unwrap();
+        let td = tmp.path().join("tasks");
+        std::fs::create_dir_all(&td).unwrap();
         let tlnv_path = tmp.path().join("tlnv-large.md");
         let chunk = "Quản lý đơn hàng — kiểm tra điều kiện áp dụng mã khuyến mãi và thông báo lỗi Tiếng Việt có dấu đầy đủ.\n";
         let mut content = String::new();
@@ -1173,7 +2261,7 @@ mod tests {
             }]
         });
 
-        let prompt = build_summarize_prompt(&task).expect("should build prompt without panic");
+        let prompt = build_summarize_prompt(&td, &task, true).expect("should build prompt without panic");
         assert!(prompt.contains(&path_str(&tlnv_path)));
         assert!(prompt.contains("CHỈ ĐỌC"));
         assert!(prompt.contains("kounter-handbook"));
@@ -1255,6 +2343,8 @@ mod tests {
             feature_name: "Feature A".into(),
             summary: "Cũ".into(),
             tlnv_sources: vec![],
+            api_sources: vec![],
+            figma_screens: vec![],
             feature_scope: "src/app/features/a".into(),
             summarized_at: Some("2026-12-01T00:00:00Z".into()),
             mapped_at: Some("2026-12-02T00:00:00Z".into()),
@@ -1318,7 +2408,7 @@ mod tests {
 }
 ```"#;
 
-        apply_summarize_result(td, &mut task, "SUCCESS", ai_resp).unwrap();
+        apply_summarize_result(td, &mut task, true, "SUCCESS", ai_resp).unwrap();
         let saved = load(td, "feat-sum-1").unwrap().expect("handbook should be saved");
         assert!(saved.summarized_at.is_some());
         assert!(saved.mapped_at.is_none());
@@ -1436,9 +2526,9 @@ mod tests {
 {"featureName":"Overwritten","screens":[]}
 ```"#;
 
-        apply_summarize_result(&td, &mut task, "FAILED", valid_payload).unwrap();
-        apply_summarize_result(&td, &mut task, "CANCELLED", valid_payload).unwrap();
-        apply_summarize_result(&td, &mut task, "SUCCESS", "Không có JSON").unwrap();
+        apply_summarize_result(&td, &mut task, true, "FAILED", valid_payload).unwrap();
+        apply_summarize_result(&td, &mut task, true, "CANCELLED", valid_payload).unwrap();
+        apply_summarize_result(&td, &mut task, true, "SUCCESS", "Không có JSON").unwrap();
 
         apply_map_code_result(&td, &mut task, &repo, "src/app", "FAILED", valid_payload).unwrap();
         apply_map_code_result(&td, &mut task, &repo, "src/app", "CANCELLED", valid_payload).unwrap();
@@ -1523,5 +2613,349 @@ mod tests {
         assert!(prompt.contains("Duyệt đơn"));
         assert!(prompt.contains("orders.md"));
         assert!(prompt.contains("CHỈ ĐỌC"));
+    }
+
+    #[test]
+    fn extract_relevant_handbook_context_selects_matching_action_and_resolved_gaps() {
+        let tmp = tempfile::tempdir().unwrap();
+        let td = tmp.path();
+
+        // Missing handbook -> None cleanly
+        assert!(extract_relevant_handbook_context(td, "feat-none", "duyệt đơn", &[], 4000).is_none());
+
+        let hb = BusinessHandbook {
+            schema_version: SCHEMA_VERSION,
+            feature_name: "Quản lý đơn hàng".into(),
+            summary: "Tạo và duyệt đơn.".into(),
+            screens: vec![
+                HandbookScreen {
+                    id: "scr-order".into(),
+                    name: "Danh sách đơn hàng".into(),
+                    summary: "Hiển thị danh sách".into(),
+                    component_file: Some("src/app/features/orders/order-list.component.ts".into()),
+                    actions: vec![HandbookAction {
+                        id: "act-approve".into(),
+                        name: "Duyệt đơn hàng".into(),
+                        phase: "user_action".into(),
+                        trigger: "Bấm nút Duyệt đơn".into(),
+                        code_ref: Some("order-list.component.ts#L88".into()),
+                        rules: vec!["Chỉ OWNER hoặc ADMIN mới được duyệt đơn.".into()],
+                        apis: vec![HandbookActionApi {
+                            method: "POST".into(),
+                            endpoint: "/api/v1/orders/approve".into(),
+                            purpose: "Xác nhận duyệt đơn".into(),
+                            code_ref: None,
+                            fields: vec![HandbookFieldMapping {
+                                ui_label: "Lý do".into(),
+                                api_field: "reason".into(),
+                                direction: "request".into(),
+                                ui_target: "Ô nhập lý do trong modal duyệt".into(),
+                                note: String::new(),
+                            }],
+                            response_behaviors: vec![HandbookResponseBehavior {
+                                condition: "BE trả ERR_ORDER_CANCELLED".into(),
+                                ui_handling: "Hiện toast cảnh báo và reload bảng".into(),
+                                status: "ok".into(),
+                                actual_in_code: None,
+                            }],
+                        }],
+                        ..Default::default()
+                    }],
+                    figma_screen_names: vec!["Màn hình Danh sách đơn".into()],
+                    ui_display_rules: vec!["Ẩn nút Duyệt nếu trạng thái != CHỜ DUYỆT".into()],
+                    ..Default::default()
+                },
+                HandbookScreen {
+                    id: "scr-unrelated".into(),
+                    name: "Cấu hình thanh toán".into(),
+                    summary: "Cài đặt ví điện tử".into(),
+                    actions: vec![HandbookAction {
+                        id: "act-wallet".into(),
+                        name: "Liên kết ví".into(),
+                        trigger: "Bấm Liên kết".into(),
+                        ..Default::default()
+                    }],
+                    ..Default::default()
+                },
+            ],
+            gaps: vec![HandbookGap {
+                id: "gap-1".into(),
+                severity: "high".into(),
+                title: "Thông báo lỗi khi duyệt đơn đã hủy".into(),
+                screen_id: Some("scr-order".into()),
+                action_id: Some("act-approve".into()),
+                resolved: true,
+                resolution_note: "Hiển thị message ERR_ORDER_CANCELLED từ BE".into(),
+                ..Default::default()
+            }],
+            ..Default::default()
+        };
+        save(td, "feat-hb-bug", &hb).unwrap();
+
+        let extracted = extract_relevant_handbook_context(
+            td,
+            "feat-hb-bug",
+            "Bấm Duyệt đơn nhưng không hiện lỗi khi đơn đã hủy",
+            &["src/app/features/orders/order-list.component.ts".into()],
+            4500,
+        )
+        .expect("should match scr-order/act-approve");
+
+        assert!(extracted.contains("Duyệt đơn hàng"));
+        assert!(extracted.contains("Ẩn nút Duyệt nếu trạng thái != CHỜ DUYỆT"));
+        assert!(extracted.contains("Ô nhập lý do trong modal duyệt"));
+        assert!(extracted.contains("Phản hồi BE [ok]: BE trả ERR_ORDER_CANCELLED"));
+        assert!(extracted.contains("Chỉ OWNER hoặc ADMIN mới được duyệt đơn."));
+        assert!(extracted.contains("/api/v1/orders/approve"));
+        assert!(extracted.contains("ERR_ORDER_CANCELLED"));
+        assert!(!extracted.contains("Liên kết ví"));
+
+        // Completely unrelated query without matching candidate files returns None
+        assert!(extract_relevant_handbook_context(td, "feat-hb-bug", "sai chính tả footer", &[], 4500).is_none());
+    }
+
+    #[test]
+    fn summarize_prompt_supports_api_only_and_three_source_figma_manifest() {
+        let tmp = tempfile::tempdir().unwrap();
+        let td = tmp.path().join("tasks");
+        let task_id = "feat-3src";
+        let api_path = tmp.path().join("packages-api.md");
+        std::fs::write(
+            &api_path,
+            "# API Packages\n- GET /v1/packages trả { items, total }\n",
+        )
+        .unwrap();
+
+        let mut screens = Vec::new();
+        for i in 1..=25 {
+            let sid = format!("scr-{i}");
+            let sdir = td.join(task_id).join("screens").join(&sid);
+            std::fs::create_dir_all(&sdir).unwrap();
+            std::fs::write(
+                sdir.join("design-summary.md"),
+                format!("# Summary {i}\n- Nut tao goi {i}\n{}", "x".repeat(900)),
+            )
+            .unwrap();
+            screens.push(json!({
+                "id": sid,
+                "screenName": format!("Màn hình {i}"),
+                "frameRole": if i <= 3 { "screen" } else { "state" },
+                "included": i != 25,
+                "displayCondition": if i == 25 { "Khi ẩn" } else { "" },
+                "notes": format!("Note màn {i}"),
+            }));
+        }
+
+        let mut task = json!({
+            "id": task_id,
+            "title": "Quản lý gói",
+            "tlnvFiles": [],
+            "apiFiles": [{
+                "name": "packages-api.md",
+                "absPath": path_str(&api_path),
+            }],
+            "apiNote": "Ưu tiên kiểm tra mã lỗi ERR_EXPIRED",
+            "screens": screens,
+        });
+
+        let prompt_with_figma =
+            build_summarize_prompt(&td, &task, true).expect("API-only prompt should succeed");
+        assert!(prompt_with_figma.contains("GET /v1/packages"));
+        assert!(prompt_with_figma.contains("Ưu tiên kiểm tra mã lỗi ERR_EXPIRED"));
+        assert!(prompt_with_figma.contains("Tổng quan màn hình Figma"));
+        assert!(prompt_with_figma.contains("Màn hình 1"));
+        assert!(prompt_with_figma.contains("Màn hình 25"));
+
+        let prompt_no_figma =
+            build_summarize_prompt(&td, &task, false).expect("API-only without figma should succeed");
+        assert!(!prompt_no_figma.contains("Tổng quan màn hình Figma"));
+
+        // Verify apply_summarize_result clears figma_screens when include_figma is false
+        // and apply_map_code_result preserves api_sources & figma_screens from Stage 1
+        let ai_stage1 = r#"```kounter-handbook
+{
+  "featureName": "Quản lý gói",
+  "screens": [
+    {
+      "id": "scr-1",
+      "name": "Danh sách gói",
+      "figmaScreenNames": ["Màn hình 1"],
+      "uiDisplayRules": ["Ẩn nút Xóa khi gói đang active"],
+      "actions": [
+        {
+          "id": "act-load",
+          "name": "Tải danh sách",
+          "phase": "on_load",
+          "apis": [
+            {
+              "method": "GET",
+              "endpoint": "/v1/packages",
+              "fields": [
+                { "uiLabel": "Tên gói", "apiField": "name", "direction": "response", "uiTarget": "Cột Tên bảng" }
+              ],
+              "responseBehaviors": [
+                { "condition": "items = []", "uiHandling": "Hiện Empty State", "status": "spec_only" }
+              ]
+            }
+          ]
+        }
+      ]
+    }
+  ],
+  "gaps": [
+    { "id": "gap-api", "title": "Lệch trường", "source": "API_MISMATCH" },
+    { "id": "gap-fig", "title": "Lệch Figma", "source": "figma_vs_tlnv" },
+    { "id": "gap-af", "title": "API vs Figma", "source": "api_vs_figma" }
+  ]
+}
+```"#;
+
+        apply_summarize_result(&td, &mut task, true, "SUCCESS", ai_stage1).unwrap();
+        let saved1 = load(&td, task_id).unwrap().unwrap();
+        assert_eq!(saved1.api_sources.len(), 1);
+        assert_eq!(saved1.figma_screens.len(), 25);
+        assert_eq!(saved1.screens[0].actions[0].phase, "on_load");
+        assert_eq!(saved1.gaps[0].source, "api_vs_tlnv");
+        assert_eq!(saved1.gaps[1].source, "figma_vs_tlnv");
+        assert_eq!(saved1.gaps[2].source, "api_vs_figma");
+
+        let repo = tmp.path().join("repo");
+        std::fs::create_dir_all(&repo).unwrap();
+        apply_map_code_result(&td, &mut task, &repo, "src/app/packages", "SUCCESS", ai_stage1).unwrap();
+        let saved2 = load(&td, task_id).unwrap().unwrap();
+        assert_eq!(saved2.api_sources.len(), 1);
+        assert_eq!(saved2.figma_screens.len(), 25);
+
+        apply_summarize_result(&td, &mut task, false, "SUCCESS", ai_stage1).unwrap();
+        let saved3 = load(&td, task_id).unwrap().unwrap();
+        assert!(saved3.figma_screens.is_empty());
+    }
+
+    #[test]
+    fn extract_figma_screen_boxes_normalizes_text_and_control_coords_and_skips_root_wrapper() {
+        let tmp = tempfile::tempdir().unwrap();
+        let td = tmp.path();
+        let task_id = "feat-ir-boxes";
+        let sid = "scr-main";
+        let sdir = screen_dir(td, task_id, sid).unwrap();
+        std::fs::create_dir_all(&sdir).unwrap();
+
+        let ir = json!({
+            "id": "0:1",
+            "name": "Root Frame",
+            "type": "FRAME",
+            "layout": { "width": 1000, "height": 500, "rx": 0, "ry": 0 },
+            "children": [
+                {
+                    "id": "0:2",
+                    "name": "Full Wrapper",
+                    "type": "FRAME",
+                    "layout": { "width": 980, "height": 480, "rx": 10, "ry": 10 },
+                    "children": [
+                        {
+                            "id": "0:3",
+                            "name": "TitleLabel",
+                            "type": "TEXT",
+                            "text": "Tên gói cước",
+                            "layout": { "width": 200, "height": 24, "rx": 100, "ry": 50 }
+                        },
+                        {
+                            "id": "0:4",
+                            "name": "SubmitButton",
+                            "type": "INSTANCE",
+                            "layout": { "width": 120, "height": 40, "rx": 800, "ry": 400 }
+                        }
+                    ]
+                }
+            ]
+        });
+        std::fs::write(sdir.join("design-ir.json"), serde_json::to_string(&ir).unwrap()).unwrap();
+
+        let extracted = extract_figma_screen_boxes(td, task_id, sid)
+            .unwrap()
+            .expect("should extract boxes");
+        let boxes = extracted["boxes"].as_array().unwrap();
+        assert_eq!(boxes.len(), 2, "giant wrapper without text should be skipped");
+        assert_eq!(boxes[0]["text"], "Tên gói cước");
+        assert!((boxes[0]["x"].as_f64().unwrap() - 0.1).abs() < 1e-6);
+        assert!((boxes[0]["y"].as_f64().unwrap() - 0.1).abs() < 1e-6);
+        assert_eq!(boxes[1]["name"], "SubmitButton");
+    }
+
+    #[test]
+    fn upsert_pin_persists_replaces_and_removes_manual_pin_overrides() {
+        let tmp = tempfile::tempdir().unwrap();
+        let td = tmp.path();
+        let task_id = "feat-pins";
+        std::fs::create_dir_all(task_dir(td, task_id).unwrap()).unwrap();
+
+        let p1 = HandbookPinOverride {
+            pin_key: "act-1::output::name".into(),
+            figma_screen_id: "scr-1".into(),
+            x: 0.25,
+            y: 0.40,
+            w: 0.12,
+            h: 0.05,
+        };
+        let after_insert = upsert_pin(td, task_id, p1, false).unwrap();
+        assert_eq!(after_insert.len(), 1);
+
+        let p1_moved = HandbookPinOverride {
+            pin_key: "act-1::output::name".into(),
+            figma_screen_id: "scr-1".into(),
+            x: 1.5, // should clamp
+            y: -0.2,
+            w: 0.08,
+            h: 0.04,
+        };
+        let after_move = upsert_pin(td, task_id, p1_moved.clone(), false).unwrap();
+        assert_eq!(after_move.len(), 1);
+        assert!((after_move[0].x - 1.0).abs() < 1e-6);
+        assert!((after_move[0].y - 0.0).abs() < 1e-6);
+
+        let after_remove = upsert_pin(td, task_id, p1_moved, true).unwrap();
+        assert!(after_remove.is_empty());
+    }
+
+    #[test]
+    fn figma_manifest_emits_shared_screen_group_note_once_per_group() {
+        let tmp = tempfile::tempdir().unwrap();
+        let td = tmp.path();
+        let task_id = "feat-manifest-group-note";
+        std::fs::create_dir_all(td.join(task_id).join("screens").join("scr-1")).unwrap();
+        std::fs::create_dir_all(td.join(task_id).join("screens").join("scr-2")).unwrap();
+
+        let task = json!({
+            "id": task_id,
+            "title": "Quản lý nhân sự",
+            "screenGroupNotes": {
+                "quản lý nhân sự": "Filter giữ nguyên khi đổi tab"
+            },
+            "screens": [
+                {
+                    "id": "scr-1",
+                    "screenName": "Quản lý nhân sự",
+                    "frameRole": "screen",
+                    "stateLabel": "Mặc định",
+                    "notes": "Ghi chú riêng 1"
+                },
+                {
+                    "id": "scr-2",
+                    "screenName": "Quản lý nhân sự",
+                    "frameRole": "state",
+                    "stateLabel": "Trống",
+                    "notes": "Ghi chú riêng 2"
+                }
+            ]
+        });
+
+        let (manifest, _) = format_figma_manifest(td, &task, 4000);
+        assert_eq!(
+            manifest.matches("Ghi chú chung màn hình: Filter giữ nguyên khi đổi tab").count(),
+            1,
+            "{manifest}"
+        );
+        assert!(manifest.contains("Ghi chú riêng 1"), "{manifest}");
+        assert!(manifest.contains("Ghi chú riêng 2"), "{manifest}");
     }
 }

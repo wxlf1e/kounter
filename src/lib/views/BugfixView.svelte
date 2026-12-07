@@ -5,6 +5,7 @@
     CheckCircle2,
     ChevronDown,
     ChevronRight,
+    Flame,
     GitCommitHorizontal,
     ImagePlus,
     ListChecks,
@@ -14,9 +15,12 @@
     Play,
     Plus,
     RefreshCw,
+    RotateCcw,
     Search,
     ShieldAlert,
+    ShieldCheck,
     Trash2,
+    Wrench,
     X,
     Zap,
   } from '@lucide/svelte';
@@ -100,6 +104,15 @@
   let parsingPreview = $state(false);
   let addingBugs = $state(false);
   let strategy = $state<BugBatchStrategy>('fast');
+  let warmSessionEnabled = $state(true);
+  let autoHealEnabled = $state(true);
+  let resettingWarmSession = $state(false);
+  let invariantsOpen = $state(false);
+  let deletingInvariantId = $state('');
+
+  const warmTurns = $derived(workspace?.warmSessionTurns ?? 0);
+  const hasWarmSession = $derived(Boolean(workspace?.warmConversationId));
+  const invariants = $derived(workspace?.invariants ?? []);
 
   // Detail drafts (unified description + network snippet + category)
   let editDescription = $state('');
@@ -127,6 +140,9 @@
   let runningTrace = $state(false);
 
   onDestroy(() => {
+    if (activeEditorBugId) {
+      void flushPendingEditsForBug(activeEditorBugId);
+    }
     if (parseTimer) clearTimeout(parseTimer);
     if (descSaveTimer) clearTimeout(descSaveTimer);
     if (networkSaveTimer) clearTimeout(networkSaveTimer);
@@ -786,6 +802,7 @@
         {
           method: 'POST',
           body: {
+            warmSession: warmSessionEnabled,
             model: (task.model || '').trim(),
             autoApprove: !!task.autoApprove,
           },
@@ -799,6 +816,56 @@
       toasts.error(errMessage(err), { title: 'Không thể soi FE hay BE' });
     } finally {
       runningTrace = false;
+    }
+  }
+
+  async function deleteInvariant(invId: string): Promise<void> {
+    if (deletingInvariantId || isBusy) return;
+    deletingInvariantId = invId;
+    try {
+      const res = await api<{ ok: boolean; workspace: BugfixWorkspace }>(
+        `/api/tasks/${encodeURIComponent(task.id)}/bugfix/invariants/${encodeURIComponent(invId)}`,
+        { method: 'DELETE', body: {} },
+      );
+      workspace = res.workspace;
+      if ((res.workspace.invariants ?? []).length === 0) {
+        invariantsOpen = false;
+      }
+      toasts.success('Đã xóa quy tắc chống tái lỗi.');
+    } catch (err) {
+      toasts.error(errMessage(err), { title: 'Xóa quy tắc' });
+    } finally {
+      deletingInvariantId = '';
+    }
+  }
+
+  async function resetWarmSession(): Promise<void> {
+    if (resettingWarmSession || isBusy) return;
+    resettingWarmSession = true;
+    try {
+      const res = await api<{ ok: boolean; workspace: BugfixWorkspace }>(
+        `/api/tasks/${encodeURIComponent(task.id)}/bugfix/session/reset`,
+        { method: 'POST', body: {} },
+      );
+      workspace = res.workspace;
+      toasts.success('Đã làm mới phiên AI cho Fix Bug.');
+    } catch (err) {
+      toasts.error(errMessage(err), { title: 'Làm mới phiên ấm' });
+    } finally {
+      resettingWarmSession = false;
+    }
+  }
+
+  async function fixTypeErrorsForBug(bug: BugItem): Promise<void> {
+    if (isBusy || !bug.typeCheck || bug.typeCheck.ok) return;
+    const errors = bug.typeCheck.relevantErrors ?? [];
+    if (errors.length === 0) return;
+    const note = `Vá nhanh ${errors.length} lỗi TypeScript sau lần sửa vừa rồi:\n${errors.slice(0, 8).join('\n')}`;
+    try {
+      await submitBugFail(bug.id, note, []);
+      await runFixForBugs([bug.id], 'fast');
+    } catch (err) {
+      toasts.error(errMessage(err), { title: 'Vá lỗi TypeScript' });
     }
   }
 
@@ -818,7 +885,11 @@
       const mode = strat === 'plan-only' ? 'plan' : 'accept-edits';
       const targetBugs = bugs.filter((b) => validIds.includes(b.id));
       const effort = chooseBugfixEffort(targetBugs, strat, task.effort);
-      const resetConversation = shouldResetConversationForFix(targetBugs);
+      const resetConversation = shouldResetConversationForFix(targetBugs, {
+        warmSession: warmSessionEnabled,
+        warmTurns,
+        maxWarmTurns: 6,
+      });
 
       agent.set(
         task.id,
@@ -833,6 +904,8 @@
           strategy: strat,
           mode,
           effort,
+          warmSession: warmSessionEnabled,
+          autoHeal: autoHealEnabled,
           resetConversation,
           model: (task.model || '').trim(),
           autoApprove: !!task.autoApprove,
@@ -1024,6 +1097,108 @@
       >
         <RefreshCw size={12} class={rebuildingGraph || loading ? 'animate-spin' : ''} />
       </button>
+
+      <!-- Warm ACP Session Pill -->
+      <div class="inline-flex h-6.5 items-center overflow-hidden rounded-[5px] border border-line bg-surface">
+        <button
+          type="button"
+          onclick={() => (warmSessionEnabled = !warmSessionEnabled)}
+          title={warmSessionEnabled
+            ? 'Đang giữ ngữ cảnh Fix Bug qua tối đa 6 lượt trong cùng feature (bấm để tắt)'
+            : 'Mỗi lượt chạy 1 phiên trắng hoàn toàn (bấm để bật Phiên ấm)'}
+          class={cx(
+            'inline-flex h-full items-center gap-1 px-2 text-[11px] font-medium transition-colors',
+            warmSessionEnabled ? 'bg-surface-2 text-fg-strong' : 'text-muted hover:text-fg-strong',
+          )}
+        >
+          <Flame size={11} class={warmSessionEnabled ? 'text-warning' : 'text-muted'} />
+          <span>Phiên ấm ({Math.min(warmTurns, 6)}/6)</span>
+        </button>
+        {#if hasWarmSession || warmTurns > 0}
+          <button
+            type="button"
+            disabled={resettingWarmSession || isBusy}
+            onclick={() => void resetWarmSession()}
+            title="Làm mới phiên Fix Bug (xóa cache ngữ cảnh tích lũy)"
+            aria-label="Làm mới phiên Fix Bug"
+            class="flex h-full items-center border-l border-line px-1.5 text-muted transition-colors hover:bg-surface-2 hover:text-fg-strong disabled:opacity-45"
+          >
+            <RotateCcw size={11} class={resettingWarmSession ? 'animate-spin' : ''} />
+          </button>
+        {/if}
+      </div>
+
+      <!-- Auto-Heal TypeScript/Angular Pill -->
+      <button
+        type="button"
+        onclick={() => (autoHealEnabled = !autoHealEnabled)}
+        title={autoHealEnabled
+          ? 'Tự động vá 1 nhịp ngay khi tsc / Angular template check báo lỗi (bấm để tắt)'
+          : 'Chỉ báo lỗi TS sau khi sửa để bạn tự bấm vá (bấm để bật Tự vá TS)'}
+        class={cx(
+          'inline-flex h-6.5 items-center gap-1 rounded-[5px] border border-line px-2 text-[11px] font-medium transition-colors',
+          autoHealEnabled ? 'bg-surface-2 text-fg-strong' : 'bg-surface text-muted hover:text-fg-strong',
+        )}
+      >
+        <Wrench size={11} class={autoHealEnabled ? 'text-success' : 'text-muted'} />
+        <span>Tự vá TS</span>
+      </button>
+
+      <!-- Learned Regression Invariants Popover -->
+      {#if invariants.length > 0}
+        <div class="relative">
+          <button
+            type="button"
+            onclick={() => (invariantsOpen = !invariantsOpen)}
+            title="Các quy tắc chống tái diễn lỗi đã tự học từ những bug trước"
+            class={cx(
+              'inline-flex h-6.5 items-center gap-1 rounded-[5px] border border-line px-2 text-[11px] font-medium transition-colors',
+              invariantsOpen ? 'bg-surface-2 text-fg-strong' : 'bg-surface text-muted hover:text-fg-strong',
+            )}
+          >
+            <ShieldCheck size={11} class="text-success" />
+            <span>Quy tắc ({invariants.length})</span>
+          </button>
+
+          {#if invariantsOpen}
+            <div class="absolute top-8 left-0 z-30 flex w-[340px] max-w-[90vw] flex-col gap-2 rounded-[6px] border border-line-strong bg-bg p-2.5 shadow-lg">
+              <div class="flex items-center justify-between gap-2 border-b border-line pb-1.5">
+                <span class="text-[11px] font-semibold text-fg-strong">
+                  Quy tắc chống tái lỗi ({invariants.length})
+                </span>
+                <button
+                  type="button"
+                  onclick={() => (invariantsOpen = false)}
+                  aria-label="Đóng danh sách quy tắc"
+                  class="flex size-5 items-center justify-center rounded-[4px] text-muted hover:bg-surface-2 hover:text-fg-strong"
+                >
+                  <X size={11} />
+                </button>
+              </div>
+              <ul class="max-h-60 space-y-1.5 overflow-y-auto pr-0.5">
+                {#each invariants as inv (inv.id)}
+                  <li class="flex items-start justify-between gap-2 rounded-[4px] border border-line bg-surface px-2 py-1.5">
+                    <div class="min-w-0 flex-1">
+                      <span class="font-mono text-[10px] font-semibold text-accent">{inv.bugId}</span>
+                      <p class="mt-0.5 text-[11px] leading-snug text-fg">{inv.rule}</p>
+                    </div>
+                    <button
+                      type="button"
+                      disabled={deletingInvariantId === inv.id || isBusy}
+                      onclick={() => void deleteInvariant(inv.id)}
+                      title={`Xóa quy tắc của ${inv.bugId}`}
+                      aria-label={`Xóa quy tắc của ${inv.bugId}`}
+                      class="mt-0.5 flex size-5 shrink-0 items-center justify-center rounded-[4px] text-muted hover:bg-danger-soft hover:text-danger disabled:opacity-45"
+                    >
+                      <Trash2 size={11} />
+                    </button>
+                  </li>
+                {/each}
+              </ul>
+            </div>
+          {/if}
+        </div>
+      {/if}
     </div>
 
     {#if doneBugs.length > 0}
@@ -1531,9 +1706,17 @@
               <BugFixBriefCard
                 bug={selectedBug}
                 busy={isBusy}
+                typeCheck={selectedBug.typeCheck ?? null}
+                isRunning={isBusy}
                 onMarkDone={() => void updateBugStatus(selectedBug.id, 'done')}
                 onSubmitFail={(note, images) => submitBugFail(selectedBug.id, note, images)}
                 onRefix={() => void runFixForBugs([selectedBug.id])}
+                onFixTypeErrors={() => void fixTypeErrorsForBug(selectedBug)}
+                onOpenFile={(f, line) => ui.openCodeFile(f, line)}
+                onCommitBug={() => {
+                  checkedBugIds = [selectedBug.id];
+                  commitDialogOpen = true;
+                }}
               />
             {/if}
 

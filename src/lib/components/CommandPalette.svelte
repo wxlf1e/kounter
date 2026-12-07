@@ -8,7 +8,6 @@
     Code,
     Code2,
     CornerDownLeft,
-    FileJson,
     FileText,
     GitBranch,
     Workflow,
@@ -28,7 +27,7 @@
     Terminal,
     Trash2,
   } from '@lucide/svelte';
-  import { copyAntigravityContext, importNewBundle, openAnnotator, packVdi, runCode, runPlan } from '../commands';
+  import { copyAntigravityContext, openAnnotator, packVdi, runCode, runPlan } from '../commands';
   import { gitStore } from '../stores/git.svelte';
   import { tasks } from '../stores/tasks.svelte';
   import { ui } from '../stores/ui.svelte';
@@ -111,7 +110,6 @@
       keywords: 'new feature tao moi',
       run: () => tasks.create(q || 'New Feature'),
     });
-    list.push({ id: 'import', group: 'Lệnh', label: 'Import màn hình Figma (.json)', icon: FileJson, keywords: 'bundle figma', run: importNewBundle });
 
     if (gitStore.isGitRepo) {
       list.push({
@@ -229,9 +227,9 @@
       label: 'Cấu hình Repo đích / Effort / Model / Auto-approve',
       icon: SlidersHorizontal,
       keywords: 'repo effort model auto approve config cau hinh',
-      run: () => ui.openSettings('workspace'),
+      run: () => ui.openSettings('permissions'),
     });
-    list.push({ id: 'settings', group: 'Giao diện', label: 'Cài đặt', hint: `${modKey},`, icon: Settings, run: () => ui.openSettings('appearance') });
+    list.push({ id: 'settings', group: 'Giao diện', label: 'Cài đặt', hint: `${modKey},`, icon: Settings, run: () => ui.openSettings('agent') });
     return list;
   });
 

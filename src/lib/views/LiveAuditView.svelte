@@ -1,29 +1,27 @@
 <script lang="ts">
   import {
+    AlertTriangle,
     Camera,
     CheckCircle2,
     ChevronDown,
     ChevronRight,
     ClipboardCopy,
-    Columns2,
+    Copy,
     Ellipsis,
     Eye,
-    Flame,
     Globe,
     Layers,
     MessageSquare,
     RefreshCw,
-    SlidersHorizontal,
     Upload,
     Wrench,
   } from '@lucide/svelte';
   import { api, taskFileUrl } from '../api';
   import {
     buildFeatureFrameTree,
-    computeCanvasPixelDiff,
     effectiveFrameRole,
-    type PixelDiffResult,
   } from '../frameTree';
+  import { buildProofIndex, detectSharedComponent, formatCssFixSnippet } from '../liveProof';
   import { copyText } from '../native';
   import { tasks } from '../stores/tasks.svelte';
   import { toasts } from '../stores/toasts.svelte';
@@ -38,6 +36,8 @@
     Task,
   } from '../types';
   import { cx, errMessage, isImeComposing } from '../utils';
+  import LiveElementCrop from '../components/LiveElementCrop.svelte';
+  import LiveVisualProof from '../components/LiveVisualProof.svelte';
   import Button from '../components/ui/Button.svelte';
   import ErrorBanner from '../components/ui/ErrorBanner.svelte';
   import Input from '../components/ui/Input.svelte';
@@ -45,19 +45,27 @@
 
   let { task }: { task: Task } = $props();
 
-  type ImageMode = 'split' | 'side' | 'diff';
   type DimFilter = 'all' | 'typography' | 'spacing' | 'surface' | 'shadow' | 'text' | 'missing';
 
   const REMOTE_DEBUG_URL = 'chrome://inspect/#remote-debugging';
   const CLUSTER_KEY = '__cluster__';
+  const HEADLESS_STORAGE_KEY = 'kounter.live.headlessOnly';
+
+  function readSavedHeadlessMode(): boolean {
+    try {
+      return typeof localStorage !== 'undefined' && localStorage.getItem(HEADLESS_STORAGE_KEY) === '1';
+    } catch {
+      return false;
+    }
+  }
 
   let activeTabKey = $state('');
   let autoMatchedScreenId = $state('');
   let dimFilter = $state<DimFilter>('all');
 
-  let showImageCompare = $state(false);
-  let imageMode = $state<ImageMode>('split');
-  let splitPct = $state(50);
+  let showImageCompare = $state(true);
+  let selectedCheckId = $state('');
+  let headlessMode = $state(readSavedHeadlessMode());
   let showMoreMenu = $state(false);
   let showChromeGuide = $state(false);
   let showOkChecks = $state(false);
@@ -77,15 +85,16 @@
   let uploadingImage = $state(false);
   let sendingAiFix = $state(false);
   let captureError = $state('');
+  let lastFailedAction = $state<'open-tab' | 'cluster' | 'url' | null>(null);
 
   let auditByKey = $state<Record<string, LiveAuditReport>>({});
   let auditStampByScreen = $state<Record<string, string>>({});
   let checkedByKey = $state<Record<string, Record<string, boolean>>>({});
+  let lastBatchResults = $state<BatchCaptureResultItem[]>([]);
+  let coverageOpen = $state(true);
+  let lastTaskId = $state('');
   let auditLoading = $state(false);
 
-  let diffLoading = $state(false);
-  let diffResult = $state<PixelDiffResult | null>(null);
-  let lastDiffKey = '';
   let fileInputEl = $state<HTMLInputElement | null>(null);
 
   const allScreens = $derived<Screen[]>(task.screens ?? []);
@@ -93,6 +102,10 @@
 
   // Primary screens rendered as top-level result tabs
   const primaryScreens = $derived<Screen[]>(tree.screens.map((b) => b.screen));
+
+  const allAuditableFrames = $derived<Screen[]>(
+    allScreens.filter((s) => effectiveFrameRole(s) !== 'reference'),
+  );
 
   // Primary screens that have a route/URL for 1-click background cluster scan
   const primaryRouteScreens = $derived<Screen[]>(
@@ -176,6 +189,8 @@
     (currentAudit?.checks ?? []).filter((c) => c.status === 'ok'),
   );
 
+  const proofIndex = $derived(buildProofIndex(currentAudit?.checks ?? []));
+
   const activeCheckedMap = $derived<Record<string, boolean>>(
     currentAuditKey ? checkedByKey[currentAuditKey] ?? {} : {},
   );
@@ -239,7 +254,7 @@
 
   function defaultOrigin(): string {
     if (chromeStatus?.devServerUrl) return chromeStatus.devServerUrl;
-    return 'https://localhost:4200';
+    return 'http://localhost:4200';
   }
 
   function buildDefaultUrl(scr: Screen): string {
@@ -274,6 +289,10 @@
     checkedByKey = { ...checkedByKey, [key]: nextMap };
     if (issues.length === 0 && report.okCount > 0) {
       showOkChecks = true;
+    }
+    if (key === currentAuditKey) {
+      const oks = (report.checks ?? []).filter((c) => c.status === 'ok');
+      selectedCheckId = issues[0]?.id ?? oks[0]?.id ?? '';
     }
   }
 
@@ -342,7 +361,7 @@
       const startUrl = liveUrl.trim() || `${defaultOrigin()}/`;
       await api('/api/live-chrome/launch', {
         method: 'POST',
-        body: { url: startUrl },
+        body: { url: startUrl, forceKounterProfile: true },
       });
       await refreshChromeStatus(false);
       showMoreMenu = false;
@@ -357,7 +376,20 @@
 
   // Initialize tab selection & probe Chrome when mounted / task changes
   $effect(() => {
-    void task.id;
+    if (task.id !== lastTaskId) {
+      lastTaskId = task.id;
+      auditByKey = {};
+      auditStampByScreen = {};
+      checkedByKey = {};
+      activeTabKey = '';
+      selectedCheckId = '';
+      autoMatchedScreenId = '';
+      extraNote = '';
+      lastBatchResults = [];
+      coverageOpen = true;
+      captureError = '';
+      lastFailedAction = null;
+    }
     const requested = ui.liveInitialScreenId;
     if (requested && allScreens.some((s) => s.id === requested)) {
       activeTabKey = requested;
@@ -380,6 +412,9 @@
     liveUrl = buildDefaultUrl(activeScreen);
     captureSelector = activeScreen.captureSelector ?? '';
     dimFilter = 'all';
+    const rep = auditByKey[activeScreen.id];
+    const chks = rep?.checks ?? [];
+    selectedCheckId = chks.find((c) => c.status !== 'ok')?.id ?? chks[0]?.id ?? '';
   });
 
   // Load saved per-screen audit report automatically whenever user clicks any screen tab
@@ -397,34 +432,6 @@
     void loadScreenAudit(sid, stamp);
   });
 
-  // Only compute Canvas Pixel Heatmap when the user explicitly toggles `👁 Ảnh` -> `Heatmap`
-  $effect(() => {
-    if (!showImageCompare || imageMode !== 'diff' || !refUrl || !liveImgUrl) return;
-    const sid = activeScreen?.id || '';
-    if (!sid) return;
-    const key = `${sid}|${refUrl}|${liveImgUrl}`;
-    if (key === lastDiffKey && diffResult) return;
-    lastDiffKey = key;
-
-    const rUrl = refUrl;
-    const lUrl = liveImgUrl;
-    let cancelled = false;
-    diffLoading = true;
-    computeCanvasPixelDiff(rUrl, lUrl)
-      .then((res) => {
-        if (!cancelled) diffResult = res;
-      })
-      .catch(() => {
-        if (!cancelled) diffResult = null;
-      })
-      .finally(() => {
-        if (!cancelled) diffLoading = false;
-      });
-    return () => {
-      cancelled = true;
-    };
-  });
-
   // Global Cmd+V paste listener
   $effect(() => {
     function onPaste(ev: ClipboardEvent): void {
@@ -437,6 +444,10 @@
           const blob = item.getAsFile();
           if (blob) {
             ev.preventDefault();
+            if (!activeScreen) {
+              toasts.show('Hãy chọn 1 màn hình cụ thể trước khi dán ảnh đối chiếu.', 'neutral', 3000, { category: 'figma' });
+              return;
+            }
             void uploadBlobAsLivePreview(blob);
             return;
           }
@@ -448,7 +459,11 @@
   });
 
   async function uploadBlobAsLivePreview(blob: Blob): Promise<void> {
-    if (!activeScreen || uploadingImage) return;
+    if (uploadingImage) return;
+    if (!activeScreen) {
+      toasts.show('Hãy chọn 1 màn hình cụ thể (không phải tab Cả cụm) để gắn ảnh.', 'neutral', 3000, { category: 'figma' });
+      return;
+    }
     uploadingImage = true;
     captureError = '';
     try {
@@ -463,6 +478,12 @@
         body: { screenId: activeScreen.id, imageBase64: dataUrl },
       });
       if (res.task) tasks.upsert(res.task);
+      const nextAuditMap = { ...auditByKey };
+      delete nextAuditMap[activeScreen.id];
+      auditByKey = nextAuditMap;
+      const nextStampMap = { ...auditStampByScreen };
+      delete nextStampMap[activeScreen.id];
+      auditStampByScreen = nextStampMap;
       showImageCompare = true;
       toasts.success(`Đã gắn ảnh đối chiếu cho "${activeScreen.name}"!`, { category: 'figma' });
     } catch (err) {
@@ -483,11 +504,16 @@
   async function scanOpenTab(autoMatch = true): Promise<void> {
     if (scanningActive) return;
     if (!chromeStatus?.running) {
+      await refreshChromeStatus(false);
+    }
+    if (!chromeStatus?.running) {
+      lastFailedAction = 'open-tab';
       showChromeGuide = true;
       return;
     }
     scanningActive = true;
     captureError = '';
+    lastFailedAction = null;
     try {
       const res = await api<{
         ok: boolean;
@@ -519,6 +545,7 @@
       dimFilter = 'all';
       if (res.auditReport && !res.auditReport.available && res.auditReport.error) {
         captureError = res.auditReport.error;
+        lastFailedAction = 'open-tab';
         toasts.error(res.auditReport.error, { category: 'figma', title: 'Soi Live CSS' });
         return;
       }
@@ -541,6 +568,7 @@
       }
     } catch (err) {
       captureError = errMessage(err);
+      lastFailedAction = 'open-tab';
       toasts.error(captureError, { category: 'figma' });
     } finally {
       scanningActive = false;
@@ -549,17 +577,25 @@
 
   async function scanCluster(): Promise<void> {
     if (scanningCluster) return;
-    if (!chromeStatus?.running) {
+    if (!headlessMode && !chromeStatus?.running) {
+      await refreshChromeStatus(false);
+    }
+    if (!headlessMode && !chromeStatus?.running) {
+      lastFailedAction = 'cluster';
       showChromeGuide = true;
       return;
     }
     scanningCluster = true;
     captureError = '';
+    lastFailedAction = null;
+    const plannedCount = allAuditableFrames.length > 0 ? allAuditableFrames.length : primaryRouteScreens.length;
     toasts.show(
-      `Đang soi ngầm ${primaryRouteScreens.length} màn chính trên tab nền (không làm gián đoạn Chrome)…`,
+      headlessMode
+        ? `Đang chạy Chrome Headless ngầm soi toàn bộ ${plannedCount} case Figma (tự ép rỗng / lỗi / loading / mở component)…`
+        : `Đang soi ngầm toàn bộ ${plannedCount} case Figma trên tab nền (tự ép rỗng / lỗi / loading / click mở component)…`,
       'neutral',
-      4200,
-      { category: 'figma', title: 'Soi ngầm cả cụm' },
+      4500,
+      { category: 'figma', title: 'Soi ngầm mọi case' },
     );
     try {
       const baseOrigin = defaultOrigin();
@@ -574,11 +610,15 @@
         method: 'POST',
         body: {
           baseOrigin,
-          primaryOnly: true,
+          primaryOnly: false,
+          includeAllCases: true,
+          headlessOnly: headlessMode,
           waitMs: 1800,
         },
       });
       if (res.task) tasks.upsert(res.task);
+      lastBatchResults = res.results ?? [];
+      coverageOpen = true;
       // Clear cached screen stamps so clicking any screen tab immediately pulls its fresh audit
       auditStampByScreen = {};
       if (res.clusterAudit?.available) {
@@ -592,13 +632,15 @@
         const reason =
           res.clusterAudit?.error ||
           failed[0]?.error ||
-          'Không soi được màn nào — kiểm tra app localhost (http/https) đã đăng nhập chưa.';
+          'Không soi được case nào — kiểm tra app localhost (http/https) đã đăng nhập chưa.';
         captureError = reason;
-        toasts.error(reason, { category: 'figma', title: 'Soi ngầm cả cụm' });
+        lastFailedAction = 'cluster';
+        toasts.error(reason, { category: 'figma', title: 'Soi ngầm mọi case' });
         return;
       }
-      if (failed.length > 0) {
-        captureError = `${failed.length} màn lỗi: ${failed[0].error || 'Không chụp được'}`;
+      const manualOrSkipped = failed.length;
+      if (manualOrSkipped > 0) {
+        captureError = `${manualOrSkipped} case chưa chạy tự động (${failed[0].error || 'cần mở tay hoặc thiếu Route'}). Xem danh sách Độ phủ Case bên dưới.`;
       }
       const dedup = res.clusterAudit?.dedupSavedCount ?? 0;
       const dedupTxt = dedup > 0 ? ` (đã gộp ${dedup} lỗi trùng)` : '';
@@ -608,12 +650,13 @@
           ? `Spec CSS ${res.clusterAudit.specScorePct.toFixed(0)}% · `
           : '';
       toasts.success(
-        `Soi ngầm xong ${res.capturedCount}/${res.totalRequested} màn: ${scoreTxt}${cssErrs} lỗi CSS${dedupTxt}`,
-        { category: 'figma', title: 'Soi ngầm cả cụm' },
+        `Soi ngầm xong ${res.capturedCount}/${res.totalRequested} case: ${scoreTxt}${cssErrs} lỗi CSS${dedupTxt}`,
+        { category: 'figma', title: 'Soi ngầm mọi case' },
       );
     } catch (err) {
       captureError = errMessage(err);
-      toasts.error(captureError, { category: 'figma', title: 'Soi ngầm cả cụm' });
+      lastFailedAction = 'cluster';
+      toasts.error(captureError, { category: 'figma', title: 'Soi ngầm mọi case' });
     } finally {
       scanningCluster = false;
     }
@@ -630,11 +673,16 @@
   }
 
   async function captureLiveByUrl(): Promise<void> {
-    if (!activeScreen || capturingUrl) return;
+    if (capturingUrl) return;
+    if (!activeScreen) {
+      toasts.show('Hãy chọn 1 màn hình cụ thể trước khi Soi URL thủ công.', 'neutral', 3000, { category: 'figma' });
+      return;
+    }
     const cleanUrl = liveUrl.trim();
     if (!cleanUrl) return;
     capturingUrl = true;
     captureError = '';
+    lastFailedAction = null;
     try {
       const res = await api<{
         ok: boolean;
@@ -646,6 +694,7 @@
           screenId: activeScreen.id,
           url: cleanUrl,
           selector: captureSelector.trim(),
+          headlessOnly: headlessMode,
           waitMs: 1800,
         },
       });
@@ -659,26 +708,96 @@
       showMoreMenu = false;
       if (res.auditReport && !res.auditReport.available && res.auditReport.error) {
         captureError = res.auditReport.error;
+        lastFailedAction = 'url';
         toasts.error(res.auditReport.error, { category: 'figma' });
         return;
       }
       toasts.success(`Đã soi ngầm "${activeScreen.name}"!`, { category: 'figma' });
     } catch (err) {
       captureError = errMessage(err);
+      lastFailedAction = 'url';
       toasts.error(captureError, { category: 'figma' });
     } finally {
       capturingUrl = false;
     }
   }
 
+  function retryLastFailed(): void {
+    if (lastFailedAction === 'cluster') void scanCluster();
+    else if (lastFailedAction === 'url') void captureLiveByUrl();
+    else void scanOpenTab(true);
+  }
+
+  async function copyCssFix(check: LiveAuditCheck): Promise<void> {
+    const snippet = formatCssFixSnippet(check);
+    if (!snippet) {
+      toasts.show('Mục này chưa có thuộc tính CSS cần sửa tự động.', 'neutral', 2400);
+      return;
+    }
+    await copyText(snippet);
+    toasts.success('Đã copy đoạn CSS chuẩn Figma!', { category: 'figma', title: 'Copy CSS sửa' });
+  }
+
+  async function fixSingleIssue(check: LiveAuditCheck): Promise<void> {
+    if (sendingAiFix) return;
+    const ownerId =
+      !isClusterView && activeScreen
+        ? activeScreen.id
+        : check.screenIds?.[0] ?? activeScreen?.id ?? '';
+    if (!ownerId) return;
+    sendingAiFix = true;
+    try {
+      const line = formatIssueLine(check);
+      const fixCss = formatCssFixSnippet(check);
+      const feedbackNote = fixCss
+        ? `User selected 1 confirmed Figma CSS Spec discrepancy (FIX TO 100% FIGMA):\n${line}\n\nTarget CSS:\n${fixCss}`
+        : `User selected 1 confirmed Figma CSS Spec discrepancy (FIX TO 100% FIGMA):\n${line}`;
+      const ok = await tasks.runVisualParityFix({
+        screenId: ownerId,
+        feedbackNote,
+      });
+      if (ok) {
+        toasts.success(`Đã gửi lỗi "${check.label}" cho Antigravity sửa ngay!`, {
+          category: 'antigravity',
+          title: 'Fix riêng 1 lỗi',
+        });
+      }
+    } finally {
+      sendingAiFix = false;
+    }
+  }
+
+  function toggleHeadlessMode(): void {
+    headlessMode = !headlessMode;
+    try {
+      if (typeof localStorage !== 'undefined') {
+        localStorage.setItem(HEADLESS_STORAGE_KEY, headlessMode ? '1' : '0');
+      }
+    } catch {
+      // ignore storage failure
+    }
+  }
+
+  function focusCheck(checkId: string): void {
+    selectedCheckId = checkId;
+    if (!isClusterView && canShowImage) {
+      showImageCompare = true;
+    }
+  }
+
   function selectTab(key: string): void {
     activeTabKey = key;
     dimFilter = 'all';
+    const rep = auditByKey[key];
+    const chks = rep?.checks ?? [];
+    selectedCheckId = chks.find((c) => c.status !== 'ok')?.id ?? chks[0]?.id ?? '';
     if (key === CLUSTER_KEY) {
       showImageCompare = false;
       if (!auditByKey[CLUSTER_KEY]) {
         void loadClusterAudit(false);
       }
+    } else if (auditByKey[key]?.available && activeScreen) {
+      showImageCompare = true;
     }
   }
 
@@ -743,7 +862,11 @@
 
   function formatIssueLine(item: LiveAuditCheck): string {
     const sel = item.selector ? ` (${item.selector})` : '';
-    return `- [${categoryTag(item.category)}] ${item.label}${sel}: ${item.detail}`;
+    const shared = detectSharedComponent(item);
+    const sharedNote = shared
+      ? ` [Cảnh báo component chung: ${shared.source} — cẩn thận tránh sửa global ảnh hưởng màn khác]`
+      : '';
+    return `- [${categoryTag(item.category)}] ${item.label}${sel}: ${item.detail}${sharedNote}`;
   }
 
   function buildFixPayload(): {
@@ -873,6 +996,42 @@
   const canSendFix = $derived(
     selectedCount > 0 || Boolean(extraNote.trim()) || Boolean(currentAudit?.available || activeScreen?.hasLivePreview),
   );
+
+  function coverageStatusText(r: BatchCaptureResultItem): string {
+    if (r.ok) {
+      return typeof r.specScorePct === 'number' ? `${r.specScorePct.toFixed(0)}%` : 'Đã soi';
+    }
+    if (r.status === 'needs_manual') return 'Cần mở tay';
+    if (r.status === 'skipped_no_route') return 'Thiếu Route';
+    return 'Lỗi';
+  }
+
+  function coverageStatusCls(r: BatchCaptureResultItem): string {
+    if (r.ok) {
+      if (typeof r.specScorePct === 'number' && r.specScorePct < 80) return 'text-danger';
+      if (typeof r.specScorePct === 'number' && r.specScorePct < 95) return 'text-warning';
+      return 'text-success';
+    }
+    if (r.status === 'needs_manual' || r.status === 'skipped_no_route') return 'text-warning';
+    return 'text-danger';
+  }
+
+  function toneForCheck(chk: LiveAuditCheck): 'error' | 'missing' | 'ok' {
+    if (chk.status === 'ok') return 'ok';
+    if (chk.status === 'missing') return 'missing';
+    return 'error';
+  }
+
+  function resolveCheckFigmaImage(item: LiveAuditCheck): string {
+    if (!isClusterView) {
+      return refUrl;
+    }
+    const ownerId = item.screenIds?.[0] ?? '';
+    if (!ownerId) return '';
+    const ownerScreen = allScreens.find((s) => s.id === ownerId);
+    if (!ownerScreen || !ownerScreen.hasReferencePng) return '';
+    return taskFileUrl(task.id, `screens/${ownerScreen.id}/reference.png`, ownerScreen.updatedAt || task.updatedAt);
+  }
 </script>
 
 <div class="flex h-full min-h-0 flex-col overflow-hidden bg-bg">
@@ -900,6 +1059,21 @@
       >
         <Globe size={11.5} class={chromeStatus?.running ? 'text-success' : 'text-warning'} aria-hidden="true" />
         <span>{chromeShortLabel()}</span>
+      </button>
+
+      <button
+        type="button"
+        onclick={toggleHeadlessMode}
+        title="Bật/tắt chạy Chrome Headless ngầm hoàn toàn (dùng profile đăng nhập Kounter, không mở cửa sổ Chrome)"
+        class={cx(
+          'inline-flex h-7 shrink-0 items-center gap-1 rounded-md border px-2 text-[11px] font-medium transition-colors',
+          headlessMode
+            ? 'border-accent/55 bg-accent-soft text-fg-strong'
+            : 'border-line bg-surface text-muted hover:border-line-strong hover:text-fg-strong',
+        )}
+      >
+        <span class={cx('size-1.5 rounded-full', headlessMode ? 'bg-accent' : 'bg-muted/50')}></span>
+        <span>Headless</span>
       </button>
 
       {#if activeScreen && !isClusterView}
@@ -940,9 +1114,9 @@
           icon={Layers}
           loading={scanningCluster}
           onclick={scanCluster}
-          title="Soi ngầm toàn bộ màn chính qua tab nền"
+          title="Soi ngầm tất cả màn chính, Empty/Error/Loading và Component có trigger click qua tab nền"
         >
-          {scanningCluster ? 'Đang soi…' : `Cả cụm (${primaryRouteScreens.length})`}
+          {scanningCluster ? 'Đang soi…' : `Tất cả case (${allAuditableFrames.length})`}
         </Button>
       {/if}
 
@@ -974,8 +1148,17 @@
     </div>
   </header>
 
-  <!-- 1-Line Chrome Setup Strip (only when disconnected or toggled) -->
-  {#if (chromeStatus && !chromeStatus.running) || (showChromeGuide && chromeStatus?.source !== 'main-chrome')}
+  <!-- 1-Line Chrome / Headless Login Strip -->
+  {#if headlessMode && chromeStatus && !chromeStatus.hasHeadlessProfile && chromeStatus.source !== 'kounter-chrome'}
+    <div class="flex shrink-0 flex-wrap items-center justify-between gap-2 border-b border-info/35 bg-surface/65 px-3.5 py-1.5 text-[11px]">
+      <p class="min-w-0 flex-1 text-fg">
+        Chế độ <strong class="font-medium">Chrome Headless</strong> đã bật. Nếu trang web cần đăng nhập Viettel OA, bấm <strong class="font-medium">Đăng nhập 1 lần</strong> để lưu phiên vào profile riêng của Kounter (từ sau chạy ngầm 100%).
+      </p>
+      <Button size="xs" variant="primary" icon={Globe} loading={launchingChrome} onclick={launchKounterChrome}>
+        Đăng nhập 1 lần
+      </Button>
+    </div>
+  {:else if (!headlessMode && chromeStatus && !chromeStatus.running) || (showChromeGuide && chromeStatus?.source !== 'main-chrome')}
     <div class="flex shrink-0 flex-wrap items-center justify-between gap-2 border-b border-warning/35 bg-warning-soft/35 px-3.5 py-1.5 text-[11px]">
       <p class="min-w-0 flex-1 text-fg">
         Chưa nối Chrome: copy link <code class="rounded-[4px] bg-bg px-1.5 py-0.5 font-mono text-[10.5px] text-fg-strong">{REMOTE_DEBUG_URL}</code> dán vào thanh địa chỉ Chrome để bật kết nối, hoặc dùng nút <strong class="font-medium">Chrome riêng</strong>.
@@ -1019,10 +1202,10 @@
             aria-label="CSS Selector vùng Modal"
           />
         </div>
-        <Button size="xs" variant="secondary" icon={Camera} loading={capturingUrl} onclick={captureLiveByUrl}>
+        <Button size="xs" variant="secondary" icon={Camera} loading={capturingUrl} disabled={!activeScreen} onclick={captureLiveByUrl}>
           Soi URL
         </Button>
-        <Button size="xs" variant="ghost" icon={Upload} loading={uploadingImage} onclick={() => fileInputEl?.click()}>
+        <Button size="xs" variant="ghost" icon={Upload} loading={uploadingImage} disabled={!activeScreen} onclick={() => fileInputEl?.click()}>
           Tải ảnh / ⌘V
         </Button>
       </div>
@@ -1065,7 +1248,7 @@
 
   {#if captureError}
     <div class="shrink-0 border-b border-line px-3.5 py-2">
-      <ErrorBanner compact error={captureError} area="Soi Live CSS" onretry={() => void scanOpenTab(true)} />
+      <ErrorBanner compact error={captureError} area="Soi Live CSS" onretry={retryLastFailed} />
     </div>
   {/if}
 
@@ -1146,10 +1329,15 @@
         {/if}
         {#if isClusterView && (currentAudit?.dedupSavedCount ?? 0) > 0}
           <span class="hidden text-[10.5px] text-muted sm:inline">gộp {currentAudit?.dedupSavedCount} trùng</span>
+        {:else if !isClusterView && (currentAudit?.spatialMatchedCount ?? 0) > 0}
+          <span class="hidden text-[10.5px] text-info sm:inline">
+            Data thật · {currentAudit?.spatialMatchedCount} vùng động
+          </span>
         {:else if activeScreen && autoMatchedScreenId === activeScreen.id}
           <span class="hidden text-[10.5px] text-muted sm:inline">tự khớp</span>
         {/if}
-        {#if activeScreen && !isClusterView}
+
+      {#if activeScreen && !isClusterView}
           <button
             type="button"
             disabled={capturingUrl || scanningActive}
@@ -1165,62 +1353,18 @@
     </div>
   {/if}
 
-  <!-- Optional Flush Visual Image Compare Pane -->
+  <!-- Visual Proof Overlay & 1-1 Inspector Pane -->
   {#if showImageCompare && canShowImage}
-    <div class="shrink-0 border-b border-line bg-surface/35 px-4 py-3">
-      <div class="mb-2.5 flex items-center justify-between gap-2">
-        <div class="inline-flex rounded-md border border-line bg-bg p-0.5">
-          {#each [
-            { id: 'split' as const, label: 'Trượt', icon: SlidersHorizontal },
-            { id: 'side' as const, label: 'Song song', icon: Columns2 },
-            { id: 'diff' as const, label: 'Heatmap', icon: Flame },
-          ] as m (m.id)}
-            {@const IconComp = m.icon}
-            <button
-              type="button"
-              onclick={() => (imageMode = m.id)}
-              class={cx(
-                'inline-flex h-6 items-center gap-1 rounded-[4px] px-2 text-[11px] font-medium transition-colors',
-                imageMode === m.id ? 'bg-fg-strong text-bg' : 'text-muted hover:text-fg-strong',
-              )}
-            >
-              <IconComp size={11} aria-hidden="true" />
-              {m.label}
-            </button>
-          {/each}
-        </div>
-        <span class="text-[10.5px] text-muted">Figma ↔ Live App</span>
-      </div>
-
-      <div class="flex justify-center">
-        {#if imageMode === 'side'}
-          <div class="grid w-full grid-cols-1 gap-3 sm:grid-cols-2">
-            <img src={refUrl} alt="Figma gốc" class="mx-auto max-h-[32vh] rounded-[4px] border border-line object-contain" />
-            <img src={liveImgUrl} alt="Live App" class="mx-auto max-h-[32vh] rounded-[4px] border border-line object-contain" />
-          </div>
-        {:else if imageMode === 'split'}
-          <div class="relative inline-block max-h-[34vh] max-w-full overflow-hidden rounded-[4px] border border-line-strong bg-black/40">
-            <img src={refUrl} alt="Figma gốc" class="block max-h-[34vh] max-w-full select-none object-contain" draggable="false" />
-            <div class="pointer-events-none absolute inset-0" style={`clip-path: inset(0 0 0 ${splitPct}%);`}>
-              <img src={liveImgUrl} alt="Live App" class="size-full select-none object-contain" draggable="false" />
-            </div>
-            <div class="pointer-events-none absolute top-0 bottom-0 w-[2px] bg-fg-strong" style={`left: ${splitPct}%;`}></div>
-            <input
-              type="range"
-              min="0"
-              max="100"
-              bind:value={splitPct}
-              aria-label="Kéo so sánh ảnh"
-              class="absolute inset-0 h-full w-full cursor-ew-resize opacity-0"
-            />
-          </div>
-        {:else if diffLoading}
-          <p class="py-5 text-[11.5px] text-muted">Đang tạo Heatmap…</p>
-        {:else if diffResult}
-          <img src={diffResult.heatmapDataUrl} alt="Heatmap" class="max-h-[34vh] rounded-[4px] border border-danger/45 object-contain" />
-        {/if}
-      </div>
-    </div>
+    <LiveVisualProof
+      {refUrl}
+      {liveImgUrl}
+      checks={currentAudit?.checks ?? []}
+      {selectedCheckId}
+      badgeById={proofIndex.badgeById}
+      onselect={(id) => (selectedCheckId = id)}
+      oncopyfix={copyCssFix}
+      onfixsingle={fixSingleIssue}
+    />
   {/if}
 
   <!-- MAIN CONTENT: Full-Height Flat Issue Rows -->
@@ -1253,6 +1397,47 @@
         {/if}
       </div>
     {:else}
+      {#if isClusterView && lastBatchResults.length > 0}
+        {@const okBatchCount = lastBatchResults.filter((r) => r.ok).length}
+        <div class="shrink-0 border-b border-line bg-surface/25 px-4 py-2 text-[11px]">
+          <div class="flex items-center justify-between gap-2">
+            <button
+              type="button"
+              onclick={() => (coverageOpen = !coverageOpen)}
+              class="inline-flex items-center gap-1 font-medium text-fg-strong"
+            >
+              <ChevronRight size={11.5} class={cx('transition-transform', coverageOpen && 'rotate-90')} aria-hidden="true" />
+              <span>Độ phủ Case Figma: {okBatchCount}/{lastBatchResults.length} đã soi ngầm</span>
+            </button>
+            <span class="text-[10px] text-muted">Bấm vào từng case để xem chi tiết</span>
+          </div>
+          {#if coverageOpen}
+            <div class="mt-2 grid max-h-[150px] grid-cols-1 gap-1 overflow-y-auto sm:grid-cols-2 lg:grid-cols-3">
+              {#each lastBatchResults as item (item.screenId)}
+                <button
+                  type="button"
+                  onclick={() => selectTab(item.screenId)}
+                  title={item.error || item.planLabel || item.screenName}
+                  class="flex items-center justify-between gap-2 rounded-[4px] border border-line bg-bg px-2 py-1 text-left transition-colors hover:border-line-strong"
+                >
+                  <div class="min-w-0 flex-1">
+                    <div class="truncate text-[10.5px] font-medium text-fg-strong">
+                      {item.screenName || item.screenId}{item.stateLabel ? ` · ${item.stateLabel}` : ''}
+                    </div>
+                    <div class="truncate font-mono text-[9.5px] text-muted">
+                      {item.planLabel || 'Data thật'}
+                    </div>
+                  </div>
+                  <span class={cx('shrink-0 font-mono text-[10px] font-medium tabular-nums', coverageStatusCls(item))}>
+                    {coverageStatusText(item)}
+                  </span>
+                </button>
+              {/each}
+            </div>
+          {/if}
+        </div>
+      {/if}
+
       <!-- Compact 1-Line Dimension Filter Strip -->
       <div class="flex shrink-0 flex-wrap items-center justify-between gap-2 border-b border-line px-4 py-2">
         <div class="flex flex-wrap items-center gap-1">
@@ -1317,21 +1502,43 @@
         <div class="divide-y divide-line">
           {#each filteredIssueChecks as item (item.id)}
             {@const isChecked = Boolean(activeCheckedMap[item.id])}
-            <label
+            {@const isFocused = selectedCheckId === item.id}
+            {@const badge = proofIndex.badgeById[item.id]}
+            {@const failedProps = (item.props ?? []).filter((p) => !p.ok)}
+            {@const fixSnippet = formatCssFixSnippet(item)}
+            {@const sharedInfo = detectSharedComponent(item)}
+            {@const rowFigmaUrl = resolveCheckFigmaImage(item)}
+            <div
               class={cx(
-                'flex cursor-pointer items-start gap-3 px-4 py-2.5 transition-colors hover:bg-surface/60',
-                isChecked ? 'bg-bg text-fg-strong' : 'opacity-55 hover:opacity-90',
+                'flex items-start gap-3 border-l-2 px-4 py-2.5 transition-colors hover:bg-surface/60',
+                isFocused ? 'border-l-danger bg-surface/55' : 'border-l-transparent',
+                isChecked ? 'text-fg-strong' : 'opacity-65 hover:opacity-95',
               )}
             >
               <input
                 type="checkbox"
                 checked={isChecked}
+                aria-label={`Chọn gửi AI sửa: ${item.label}`}
                 onchange={() => toggleIssueCheck(item.id)}
-                class="mt-0.5 size-3.5 shrink-0 accent-fg-strong"
+                class="mt-1 size-3.5 shrink-0 cursor-pointer accent-fg-strong"
               />
-              <div class="min-w-0 flex-1">
+              <button
+                type="button"
+                onclick={() => focusCheck(item.id)}
+                class="min-w-0 flex-1 text-left"
+              >
                 <div class="flex flex-wrap items-center gap-2">
-                  <span class="rounded-[4px] border border-line bg-surface px-1.5 py-px font-mono text-[10px] text-muted">
+                  {#if badge}
+                    <span
+                      class={cx(
+                        'inline-flex h-4 min-w-[16px] items-center justify-center rounded-full px-1 font-mono text-[9.5px] font-bold leading-none text-white',
+                        item.status === 'missing' ? 'bg-warning text-bg' : 'bg-danger',
+                      )}
+                    >
+                      {badge}
+                    </span>
+                  {/if}
+                  <span class={cx('rounded-[4px] border px-1.5 py-px font-mono text-[10px]', categoryPillCls(item.category))}>
                     {categoryTag(item.category)}
                   </span>
                   <span class="text-[12.5px] font-medium text-fg-strong">{item.label}</span>
@@ -1345,12 +1552,74 @@
                   {:else if isClusterView && item.screenNames && item.screenNames.length === 1}
                     <span class="text-[10.5px] text-muted">· {item.screenNames[0]}</span>
                   {/if}
+                  {#if sharedInfo}
+                    <span
+                      class="inline-flex items-center gap-1 rounded-[4px] border border-warning/45 bg-warning-soft/40 px-1.5 py-px text-[10px] font-medium text-warning"
+                      title={sharedInfo.reason}
+                    >
+                      <AlertTriangle size={10} aria-hidden="true" class="shrink-0" />
+                      <span>Component chung ({sharedInfo.source}) · Sửa có thể ảnh hưởng chỗ khác</span>
+                    </span>
+                  {/if}
                 </div>
-                <p class="mt-0.5 break-words font-mono text-[11px] leading-relaxed text-muted">
-                  {item.detail}
-                </p>
-              </div>
-            </label>
+
+                {#if failedProps.length > 0}
+                  <div class="mt-1.5 flex flex-wrap gap-1.5">
+                    {#each failedProps as fp, fi (`${fp.prop}-${fi}`)}
+                      <span class="inline-flex flex-wrap items-center gap-1.5 rounded-[4px] border border-danger/35 bg-danger-soft/20 px-2 py-0.5 font-mono text-[10.5px] text-fg-strong">
+                        <span class="font-medium text-fg-strong">{fp.prop}:</span>
+                        <span class="inline-flex items-center gap-1 text-danger">
+                          <span class="opacity-85">Output:</span>
+                          {#if fp.swatchLive}
+                            <span class="size-2.5 shrink-0 rounded-[2px] border border-line-strong" style={`background:${fp.swatchLive}`}></span>
+                          {/if}
+                          <span class="font-medium">{fp.live}</span>
+                        </span>
+                        <span class="text-muted/70" aria-hidden="true">|</span>
+                        <span class="inline-flex items-center gap-1 text-success">
+                          <span class="opacity-85">Figma:</span>
+                          {#if fp.swatchFigma}
+                            <span class="size-2.5 shrink-0 rounded-[2px] border border-line-strong" style={`background:${fp.swatchFigma}`}></span>
+                          {/if}
+                          <span class="font-medium">{fp.figma}</span>
+                        </span>
+                      </span>
+                    {/each}
+                  </div>
+                {:else}
+                  <p class="mt-0.5 break-words font-mono text-[11px] leading-relaxed text-muted">
+                    {item.detail}
+                  </p>
+                {/if}
+
+                {#if item.figmaRect && rowFigmaUrl}
+                  <div class="mt-2 flex items-center">
+                    <LiveElementCrop
+                      src={rowFigmaUrl}
+                      rect={item.figmaRect}
+                      tone={toneForCheck(item)}
+                      label="Vị trí trên Figma"
+                      maxW={180}
+                      maxH={50}
+                      compact
+                    />
+                  </div>
+                {/if}
+              </button>
+
+              {#if fixSnippet}
+                <button
+                  type="button"
+                  onclick={() => copyCssFix(item)}
+                  title="Copy CSS sửa theo Figma"
+                  aria-label="Copy CSS sửa"
+                  class="mt-0.5 inline-flex h-6 shrink-0 items-center gap-1 rounded-[4px] border border-line bg-bg px-2 text-[10.5px] text-muted transition-colors hover:border-line-strong hover:text-fg-strong"
+                >
+                  <Copy size={10.5} aria-hidden="true" />
+                  CSS
+                </button>
+              {/if}
+            </div>
           {/each}
         </div>
       {/if}
@@ -1375,12 +1644,21 @@
           </button>
 
           {#if showOkChecks}
-            <div class="grid grid-cols-1 gap-x-4 gap-y-1 border-t border-line px-4 py-2.5 sm:grid-cols-2">
+            <div class="grid grid-cols-1 gap-1 border-t border-line px-4 py-2.5 sm:grid-cols-2">
               {#each okChecks as okItem (okItem.id)}
-                <div class="flex items-center justify-between gap-2 py-0.5 text-[11px]">
+                <button
+                  type="button"
+                  onclick={() => focusCheck(okItem.id)}
+                  class={cx(
+                    'flex items-center justify-between gap-2 rounded-[4px] border px-2 py-1 text-left text-[11px] transition-colors',
+                    selectedCheckId === okItem.id
+                      ? 'border-success/60 bg-success-soft/25'
+                      : 'border-transparent hover:border-line hover:bg-surface/60',
+                  )}
+                >
                   <span class="truncate text-fg">{okItem.label}</span>
                   <span class="shrink-0 font-mono text-[10px] text-success">{okItem.detail}</span>
-                </div>
+                </button>
               {/each}
             </div>
           {/if}

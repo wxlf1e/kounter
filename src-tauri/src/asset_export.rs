@@ -29,6 +29,7 @@ pub struct ExportTaskAssetsParams {
     pub svg_opts: SvgExportOptions,
     pub skip_hashes: HashSet<String>,
     pub rename_map: HashMap<String, String>,
+    pub overwrite_existing: bool,
 }
 
 fn sha256_hex(bytes: &[u8]) -> String {
@@ -285,7 +286,7 @@ fn prepare_task_assets(
             };
 
             let category = crate::figma::classify_export_category(
-                None,
+                a.get("category").and_then(Value::as_str),
                 &safe,
                 is_svg,
                 width,
@@ -549,22 +550,31 @@ fn collect_existing_dir_files(
     rel_dirs: &[&str],
     svg_opts: &SvgExportOptions,
 ) -> Vec<Value> {
-    let mut out = Vec::new();
-    let mut seen_dirs: HashSet<PathBuf> = HashSet::new();
-    for rel in rel_dirs {
-        let clean = rel.trim().trim_matches('/');
-        if clean.is_empty() {
-            continue;
+    fn walk_dir_items(
+        repo_root: &Path,
+        base_rel: &str,
+        dir: &Path,
+        depth: usize,
+        max_depth: usize,
+        svg_opts: &SvgExportOptions,
+        out: &mut Vec<Value>,
+    ) {
+        if depth > max_depth {
+            return;
         }
-        let abs = repo_root.join(clean);
-        if !abs.is_dir() || !seen_dirs.insert(abs.clone()) {
-            continue;
-        }
-        let Ok(rd) = std::fs::read_dir(&abs) else {
-            continue;
+        let Ok(rd) = std::fs::read_dir(dir) else {
+            return;
         };
         for entry in rd.flatten() {
             let p = entry.path();
+            if p.is_dir() {
+                let dname = p.file_name().and_then(|s| s.to_str()).unwrap_or("");
+                if dname.starts_with('.') || dname == "node_modules" {
+                    continue;
+                }
+                walk_dir_items(repo_root, base_rel, &p, depth + 1, max_depth, svg_opts, out);
+                continue;
+            }
             if !p.is_file() {
                 continue;
             }
@@ -594,14 +604,33 @@ fn collect_existing_dir_files(
             let rel_path = p
                 .strip_prefix(repo_root)
                 .map(|rp| path_str(rp).replace('\\', "/"))
-                .unwrap_or_else(|_| format!("{clean}/{fname}"));
+                .unwrap_or_else(|_| format!("{base_rel}/{fname}"));
+            let dir_rel = p
+                .parent()
+                .and_then(|par| par.strip_prefix(repo_root).ok())
+                .map(|dp| path_str(dp).replace('\\', "/"))
+                .unwrap_or_else(|| base_rel.to_string());
             out.push(json!({
                 "relPath": rel_path,
-                "dir": clean,
+                "dir": dir_rel,
                 "fileName": fname,
                 "sha256": hash,
             }));
         }
+    }
+
+    let mut out = Vec::new();
+    let mut seen_dirs: HashSet<PathBuf> = HashSet::new();
+    for rel in rel_dirs {
+        let clean = rel.trim().trim_matches('/');
+        if clean.is_empty() {
+            continue;
+        }
+        let abs = repo_root.join(clean);
+        if !abs.is_dir() || !seen_dirs.insert(abs.clone()) {
+            continue;
+        }
+        walk_dir_items(repo_root, clean, &abs, 0, 3, svg_opts, &mut out);
     }
     out
 }
@@ -647,6 +676,12 @@ pub fn export_task_assets_deduped(
     };
 
     let mut task_mut = task_snap;
+    let candidate_screen_indices: Vec<usize> = prepared
+        .iter()
+        .map(|p| p.screen_idx)
+        .collect::<HashSet<_>>()
+        .into_iter()
+        .collect();
     let mut written_by_key: HashMap<String, Value> = HashMap::new();
     let mut used_ci: HashSet<(PathBuf, String)> = HashSet::new();
     let mut per_screen_exported: HashMap<usize, Vec<Value>> = HashMap::new();
@@ -727,8 +762,29 @@ pub fn export_task_assets_deduped(
             (&params.image_dir, &image_out_dir)
         };
 
-        // Only disambiguate when two DIFFERENT SHA-256 assets share the same filename
-        if used_ci.contains(&(out_dir.clone(), final_name.to_ascii_lowercase())) {
+        let disk_conflicts = |cand_name: &str| -> bool {
+            if params.overwrite_existing {
+                return false;
+            }
+            let p = out_dir.join(cand_name);
+            if !p.is_file() {
+                return false;
+            }
+            let Ok(existing_bytes) = std::fs::read(&p) else {
+                return true;
+            };
+            let existing_hash = if item.is_svg {
+                let txt = String::from_utf8_lossy(&existing_bytes);
+                let opt = optimize_svg(&txt, cand_name, &params.svg_opts);
+                canonical_svg_dedup_hash(&opt.svg)
+            } else {
+                sha256_hex(&existing_bytes)
+            };
+            existing_hash != item.sha256
+        };
+
+        // Disambiguate collisions within the batch OR against existing different-content repo files
+        if used_ci.contains(&(out_dir.clone(), final_name.to_ascii_lowercase())) || disk_conflicts(&final_name) {
             let (stem, ext) = match final_name.rsplit_once('.') {
                 Some((s, e)) => (s.to_string(), format!(".{e}")),
                 None => (final_name.clone(), String::new()),
@@ -736,7 +792,7 @@ pub fn export_task_assets_deduped(
             let mut n = 2;
             loop {
                 let cand = format!("{stem}-{n}{ext}");
-                if !used_ci.contains(&(out_dir.clone(), cand.to_ascii_lowercase())) {
+                if !used_ci.contains(&(out_dir.clone(), cand.to_ascii_lowercase())) && !disk_conflicts(&cand) {
                     final_name = cand;
                     break;
                 }
@@ -769,8 +825,9 @@ pub fn export_task_assets_deduped(
     }
 
     if let Some(Value::Array(screens)) = obj_mut(&mut task_mut).get_mut("screens") {
-        for (idx, records) in per_screen_exported {
+        for idx in candidate_screen_indices {
             if let Some(scr) = screens.get_mut(idx) {
+                let records = per_screen_exported.remove(&idx).unwrap_or_default();
                 obj_mut(scr).insert("exportedAssets".into(), Value::Array(records));
             }
         }
@@ -1112,6 +1169,7 @@ mod tests {
             svg_opts: SvgExportOptions::default(),
             skip_hashes: HashSet::new(),
             rename_map: HashMap::new(),
+            overwrite_existing: false,
         };
 
         let (updated, summary) =

@@ -1,4 +1,4 @@
-import type { BugBatchStrategy, BugFixBrief, BugItem } from './types';
+import type { BugBatchStrategy, BugFixBrief, BugItem, BugTypeCheckResult } from './types';
 
 const RE_HT_PREFIX =
   /^(?:[-*•]\s*)?(?:hiện\s*tại(?:\s*\(\s*ht\s*\)|\s+ht)?|thực\s*tế|actual|ht)\s*[:\-]\s*(.*)$/i;
@@ -34,10 +34,16 @@ export function chooseBugfixEffort(
   return 'medium';
 }
 
-/** Uses a fresh conversation for new bug fixes to avoid dragging heavy prior history, while preserving context for re-fixes. */
+/** Uses a fresh conversation for new bug fixes when warm sessions are off or turn cap is reached. */
 export function shouldResetConversationForFix(
   targetBugs: Pick<BugItem, 'status' | 'latestFailNote'>[],
+  opts?: { warmSession?: boolean; warmTurns?: number; maxWarmTurns?: number },
 ): boolean {
+  if (opts?.warmSession === true) {
+    const turns = opts.warmTurns ?? 0;
+    const maxTurns = opts.maxWarmTurns ?? 6;
+    return turns >= maxTurns;
+  }
   if (targetBugs.length === 0) return true;
   return !targetBugs.some((b) => b.status === 'failed' || Boolean(b.latestFailNote?.trim()));
 }
@@ -222,9 +228,9 @@ export function summarizeNetworkSnippet(raw: string): {
 
 /** Determines whether the Fix Brief summary card should be displayed for a bug. */
 export function shouldShowFixBriefCard(
-  bug: Pick<BugItem, 'fixBrief' | 'changedFiles' | 'status'>,
+  bug: Pick<BugItem, 'fixBrief' | 'changedFiles' | 'status'> & { typeCheck?: BugTypeCheckResult | null },
 ): boolean {
-  if (bug.fixBrief) {
+  if (bug.fixBrief || bug.typeCheck) {
     return true;
   }
   if (Array.isArray(bug.changedFiles) && bug.changedFiles.length > 0) {
@@ -295,4 +301,32 @@ export function buildFallbackFixBrief(
     testerReply,
     updatedAt,
   };
+}
+
+/** Parses `file(line,col): error TS...` or `file:line:col - error TS...|NG...` diagnostic lines. */
+export function parseTscErrorLocation(line: string): { file: string; line: number; col: number } | null {
+  const clean = (line ?? '').trim();
+  if (!clean) return null;
+
+  const parenMatch = /^(.+?)\((\d+),(\d+)\):\s*error\s+(?:TS|NG)\d+/i.exec(clean);
+  if (parenMatch) {
+    const file = (parenMatch[1] ?? '').trim().replace(/\\/g, '/').replace(/^\.\//, '');
+    const lineNum = Number(parenMatch[2]);
+    const colNum = Number(parenMatch[3]);
+    if (file && Number.isFinite(lineNum) && Number.isFinite(colNum)) {
+      return { file, line: lineNum, col: colNum };
+    }
+  }
+
+  const colonMatch = /^(.+?):(\d+):(\d+)\s*[-:]\s*error\s+(?:TS|NG)\d+/i.exec(clean);
+  if (colonMatch) {
+    const file = (colonMatch[1] ?? '').trim().replace(/\\/g, '/').replace(/^\.\//, '');
+    const lineNum = Number(colonMatch[2]);
+    const colNum = Number(colonMatch[3]);
+    if (file && Number.isFinite(lineNum) && Number.isFinite(colNum)) {
+      return { file, line: lineNum, col: colNum };
+    }
+  }
+
+  return null;
 }

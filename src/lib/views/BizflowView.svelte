@@ -76,8 +76,12 @@
   const hasRepo = $derived(Boolean(task.repoPath?.trim()));
   const handbook = $derived<BusinessHandbook | null>(resp?.handbook ?? null);
   const tlnvFiles = $derived<DocFile[]>(task.tlnvFiles ?? resp?.tlnvFiles ?? []);
+  const apiFiles = $derived<DocFile[]>(task.apiFiles ?? resp?.apiFiles ?? []);
+  const figmaScreens = $derived(resp?.figmaScreens ?? []);
   const featureDirs = $derived<string[]>(resp?.featureDirs ?? []);
   const hasCodeMap = $derived(Boolean(handbook?.mappedAt?.trim()));
+  const hasAnySources = $derived(tlnvFiles.length > 0 || apiFiles.length > 0);
+  let includeFigma = $state(true);
 
   const filtered = $derived(
     handbook
@@ -130,7 +134,10 @@
         row.codeRef,
       ];
       for (const f of row.fields ?? []) {
-        parts.push(f.uiLabel, f.apiField, f.note);
+        parts.push(f.uiLabel, f.apiField, f.uiTarget ?? '', f.note);
+      }
+      for (const rb of row.responseBehaviors ?? []) {
+        parts.push(rb.condition, rb.uiHandling, rb.actualInCode ?? '');
       }
       for (const ec of row.errorCases ?? []) {
         parts.push(ec.scenario, ec.expectedByTlnv, ec.actualInCode ?? '');
@@ -296,7 +303,7 @@
   async function attachTlnv(): Promise<void> {
     if (busy) return;
     const paths = await pickFiles({
-      filters: [{ name: 'TLNV', extensions: ['md', 'markdown', 'txt', 'docx'] }],
+      filters: [{ name: 'TLNV (.md, .docx, .txt, .pdf)', extensions: ['md', 'markdown', 'txt', 'docx', 'pdf'] }],
     });
     if (paths.length === 0) return;
 
@@ -305,29 +312,50 @@
       const ok = await tasks.addLocalDocPaths('tlnv', paths);
       if (!ok) return;
       await load(true);
-      if (!handbook && hasRepo && !running) {
-        await runSummarize();
-      }
     } finally {
       if (busy === 'attach') busy = '';
     }
   }
 
+  async function attachApi(): Promise<void> {
+    if (busy) return;
+    const paths = await pickFiles({
+      filters: [{ name: 'API Spec (.md, .pdf, .json, .yaml, .txt, .docx)', extensions: ['md', 'markdown', 'pdf', 'txt', 'docx', 'json', 'yaml', 'yml'] }],
+    });
+    if (paths.length === 0) return;
+
+    busy = 'attach';
+    try {
+      const ok = await tasks.addLocalDocPaths('api', paths);
+      if (!ok) return;
+      await load(true);
+    } finally {
+      if (busy === 'attach') busy = '';
+    }
+  }
+
+  async function removeDoc(category: 'tlnv' | 'api', absPath: string): Promise<void> {
+    if (busy || running) return;
+    await tasks.removeDoc(category, absPath);
+    await load(true);
+  }
+
   async function runSummarize(): Promise<void> {
     if (!hasRepo) {
-      toasts.error('Feature chưa chọn Repo. Hãy chọn Repo trong Cài đặt trước khi tóm tắt TLNV.');
+      toasts.error('Feature chưa chọn Repo. Hãy chọn Repo trong Cài đặt trước khi tổng hợp nghiệp vụ.');
       return;
     }
-    if (tlnvFiles.length === 0) {
-      toasts.error('Chưa có file TLNV đính kèm. Hãy bấm "+ Thêm TLNV" trước.');
+    if (!hasAnySources) {
+      toasts.error('Chưa có file TLNV hoặc tài liệu API. Hãy bấm "+ Thêm TLNV" hoặc "+ Thêm API" trước.');
       return;
     }
     busy = 'summarize';
     try {
-      const ok = await tasks.runBizflowSummarize();
+      const useFigma = includeFigma && figmaScreens.length > 0;
+      const ok = await tasks.runBizflowSummarize(useFigma);
       if (ok) {
         toasts.show(
-          'Antigravity đang đọc TLNV để tóm tắt nghiệp vụ và soi lỗ hổng tài liệu.',
+          'Antigravity đang tổng hợp TLNV, tài liệu API & Figma để lập Sổ tay nghiệp vụ.',
           'neutral',
           3200,
         );
@@ -431,6 +459,13 @@
       const fileLines = tlnvFiles.map((f) => `${f.name} (${f.absPath})`).join('; ');
       lines.push(`- Tài liệu TLNV đính kèm: ${fileLines}`);
     }
+    if (apiFiles.length > 0) {
+      const apiFileLines = apiFiles.map((f) => `${f.name} (${f.absPath})`).join('; ');
+      lines.push(`- Tài liệu API đính kèm: ${apiFileLines}`);
+    }
+    if (figmaScreens.length > 0) {
+      lines.push(`- Màn hình Figma của Feature (${figmaScreens.length}): ${figmaScreens.slice(0, 6).map((s) => s.name).join(', ')}`);
+    }
 
     if (handbook) {
       if (handbook.summary?.trim()) {
@@ -490,7 +525,7 @@
     return '';
   }
 
-  const canAskGlobalAi = $derived(Boolean(searchQuery.trim() || handbook || tlnvFiles.length > 0));
+  const canAskGlobalAi = $derived(Boolean(searchQuery.trim() || handbook || hasAnySources));
 </script>
 
 <div class="flex h-full min-h-0 flex-col bg-bg">
@@ -559,28 +594,33 @@
         </button>
       </div>
 
-      <!-- Right: TLNV files + Scope + Primary CTAs -->
+      <!-- Right: Sources (TLNV + API + Figma) + Scope + Primary CTAs -->
       <div class="flex flex-wrap items-center gap-1.5">
-        {#if tlnvFiles.length > 0}
-          <div class="flex max-w-[260px] items-center gap-1 overflow-hidden">
-            {#each tlnvFiles.slice(0, 2) as file (file.absPath)}
-              <span
-                title={file.absPath}
-                class="inline-flex h-6 max-w-[120px] items-center gap-1 rounded-[5px] border border-line bg-bg px-2 text-[10.5px] text-fg"
-              >
-                <FileText size={11} class="shrink-0 text-muted" aria-hidden="true" />
-                <span class="truncate">{file.name}</span>
-              </span>
-            {/each}
-            {#if tlnvFiles.length > 2}
-              <span
-                title={tlnvFiles.slice(2).map((f) => f.name).join(', ')}
-                class="inline-flex h-6 shrink-0 items-center rounded-[5px] border border-line bg-bg px-1.5 text-[10.5px] text-muted"
-              >
-                +{tlnvFiles.length - 2}
-              </span>
-            {/if}
-          </div>
+        {#each tlnvFiles.slice(0, 2) as file (file.absPath)}
+          <span
+            title={`TLNV: ${file.absPath}`}
+            class="inline-flex h-6 max-w-[140px] items-center gap-1 rounded-[5px] border border-line bg-bg pl-2 pr-1 text-[10.5px] text-fg"
+          >
+            <FileText size={11} class="shrink-0 text-muted" aria-hidden="true" />
+            <span class="truncate">{file.name}</span>
+            <button
+              type="button"
+              aria-label={`Gỡ TLNV ${file.name}`}
+              disabled={running || busy !== ''}
+              onclick={() => void removeDoc('tlnv', file.absPath)}
+              class="flex size-4 shrink-0 items-center justify-center rounded-[3px] text-muted transition-colors hover:bg-surface-2 hover:text-fg-strong disabled:opacity-40"
+            >
+              <X size={10} aria-hidden="true" />
+            </button>
+          </span>
+        {/each}
+        {#if tlnvFiles.length > 2}
+          <span
+            title={tlnvFiles.slice(2).map((f) => f.name).join(', ')}
+            class="inline-flex h-6 shrink-0 items-center rounded-[5px] border border-line bg-bg px-1.5 text-[10.5px] text-muted"
+          >
+            +{tlnvFiles.length - 2} TLNV
+          </span>
         {/if}
 
         <Button
@@ -593,6 +633,58 @@
         >
           Thêm TLNV
         </Button>
+
+        {#each apiFiles.slice(0, 2) as file (file.absPath)}
+          <span
+            title={`API: ${file.absPath}`}
+            class="inline-flex h-6 max-w-[140px] items-center gap-1 rounded-[5px] border border-info/35 bg-info-soft/30 pl-2 pr-1 text-[10.5px] text-fg"
+          >
+            <Network size={11} class="shrink-0 text-info" aria-hidden="true" />
+            <span class="truncate">{file.name}</span>
+            <button
+              type="button"
+              aria-label={`Gỡ API ${file.name}`}
+              disabled={running || busy !== ''}
+              onclick={() => void removeDoc('api', file.absPath)}
+              class="flex size-4 shrink-0 items-center justify-center rounded-[3px] text-muted transition-colors hover:bg-surface-2 hover:text-fg-strong disabled:opacity-40"
+            >
+              <X size={10} aria-hidden="true" />
+            </button>
+          </span>
+        {/each}
+        {#if apiFiles.length > 2}
+          <span
+            title={apiFiles.slice(2).map((f) => f.name).join(', ')}
+            class="inline-flex h-6 shrink-0 items-center rounded-[5px] border border-info/35 bg-info-soft/30 px-1.5 text-[10.5px] text-info"
+          >
+            +{apiFiles.length - 2} API
+          </span>
+        {/if}
+
+        <Button
+          size="xs"
+          variant="outline"
+          icon={Plus}
+          loading={busy === 'attach'}
+          disabled={running}
+          onclick={() => void attachApi()}
+        >
+          Thêm API
+        </Button>
+
+        {#if figmaScreens.length > 0}
+          <button
+            type="button"
+            onclick={() => (includeFigma = !includeFigma)}
+            title="Bật/tắt đưa danh sách màn hình Figma của Feature vào phân tích"
+            class="inline-flex h-6 items-center gap-1 rounded-[5px] border px-2 text-[10.5px] font-medium transition-colors {includeFigma
+              ? 'border-fg-strong/40 bg-surface-2 text-fg-strong'
+              : 'border-line bg-bg text-muted hover:text-fg'}"
+          >
+            <Layers size={11} aria-hidden="true" />
+            <span>Figma ({figmaScreens.length} màn)</span>
+          </button>
+        {/if}
 
         {#if scopeOptions.length > 0}
           <Select
@@ -613,10 +705,10 @@
           variant="soft"
           icon={BookOpenCheck}
           loading={busy === 'summarize' || running}
-          disabled={running || busy !== '' || !hasRepo || tlnvFiles.length === 0}
+          disabled={running || busy !== '' || !hasRepo || !hasAnySources}
           onclick={() => void runSummarize()}
         >
-          Tóm tắt TLNV
+          Tổng hợp TLNV + API
         </Button>
 
         <Button
@@ -624,7 +716,7 @@
           variant="primary"
           icon={Cpu}
           loading={busy === 'map-code' || running}
-          disabled={running || busy !== '' || !hasRepo || (!handbook && tlnvFiles.length === 0)}
+          disabled={running || busy !== '' || !hasRepo || (!handbook && !hasAnySources)}
           onclick={() => void runMapCode()}
         >
           Ghép Code &amp; API
@@ -692,15 +784,20 @@
     <!-- Body: Empty States or Handbook Views -->
     {#if !handbook}
       <div class="flex flex-1 items-center justify-center overflow-y-auto p-6">
-        {#if tlnvFiles.length === 0}
+        {#if !hasAnySources}
           <EmptyState
             icon={FileText}
-            title="Chưa có Tài liệu Nghiệp vụ (TLNV)"
-            description="Chọn file TLNV (.docx hoặc .md) để Kounter tóm tắt màn hình, quy tắc nghiệp vụ và soi trước các điểm chưa rõ trước khi bạn bắt đầu code."
+            title="Chưa có TLNV hay Tài liệu API"
+            description="Gắn file TLNV (.docx, .md, .pdf) và/hoặc tài liệu API (.md, .pdf, .json, .yaml) để Kounter ghép cùng Figma thành Sổ tay nghiệp vụ & sơ đồ liên kết UI ↔ API ↔ BE."
           >
-            <Button variant="primary" icon={Plus} loading={busy === 'attach'} onclick={() => void attachTlnv()}>
-              Chọn file TLNV (.docx / .md)
-            </Button>
+            <div class="flex flex-wrap items-center justify-center gap-2">
+              <Button variant="primary" icon={Plus} loading={busy === 'attach'} onclick={() => void attachTlnv()}>
+                Chọn file TLNV
+              </Button>
+              <Button variant="outline" icon={Plus} loading={busy === 'attach'} onclick={() => void attachApi()}>
+                Chọn tài liệu API (.md / .pdf)
+              </Button>
+            </div>
           </EmptyState>
         {:else}
           <div class="flex w-full max-w-lg flex-col items-center gap-3 rounded-[8px] border border-line bg-surface p-6 text-center">
@@ -709,17 +806,27 @@
             </div>
 
             <div class="space-y-1">
-              <h3 class="text-[14px] font-semibold text-fg-strong">Đã đính kèm {tlnvFiles.length} file TLNV</h3>
+              <h3 class="text-[14px] font-semibold text-fg-strong">
+                Đã gắn {tlnvFiles.length} TLNV · {apiFiles.length} tài liệu API{figmaScreens.length > 0 ? ` · ${figmaScreens.length} màn Figma` : ''}
+              </h3>
               <p class="text-[12px] leading-relaxed text-muted">
-                Chạy tóm tắt để Kounter lập Sổ tay Nghiệp vụ theo từng màn hình, từng nút bấm và liệt kê sẵn các lỗ hổng tài liệu cần hỏi BA / BE.
+                Chạy tổng hợp để Kounter ghép 3 nguồn thành bức tranh hoàn chỉnh: vào màn gọi API nào, ghép data lên vùng UI nào, xử lý phản hồi BE ra sao và chỗ nào còn mơ hồ.
               </p>
             </div>
 
             <div class="flex w-full flex-col gap-1.5 rounded-[6px] border border-line bg-bg p-2.5 text-left">
-              {#each tlnvFiles as file (file.absPath)}
+              {#each tlnvFiles as file (`tlnv-${file.absPath}`)}
                 <div class="flex items-center gap-2 text-[11.5px] text-fg">
                   <FileText size={13} class="shrink-0 text-muted" aria-hidden="true" />
                   <span class="min-w-0 flex-1 truncate font-medium text-fg-strong">{file.name}</span>
+                  <Badge tone="neutral">TLNV</Badge>
+                </div>
+              {/each}
+              {#each apiFiles as file (`api-${file.absPath}`)}
+                <div class="flex items-center gap-2 text-[11.5px] text-fg">
+                  <Network size={13} class="shrink-0 text-info" aria-hidden="true" />
+                  <span class="min-w-0 flex-1 truncate font-medium text-fg-strong">{file.name}</span>
+                  <Badge tone="info">API</Badge>
                 </div>
               {/each}
             </div>
@@ -732,10 +839,13 @@
                 disabled={!hasRepo || running || busy !== ''}
                 onclick={() => void runSummarize()}
               >
-                Tóm tắt TLNV &amp; Soi lỗ hổng
+                Tổng hợp TLNV + API &amp; Soi lỗ hổng
               </Button>
               <Button variant="outline" icon={Plus} disabled={running} onclick={() => void attachTlnv()}>
-                Thêm file khác
+                Thêm TLNV
+              </Button>
+              <Button variant="outline" icon={Plus} disabled={running} onclick={() => void attachApi()}>
+                Thêm API (.md/.pdf)
               </Button>
             </div>
           </div>
@@ -744,6 +854,30 @@
     {:else if activeSubTab === 'flows'}
       <div class="flex min-h-0 flex-1 flex-col">
         <!-- Compact Top Summary Strip -->
+        {#if resp?.lastParseError}
+          <div class="flex shrink-0 flex-wrap items-center justify-between gap-2 border-b border-danger/35 bg-danger-soft/40 px-3.5 py-2 text-[11.5px] text-danger">
+            <span class="min-w-0 flex-1">{resp.lastParseError}</span>
+            <Button size="xs" variant="soft" disabled={running} onclick={() => void runSummarize()}>
+              Chạy lại Tổng hợp
+            </Button>
+          </div>
+        {:else if resp?.isStale && (resp.staleReasons?.length ?? 0) > 0}
+          <div class="flex shrink-0 flex-wrap items-center justify-between gap-2 border-b border-warning/35 bg-warning/10 px-3.5 py-2 text-[11.5px] text-fg">
+            <span class="min-w-0 flex-1">
+              <strong class="font-medium text-warning">Sổ tay có thể đã cũ:</strong> {resp.staleReasons?.join(' · ')}
+            </span>
+            <div class="flex items-center gap-1.5">
+              <Button size="xs" variant="outline" disabled={running} onclick={() => void runSummarize()}>
+                Tóm tắt lại
+              </Button>
+              {#if hasRepo}
+                <Button size="xs" variant="soft" disabled={running} onclick={() => void runMapCode()}>
+                  Ghép lại Code
+                </Button>
+              {/if}
+            </div>
+          </div>
+        {/if}
         {#if handbook.summary?.trim() || handbook.featureName?.trim()}
           <div class="flex shrink-0 flex-wrap items-center justify-between gap-2 border-b border-line bg-surface/30 px-3.5 py-2">
             <div class="min-w-0 flex-1">
@@ -802,6 +936,7 @@
                   {@const actions = screen.actions ?? []}
                   {@const expanded = isScreenExpanded(screen.id)}
                   {@const isScreenSelected = selectedScreen?.id === screen.id}
+                  {@const figmaCount = (screen.figmaScreenNames ?? []).length}
 
                   <div class="rounded-[6px] border border-line bg-surface">
                     <button
@@ -819,9 +954,19 @@
                           {screen.name || screen.id}
                         </span>
                       </div>
-                      <span class="shrink-0 rounded-[4px] bg-bg px-1.5 py-0.5 text-[10px] text-muted tabular-nums">
-                        {actions.length}
-                      </span>
+                      <div class="flex shrink-0 items-center gap-1">
+                        {#if figmaCount > 0}
+                          <span
+                            title={`${figmaCount} frame Figma liên kết`}
+                            class="rounded-[4px] border border-line bg-bg px-1 py-0.5 text-[9.5px] text-info tabular-nums"
+                          >
+                            F:{figmaCount}
+                          </span>
+                        {/if}
+                        <span class="rounded-[4px] bg-bg px-1.5 py-0.5 text-[10px] text-muted tabular-nums">
+                          {actions.length}
+                        </span>
+                      </div>
                     </button>
 
                     {#if expanded}
@@ -846,7 +991,14 @@
                                 ? 'bg-fg-strong font-medium text-bg'
                                 : 'text-fg hover:bg-surface-2 hover:text-fg-strong'}"
                             >
-                              <span class="min-w-0 flex-1 truncate">{action.name || action.id}</span>
+                              <span class="min-w-0 flex-1 truncate">
+                                {#if action.phase === 'on_load'}
+                                  <span class="mr-1 rounded-[3px] px-1 py-0 text-[9.5px] font-medium {isSelected ? 'bg-bg/20 text-bg' : 'bg-info-soft text-info'}">
+                                    Vào màn
+                                  </span>
+                                {/if}
+                                {action.name || action.id}
+                              </span>
                               <span class="flex shrink-0 items-center gap-1">
                                 {#if devCount > 0}
                                   <span
@@ -898,10 +1050,13 @@
     {:else if activeSubTab === 'visualize'}
       <div class="flex min-h-0 flex-1 flex-col p-3.5">
         <HandbookVisualizeView
+          taskId={task.id}
           {handbook}
+          {figmaScreens}
           {hasCodeMap}
           initialScreenId={selectedScreenId ?? ''}
           onJumpToAction={jumpToAction}
+          onJumpToGaps={() => (activeSubTab = 'gaps')}
         />
       </div>
     {:else if activeSubTab === 'gaps'}
@@ -916,13 +1071,15 @@
             <Button size="xs" variant="outline" onclick={() => (searchQuery = '')}>Xóa từ khóa</Button>
           </EmptyState>
         {:else}
-          <HandbookGapsView
-            gaps={filtered.gaps}
-            screens={handbook.screens ?? []}
-            {savingGapId}
-            onSaveGap={handleSaveGap}
-            onJumpToAction={jumpToAction}
-          />
+          {#key task.id}
+            <HandbookGapsView
+              gaps={filtered.gaps}
+              screens={handbook.screens ?? []}
+              {savingGapId}
+              onSaveGap={handleSaveGap}
+              onJumpToAction={jumpToAction}
+            />
+          {/key}
         {/if}
       </div>
     {:else}

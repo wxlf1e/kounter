@@ -44,15 +44,55 @@ fn run_agy_cli(state: &AppState, args: &[&str]) -> Result<(bool, String, String)
     let bin = resolve_agy_bin(state)?;
     let mut cmd = Command::new(&bin);
     util::no_window(&mut cmd);
-    let out = cmd
+    let mut child = cmd
         .args(args)
         .env("PATH", util::augmented_path_env())
         .stdin(std::process::Stdio::null())
-        .output()
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::piped())
+        .spawn()
         .map_err(|e| anyhow!("Không chạy được `{bin} {}`: {e}", args.join(" ")))?;
-    let stdout = strip_ansi(&String::from_utf8_lossy(&out.stdout));
-    let stderr = strip_ansi(&String::from_utf8_lossy(&out.stderr));
-    Ok((out.status.success(), stdout, stderr))
+
+    let stdout_pipe = child.stdout.take();
+    let stderr_pipe = child.stderr.take();
+    let out_handle = std::thread::spawn(move || -> Vec<u8> {
+        let mut buf = Vec::new();
+        if let Some(mut r) = stdout_pipe {
+            let _ = std::io::Read::read_to_end(&mut r, &mut buf);
+        }
+        buf
+    });
+    let err_handle = std::thread::spawn(move || -> Vec<u8> {
+        let mut buf = Vec::new();
+        if let Some(mut r) = stderr_pipe {
+            let _ = std::io::Read::read_to_end(&mut r, &mut buf);
+        }
+        buf
+    });
+
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(15);
+    let status = loop {
+        match child.try_wait() {
+            Ok(Some(st)) => break st,
+            Ok(None) => {
+                if std::time::Instant::now() >= deadline {
+                    let _ = child.kill();
+                    let _ = child.wait();
+                    let _ = out_handle.join();
+                    let _ = err_handle.join();
+                    bail!("Lệnh `{bin} {}` quá thời gian (15s).", args.join(" "));
+                }
+                std::thread::sleep(std::time::Duration::from_millis(60));
+            }
+            Err(e) => bail!("Lỗi chờ `{bin} {}`: {e}", args.join(" ")),
+        }
+    };
+
+    let raw_out = out_handle.join().unwrap_or_default();
+    let raw_err = err_handle.join().unwrap_or_default();
+    let stdout = strip_ansi(&String::from_utf8_lossy(&raw_out));
+    let stderr = strip_ansi(&String::from_utf8_lossy(&raw_err));
+    Ok((status.success(), stdout, stderr))
 }
 
 fn validate_safe_token(raw: &str, label: &str) -> Result<String> {
@@ -390,6 +430,7 @@ fn run_git(repo_root: &Path, args: &[&str]) -> Option<String> {
     let mut cmd = Command::new("git");
     util::no_window(&mut cmd);
     let out = cmd
+        .args(["-c", "core.quotepath=false", "--literal-pathspecs"])
         .args(args)
         .current_dir(repo_root)
         .env("PATH", util::augmented_path_env())
@@ -503,7 +544,11 @@ pub fn get_repo_changed_files_diff(
                 .or_else(|| run_git(repo_root, &["diff", "--", sel]))
                 .unwrap_or_default();
             diff_text = if d.len() > 24_000 {
-                format!("{}\n... (diff được rút gọn ở 24KB)", &d[..24_000])
+                let mut end = 24_000;
+                while end > 0 && !d.is_char_boundary(end) {
+                    end -= 1;
+                }
+                format!("{}\n... (diff được rút gọn ở 24KB)", &d[..end])
             } else {
                 d
             };

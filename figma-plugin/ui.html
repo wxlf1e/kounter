@@ -39,6 +39,13 @@
       margin: 0;
     }
 
+    #nodeInfo {
+      max-height: 76px;
+      overflow-y: auto;
+      line-height: 1.4;
+      padding-right: 2px;
+    }
+
     .row {
       display: flex;
       gap: 8px;
@@ -1243,11 +1250,122 @@
       return `${s.name} (${s.width}×${s.height})`;
     }
 
+    let streamState = null;
+
     window.onmessage = async (event) => {
       const msg = event.data && event.data.pluginMessage;
       if (!msg) return;
 
-      if (msg.type === 'selection') {
+      if (msg.type === 'batch-start') {
+        streamState = {
+          total: Number(msg.total) || 0,
+          autoSend: !!msg.autoSend,
+          featureId: targetFeatureEl.value || '',
+          sentCount: 0,
+          aborted: false,
+        };
+      } else if (msg.type === 'bundle-item') {
+        try {
+          const st = streamState || {
+            total: Number(msg.total) || 1,
+            autoSend: !!msg.autoSend,
+            featureId: targetFeatureEl.value || '',
+            sentCount: 0,
+            aborted: false,
+          };
+          streamState = st;
+          const b = msg.bundle;
+          const nodeLabel = (b && b.meta && b.meta.nodeName) || `Màn hình ${msg.index + 1}`;
+          if (st.autoSend) {
+            try {
+              setLog(`Đang gửi (${msg.index + 1}/${st.total}): ${nodeLabel}...`);
+              const apiPath = st.featureId
+                ? `/api/figma-bundle?taskId=${encodeURIComponent(st.featureId)}`
+                : '/api/figma-bundle';
+              const { res } = await fetchWithFallback(apiPath, {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify(b),
+              });
+              const data = await readJsonSafe(res);
+              if (!res.ok || !data.ok) {
+                const httpErr = new Error(data.error || ('HTTP ' + res.status));
+                httpErr.isHttp = true;
+                throw httpErr;
+              }
+              if (data.taskId) {
+                st.featureId = data.taskId;
+                targetFeatureEl.value = data.taskId;
+              }
+              st.sentCount += 1;
+              parent.postMessage({ pluginMessage: { type: 'bundle-ack', index: msg.index, ok: true } }, '*');
+            } catch (err) {
+              st.aborted = true;
+              if (err && err.isHttp) {
+                setLog(`Lỗi máy chủ khi gửi bundle: ${err.message}`);
+              } else {
+                setBridgeBadge(false, 'Chưa mở Desktop App');
+                setLog(`Không kết nối được Kounter tại ${getBaseUrl()} (${err.message}).\nHãy mở ứng dụng Kounter rồi thử lại, hoặc bấm nút tải .json.`);
+              }
+              parent.postMessage(
+                { pluginMessage: { type: 'bundle-ack', index: msg.index, ok: false, error: err?.message || String(err) } },
+                '*',
+              );
+            }
+          } else {
+            try {
+              const blob = new Blob([JSON.stringify(b)], { type: 'application/json' });
+              const url = URL.createObjectURL(blob);
+              const a = document.createElement('a');
+              a.href = url;
+              a.download = `figma-${nodeLabel.replace(/[^a-z0-9_-]/gi, '_')}.json`;
+              document.body.appendChild(a);
+              a.click();
+              a.remove();
+              setTimeout(() => URL.revokeObjectURL(url), 1500);
+              st.sentCount += 1;
+              setLog(`Đã tải (${msg.index + 1}/${st.total}): ${nodeLabel}.json`);
+              parent.postMessage({ pluginMessage: { type: 'bundle-ack', index: msg.index, ok: true } }, '*');
+            } catch (err) {
+              st.aborted = true;
+              parent.postMessage(
+                { pluginMessage: { type: 'bundle-ack', index: msg.index, ok: false, error: err?.message || String(err) } },
+                '*',
+              );
+            }
+          }
+        } catch (outerErr) {
+          parent.postMessage(
+            {
+              pluginMessage: {
+                type: 'bundle-ack',
+                index: msg.index,
+                ok: false,
+                error: outerErr?.message || String(outerErr),
+              },
+            },
+            '*',
+          );
+        }
+      } else if (msg.type === 'batch-done') {
+        const st = streamState;
+        streamState = null;
+        if (st && !st.aborted) {
+          if (st.autoSend) {
+            await loadFeatures();
+            if (st.featureId) targetFeatureEl.value = st.featureId;
+            setLog(`Đã gửi xong ${st.sentCount} màn hình vào Feature ${st.featureId}!`);
+            parent.postMessage(
+              { pluginMessage: { type: 'notify', text: `Đã gửi ${st.sentCount} màn hình sang Kounter!` } },
+              '*',
+            );
+          } else {
+            setLog(`Đã tải ${st.sentCount} file bundle .json.`);
+          }
+        }
+        isBusy = false;
+        updateButtons();
+      } else if (msg.type === 'selection') {
         const items = msg.items || [];
         selectedCount = items.length;
         selCountEl.textContent = `${items.length} mục`;

@@ -332,7 +332,18 @@ pub fn inspect_google_doc(doc_url_or_id: &str, explicit_tab_id: &str) -> Result<
     let comments_raw = run_gdocs_json(&bin, &["readonly", "list-comments", &doc_id, "--json"])
         .unwrap_or_else(|_| json!([]));
     let open_comments_count = count_open_comments(&comments_raw);
-    let active_lock_holder = detect_active_lock_holder(&info);
+    let mut dump_args = vec!["readonly", "dump-body", &doc_id];
+    if !tab_id.is_empty() {
+        dump_args.push("--tab");
+        dump_args.push(&tab_id);
+    }
+    dump_args.push("--json");
+    let body_raw = run_gdocs_json(&bin, &dump_args).unwrap_or(Value::Null);
+    let active_lock_holder = if body_raw.is_null() {
+        detect_active_lock_holder(&info)
+    } else {
+        detect_active_lock_holder(&body_raw)
+    };
 
     let doc_title = js::or_str(info.get("title"), "");
     let title_low = doc_title.trim().to_ascii_lowercase();
@@ -424,10 +435,14 @@ fn count_open_comments(raw: &Value) -> usize {
         .count()
 }
 
-fn detect_active_lock_holder(doc_info: &Value) -> String {
+fn detect_active_lock_holder(doc_payload: &Value) -> String {
     static RE_LOCK: Lazy<Regex> =
         Lazy::new(|| Regex::new(r"\[\[TLGP_LOCK:([A-Z0-9]+):(\d+):([^\]]+)\]\]").unwrap());
-    let Some(content) = doc_info.pointer("/body/content").and_then(Value::as_array) else {
+    let Some(content) = doc_payload
+        .as_array()
+        .or_else(|| doc_payload.get("content").and_then(Value::as_array))
+        .or_else(|| doc_payload.pointer("/body/content").and_then(Value::as_array))
+    else {
         return String::new();
     };
     let now_epoch = std::time::SystemTime::now()

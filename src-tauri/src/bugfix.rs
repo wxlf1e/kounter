@@ -17,8 +17,8 @@ use serde_json::{json, Value};
 
 use crate::acp::PromptImage;
 use crate::bugfix_graph::{
-    analyze_bug_conflicts, build_feature_code_graph, localize_bug_on_graph, normalize_vi,
-    save_semantic_notes, BugCandidateFile, FeatureCodeGraph,
+    analyze_bug_conflicts, build_feature_code_graph, localize_bug_with_shared_fallback,
+    normalize_vi, save_semantic_notes, BugCandidateFile, FeatureCodeGraph,
 };
 use crate::tasks::{obj_mut, task_dir, task_id_of};
 use crate::util::{self, js};
@@ -120,6 +120,21 @@ pub struct BugFixBrief {
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
+pub struct BugTypeCheckResult {
+    pub ok: bool,
+    pub tool: String,
+    pub duration_ms: u64,
+    pub total_errors: usize,
+    #[serde(default)]
+    pub relevant_errors: Vec<String>,
+    #[serde(default)]
+    pub checked_at: String,
+    #[serde(default)]
+    pub auto_healed: bool,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, Default)]
+#[serde(rename_all = "camelCase")]
 pub struct BugItem {
     pub id: String,
     pub title: String,
@@ -165,6 +180,8 @@ pub struct BugItem {
     pub trace: Option<BugTraceResult>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub fix_brief: Option<BugFixBrief>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub type_check: Option<BugTypeCheckResult>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -177,6 +194,8 @@ pub struct BugInvariant {
     pub files: Vec<String>,
     pub created_at: String,
 }
+
+pub const MAX_WARM_SESSION_TURNS: u32 = 6;
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -193,6 +212,10 @@ pub struct BugfixWorkspace {
     pub invariants: Vec<BugInvariant>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub last_run_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub warm_conversation_id: Option<String>,
+    #[serde(default)]
+    pub warm_session_turns: u32,
 }
 
 fn default_strategy() -> String {
@@ -212,6 +235,8 @@ impl Default for BugfixWorkspace {
             bugs: Vec::new(),
             invariants: Vec::new(),
             last_run_id: None,
+            warm_conversation_id: None,
+            warm_session_turns: 0,
         }
     }
 }
@@ -245,11 +270,9 @@ pub fn load_workspace(tasks_dir: &Path, task_id: &str) -> Result<BugfixWorkspace
 
 pub fn save_workspace(tasks_dir: &Path, task_id: &str, ws: &BugfixWorkspace) -> Result<()> {
     let dir = bugfix_dir(tasks_dir, task_id)?;
-    std::fs::create_dir_all(&dir)?;
     let p = dir.join("bugs.json");
-    let tmp = dir.join("bugs.json.tmp");
-    std::fs::write(&tmp, serde_json::to_string_pretty(ws)?)?;
-    std::fs::rename(&tmp, &p)?;
+    let body = serde_json::to_string_pretty(ws)?;
+    util::atomic_write_bytes(&p, body.as_bytes())?;
     Ok(())
 }
 
@@ -360,6 +383,62 @@ fn derive_short_title(ht: &str, mm: &str) -> String {
     js::slice_utf16(first, 76)
 }
 
+/// Parses RFC-4180 quote-aware TSV rows so multiline Excel/Google Sheets cells (`"line1\nline2"`) stay in a single row.
+fn parse_tsv_rows(raw: &str) -> Vec<Vec<String>> {
+    let mut rows: Vec<Vec<String>> = Vec::new();
+    let mut row: Vec<String> = Vec::new();
+    let mut cell = String::new();
+    let mut in_quotes = false;
+    let chars: Vec<char> = raw.chars().collect();
+    let mut i = 0usize;
+    while i < chars.len() {
+        let ch = chars[i];
+        if in_quotes {
+            if ch == '"' {
+                if chars.get(i + 1) == Some(&'"') {
+                    cell.push('"');
+                    i += 2;
+                    continue;
+                }
+                in_quotes = false;
+                i += 1;
+                continue;
+            }
+            if ch != '\r' {
+                cell.push(ch);
+            }
+            i += 1;
+            continue;
+        }
+        match ch {
+            '"' if cell.is_empty() => {
+                in_quotes = true;
+            }
+            '\t' => {
+                row.push(cell.trim().to_string());
+                cell.clear();
+            }
+            '\n' => {
+                row.push(cell.trim().to_string());
+                cell.clear();
+                if row.iter().any(|c| !c.is_empty()) {
+                    rows.push(std::mem::take(&mut row));
+                } else {
+                    row.clear();
+                }
+            }
+            '\r' => {}
+            _ => cell.push(ch),
+        }
+        i += 1;
+    }
+    row.push(cell.trim().to_string());
+    if row.iter().any(|c| !c.is_empty()) {
+        rows.push(row);
+    }
+    rows
+}
+
 /// Parses 1 or N bugs from messy tester input (`HT:`/`MM:`, `Hiện tại HT:`/`Mong muốn MM:`,
 /// numbered blocks, Excel/Google Sheets TSV rows, or shorthand `HT: ... > ...`).
 pub fn parse_bug_input(raw_text: &str) -> Vec<ParsedBugDraft> {
@@ -369,55 +448,105 @@ pub fn parse_bug_input(raw_text: &str) -> Vec<ParsedBugDraft> {
         return Vec::new();
     }
 
-    // 1. Detect Tab-Separated Values (Excel / Google Sheets / Jira copy-paste)
-    let non_empty_lines: Vec<&str> = trimmed.lines().filter(|l| !l.trim().is_empty()).collect();
-    let tab_lines = non_empty_lines.iter().filter(|l| l.contains('\t')).count();
-    if tab_lines >= 2 && tab_lines * 2 >= non_empty_lines.len() {
+    // 1. Detect quote-aware Tab-Separated Values (Excel / Google Sheets / Jira copy-paste, including single-row pastes)
+    let tsv_rows = parse_tsv_rows(trimmed);
+    let multi_col_rows = tsv_rows.iter().filter(|r| r.len() >= 2).count();
+    if !tsv_rows.is_empty() && multi_col_rows >= 1 && multi_col_rows * 2 >= tsv_rows.len() {
         let mut drafts = Vec::new();
         let mut ht_col: Option<usize> = None;
         let mut mm_col: Option<usize> = None;
         let mut screen_col: Option<usize> = None;
-        for (i, line) in non_empty_lines.iter().enumerate() {
-            let cols: Vec<&str> = line.split('\t').map(str::trim).collect();
-            if i == 0 {
-                let norm_cols: Vec<String> = cols.iter().map(|c| normalize_vi(c)).collect();
-                let looks_header = norm_cols.iter().any(|c| {
-                    c == "ht"
-                        || c.contains("hien tai")
-                        || c.contains("thuc te")
-                        || c == "mm"
-                        || c.contains("mong muon")
-                        || c.contains("ky vong")
-                });
-                if looks_header {
-                    for (ci, nc) in norm_cols.iter().enumerate() {
-                        if ht_col.is_none() && (nc == "ht" || nc.contains("hien tai") || nc.contains("thuc te")) {
-                            ht_col = Some(ci);
-                        } else if mm_col.is_none() && (nc == "mm" || nc.contains("mong muon") || nc.contains("ky vong")) {
-                            mm_col = Some(ci);
-                        } else if screen_col.is_none() && (nc.contains("man") || nc.contains("module") || nc.contains("screen")) {
-                            screen_col = Some(ci);
-                        }
+        let mut data_start = 0usize;
+
+        if let Some(first_cols) = tsv_rows.first() {
+            let norm_cols: Vec<String> = first_cols.iter().map(|c| normalize_vi(c)).collect();
+            let looks_header = norm_cols.iter().any(|c| {
+                c == "ht"
+                    || c.contains("hien tai")
+                    || c.contains("thuc te")
+                    || c == "mm"
+                    || c.contains("mong muon")
+                    || c.contains("ky vong")
+            });
+            if looks_header {
+                for (ci, nc) in norm_cols.iter().enumerate() {
+                    if ht_col.is_none() && (nc == "ht" || nc.contains("hien tai") || nc.contains("thuc te")) {
+                        ht_col = Some(ci);
+                    } else if mm_col.is_none() && (nc == "mm" || nc.contains("mong muon") || nc.contains("ky vong")) {
+                        mm_col = Some(ci);
+                    } else if screen_col.is_none() && (nc.contains("man") || nc.contains("module") || nc.contains("screen")) {
+                        screen_col = Some(ci);
                     }
-                    continue;
                 }
+                data_start = 1;
             }
-            let (ht, mm, extra) = if let (Some(hc), Some(mc)) = (ht_col, mm_col) {
-                let h = cols.get(hc).copied().unwrap_or("").to_string();
-                let m = cols.get(mc).copied().unwrap_or("").to_string();
-                let sc = screen_col.and_then(|c| cols.get(c).copied()).unwrap_or("");
-                (h, m, if sc.is_empty() { String::new() } else { format!("Màn hình: {sc}") })
+        }
+
+        // Precompute headerless longest non-index text columns across the table when headers weren't matched
+        let max_cols = tsv_rows.iter().map(|r| r.len()).max().unwrap_or(0);
+        let (fallback_ht_col, fallback_mm_col) = if ht_col.is_none() && max_cols >= 2 {
+            let mut col_scores: Vec<(usize, usize)> = (0..max_cols)
+                .filter_map(|ci| {
+                    let vals: Vec<&str> = tsv_rows[data_start..]
+                        .iter()
+                        .filter_map(|r| r.get(ci).map(String::as_str))
+                        .map(str::trim)
+                        .filter(|s| !s.is_empty())
+                        .collect();
+                    if vals.is_empty() {
+                        return None;
+                    }
+                    let all_digits = vals.iter().all(|s| s.chars().all(|ch| ch.is_ascii_digit()));
+                    if all_digits {
+                        return None;
+                    }
+                    let total_chars: usize = vals.iter().map(|s| s.chars().count()).sum();
+                    Some((ci, total_chars))
+                })
+                .collect();
+            col_scores.sort_by(|a, b| b.1.cmp(&a.1));
+            if col_scores.len() >= 2 {
+                let mut pair = [col_scores[0].0, col_scores[1].0];
+                pair.sort_unstable();
+                (Some(pair[0]), Some(pair[1]))
+            } else if col_scores.len() == 1 {
+                (Some(col_scores[0].0), None)
             } else {
-                // Heuristic: pick longest two non-index columns as HT & MM
-                let non_idx: Vec<&str> = cols
+                (None, None)
+            }
+        } else {
+            (None, None)
+        };
+
+        for cols in &tsv_rows[data_start..] {
+            let (ht, mm, extra) = if let Some(hc) = ht_col {
+                let h = cols.get(hc).map(String::as_str).unwrap_or("").to_string();
+                let m = mm_col
+                    .and_then(|mc| cols.get(mc).map(String::as_str))
+                    .unwrap_or("")
+                    .to_string();
+                let sc = screen_col.and_then(|c| cols.get(c).map(String::as_str)).unwrap_or("");
+                (h, m, if sc.is_empty() { String::new() } else { format!("Màn hình: {sc}") })
+            } else if let Some(hc) = fallback_ht_col {
+                let h = cols.get(hc).map(String::as_str).unwrap_or("").to_string();
+                let m = fallback_mm_col
+                    .and_then(|mc| cols.get(mc).map(String::as_str))
+                    .unwrap_or("")
+                    .to_string();
+                let meta: Vec<&str> = cols
                     .iter()
-                    .copied()
-                    .filter(|c| !c.is_empty() && !c.chars().all(|ch| ch.is_ascii_digit()))
+                    .enumerate()
+                    .filter(|(ci, s)| {
+                        Some(*ci) != Some(hc)
+                            && Some(*ci) != fallback_mm_col
+                            && !s.is_empty()
+                            && !s.chars().all(|ch| ch.is_ascii_digit())
+                    })
+                    .map(|(_, s)| s.as_str())
                     .collect();
-                let h = non_idx.first().copied().unwrap_or("").to_string();
-                let m = non_idx.get(1).copied().unwrap_or("").to_string();
-                let ex = non_idx.get(2).copied().unwrap_or("").to_string();
-                (h, m, ex)
+                (h, m, meta.join(" · "))
+            } else {
+                (String::new(), String::new(), String::new())
             };
             if !ht.is_empty() || !mm.is_empty() {
                 let cat = classify_bug_category(&ht, &mm, &extra);
@@ -608,37 +737,124 @@ pub fn load_attachment_as_prompt_image(tasks_dir: &Path, task_id: &str, att: &Bu
     })
 }
 
-fn read_snippet_around_lines(repo_root: &Path, rel_path: &str, lines: &[usize]) -> Option<String> {
+/// Extracts meaningful normalized tokens (`len >= 4`) from freeform bug text for snippet anchoring.
+fn query_anchor_tokens(text: &str) -> Vec<String> {
+    let norm = normalize_vi(text);
+    let mut out = Vec::new();
+    let mut seen = HashSet::new();
+    for tok in norm.split_whitespace() {
+        let clean = tok.trim_matches(|c: char| !c.is_alphanumeric() && c != '_' && c != '-');
+        if clean.len() >= 4 && seen.insert(clean.to_string()) {
+            out.push(clean.to_string());
+        }
+        if out.len() >= 14 {
+            break;
+        }
+    }
+    out
+}
+
+/// Reads bounded ±20-line code slices anchored on `matched_lines`, or dynamically discovers
+/// matching lines in `.html`/`.ts` files via `i18n_keys` and `query_tokens`.
+pub fn read_smart_code_slice(
+    repo_root: &Path,
+    rel_path: &str,
+    matched_lines: &[usize],
+    i18n_keys: &[String],
+    query_tokens: &[String],
+    max_bytes: usize,
+) -> Option<String> {
+    if max_bytes < 64 {
+        return None;
+    }
     let abs = repo_root.join(rel_path);
     let raw = std::fs::read_to_string(&abs).ok()?;
     let all: Vec<&str> = raw.lines().collect();
     if all.is_empty() {
         return None;
     }
-    if lines.is_empty() {
-        // Show concise head slice (first 24 lines) if small file
-        if all.len() <= 55 {
-            return Some(
-                all.iter()
-                    .enumerate()
-                    .map(|(i, l)| format!("{:>4} | {l}", i + 1))
-                    .collect::<Vec<_>>()
-                    .join("\n"),
-            );
+
+    let mut anchors: Vec<usize> = Vec::new();
+    for &ln in matched_lines {
+        if ln >= 1 && ln <= all.len() && !anchors.contains(&ln) {
+            anchors.push(ln);
+            if anchors.len() >= 2 {
+                break;
+            }
         }
-        return None;
     }
-    let mut blocks: Vec<String> = Vec::new();
-    for &ln in lines.iter().take(2) {
-        let start = ln.saturating_sub(10).max(1);
-        let end = (ln + 12).min(all.len());
-        let body = (start..=end)
-            .map(|i| format!("{:>4} | {}", i, all[i - 1]))
-            .collect::<Vec<_>>()
-            .join("\n");
-        blocks.push(body);
+
+    if anchors.is_empty() && !i18n_keys.is_empty() {
+        for (idx, line) in all.iter().enumerate() {
+            if i18n_keys.iter().any(|k| !k.is_empty() && line.contains(k.as_str())) {
+                anchors.push(idx + 1);
+                if anchors.len() >= 2 {
+                    break;
+                }
+            }
+        }
     }
-    Some(blocks.join("\n  ...\n"))
+
+    if anchors.is_empty() && !query_tokens.is_empty() {
+        let mut line_scores: Vec<(usize, usize)> = Vec::new();
+        for (idx, line) in all.iter().enumerate() {
+            let norm_line = normalize_vi(line);
+            let hits = query_tokens.iter().filter(|t| t.len() >= 4 && norm_line.contains(t.as_str())).count();
+            if hits > 0 {
+                line_scores.push((idx + 1, hits));
+            }
+        }
+        line_scores.sort_by(|a, b| b.1.cmp(&a.1).then_with(|| a.0.cmp(&b.0)));
+        for (ln, _) in line_scores.into_iter().take(2) {
+            anchors.push(ln);
+        }
+    }
+
+    let formatted = if anchors.is_empty() {
+        if all.len() <= 80 {
+            all.iter()
+                .enumerate()
+                .map(|(i, l)| format!("{:>4} | {l}", i + 1))
+                .collect::<Vec<_>>()
+                .join("\n")
+        } else {
+            return None;
+        }
+    } else {
+        anchors.sort_unstable();
+        let mut ranges: Vec<(usize, usize)> = Vec::new();
+        for ln in anchors {
+            let start = ln.saturating_sub(20).max(1);
+            let end = (ln + 20).min(all.len());
+            if let Some(last) = ranges.last_mut() {
+                if start <= last.1 + 2 {
+                    last.1 = last.1.max(end);
+                    continue;
+                }
+            }
+            ranges.push((start, end));
+        }
+        let mut blocks: Vec<String> = Vec::with_capacity(ranges.len());
+        for (start, end) in ranges {
+            let body = (start..=end)
+                .map(|i| format!("{:>4} | {}", i, all[i - 1]))
+                .collect::<Vec<_>>()
+                .join("\n");
+            blocks.push(body);
+        }
+        blocks.join("\n  ...\n")
+    };
+
+    if formatted.len() <= max_bytes {
+        return Some(formatted);
+    }
+    let clipped = truncate_utf8_bytes(&formatted, max_bytes);
+    if let Some(pos) = clipped.rfind('\n') {
+        if pos > 40 {
+            return Some(format!("{}\n  ... (truncated)", &clipped[..pos]));
+        }
+    }
+    Some(clipped)
 }
 
 fn run_git_output(repo_root: &Path, args: &[&str]) -> Result<String> {
@@ -867,10 +1083,12 @@ pub fn build_bug_trace_packet(
     md.push(String::new());
 
     // Graph-localized candidate files & excerpts
+    let trace_tokens = query_anchor_tokens(&format!("{} {} {}", bug.ht, bug.mm, bug.extra_context));
     let active_cands: Vec<&BugCandidateFile> = bug.candidates.iter().filter(|c| !c.excluded).take(6).collect();
     if !active_cands.is_empty() {
         md.push("## FILE CODE LIÊN QUAN ĐÃ ĐỊNH VỊ TỪ KNOWLEDGE GRAPH".into());
-        for c in &active_cands {
+        let mut snippet_budget = 5_000usize;
+        for (idx, c) in active_cands.iter().enumerate() {
             let ln_str = if c.matched_lines.is_empty() {
                 String::new()
             } else {
@@ -890,8 +1108,16 @@ pub fn build_bug_trace_packet(
                 format!(" — {}", c.reasons.join("; "))
             };
             md.push(format!("- `{}{ln_str}`{why}", c.rel_path));
-            if !c.matched_lines.is_empty() {
-                if let Some(snip) = read_snippet_around_lines(repo_root, &c.rel_path, &c.matched_lines) {
+            if idx < 3 && snippet_budget >= 400 {
+                if let Some(snip) = read_smart_code_slice(
+                    repo_root,
+                    &c.rel_path,
+                    &c.matched_lines,
+                    &bug.matched_i18n_keys,
+                    &trace_tokens,
+                    snippet_budget.min(2_200),
+                ) {
+                    snippet_budget = snippet_budget.saturating_sub(snip.len());
                     md.push(format!("  ```ts\n{snip}\n  ```"));
                 }
             }
@@ -980,6 +1206,22 @@ pub fn build_bug_trace_packet(
         for ep in endpoints {
             md.push(format!("- {ep}"));
         }
+        md.push(String::new());
+    }
+
+    // Matched Business Handbook context (screen rules, APIs, edge cases, resolved gap notes)
+    let hb_query = format!("{} {} {} {}", bug.title, bug.ht, bug.mm, bug.extra_context);
+    let cand_paths: Vec<String> = bug
+        .candidates
+        .iter()
+        .filter(|c| !c.excluded)
+        .map(|c| c.rel_path.clone())
+        .collect();
+    if let Some(hb_ctx) =
+        crate::bizflow::extract_relevant_handbook_context(tasks_dir, &tid, &hb_query, &cand_paths, 4_500)
+    {
+        md.push("## NGỮ CẢNH NGHIỆP VỤ TỪ SỔ TAY (TLNV ↔ CODE)".into());
+        md.push(hb_ctx);
         md.push(String::new());
     }
 
@@ -1128,6 +1370,454 @@ pub fn apply_bug_trace_result(
     Ok(())
 }
 
+/// Records an active Fix Bug warm ACP conversation turn for incremental prompt-cache reuse.
+pub fn record_warm_session_turn(
+    tasks_dir: &Path,
+    task_id: &str,
+    new_cid: &str,
+    was_reset: bool,
+) -> Result<()> {
+    let cid = new_cid.trim();
+    if cid.is_empty() {
+        return Ok(());
+    }
+    let mut ws = load_workspace(tasks_dir, task_id)?;
+    ws.warm_conversation_id = Some(cid.to_string());
+    ws.warm_session_turns = if was_reset {
+        1
+    } else {
+        ws.warm_session_turns.saturating_add(1)
+    };
+    save_workspace(tasks_dir, task_id, &ws)
+}
+
+/// Clears the persisted Fix Bug warm session so the next run starts completely fresh.
+pub fn reset_warm_session(tasks_dir: &Path, task_id: &str) -> Result<BugfixWorkspace> {
+    let mut ws = load_workspace(tasks_dir, task_id)?;
+    ws.warm_conversation_id = None;
+    ws.warm_session_turns = 0;
+    save_workspace(tasks_dir, task_id, &ws)?;
+    Ok(ws)
+}
+
+fn is_typecheck_target_file(rel: &str) -> bool {
+    let low = rel.trim().to_ascii_lowercase();
+    low.ends_with(".ts") || low.ends_with(".tsx") || low.ends_with(".mts") || low.ends_with(".html")
+}
+
+fn extract_tsc_error_file(line_norm: &str) -> String {
+    if let Some(pos) = line_norm.find("): error ") {
+        let before = &line_norm[..pos];
+        if let Some(paren) = before.rfind('(') {
+            return before[..paren].trim_start_matches("./").to_ascii_lowercase();
+        }
+    }
+    for pat in [" - error ", ": error "] {
+        if let Some(pos) = line_norm.find(pat) {
+            let mut before = line_norm[..pos].trim();
+            // Strip trailing `:line:col` when present
+            for _ in 0..2 {
+                if let Some((head, tail)) = before.rsplit_once(':') {
+                    if !tail.is_empty() && tail.chars().all(|c| c.is_ascii_digit()) {
+                        before = head;
+                        continue;
+                    }
+                }
+                break;
+            }
+            return before.trim_start_matches("./").to_ascii_lowercase();
+        }
+    }
+    String::new()
+}
+
+/// Parses `tsc --pretty false` and Angular `ngc --noEmit` diagnostics, ignoring non-fatal warnings,
+/// and filters errors to `changed_files` when non-empty.
+pub fn parse_tsc_errors(output: &str, changed_files: &[String]) -> (usize, Vec<String>) {
+    let norm_changed: Vec<String> = changed_files
+        .iter()
+        .map(|f| f.trim().trim_start_matches("./").replace('\\', "/").to_ascii_lowercase())
+        .filter(|f| !f.is_empty())
+        .collect();
+
+    let mut total_errors = 0usize;
+    let mut in_changed: Vec<String> = Vec::new();
+    let mut other: Vec<String> = Vec::new();
+
+    for raw_line in output.lines() {
+        let clean = raw_line.trim();
+        if clean.is_empty() {
+            continue;
+        }
+        if clean.contains(": warning ") || clean.contains(" - warning ") {
+            continue;
+        }
+        let is_err = clean.contains(": error TS")
+            || clean.contains(" - error TS")
+            || clean.contains(" - error NG")
+            || clean.contains(": error NG");
+        if !is_err {
+            continue;
+        }
+        total_errors += 1;
+        let line_norm = clean.replace('\\', "/");
+        let file_part = extract_tsc_error_file(&line_norm);
+        let belongs = !norm_changed.is_empty()
+            && !file_part.is_empty()
+            && norm_changed
+                .iter()
+                .any(|cf| file_part == *cf || file_part.ends_with(cf) || cf.ends_with(&file_part));
+        if belongs {
+            if in_changed.len() < 12 {
+                in_changed.push(line_norm);
+            }
+        } else if other.len() < 12 {
+            other.push(line_norm);
+        }
+    }
+
+    let relevant = if norm_changed.is_empty() { other } else { in_changed };
+    (total_errors, relevant)
+}
+
+/// Runs fast TypeScript (`tsc`) or Angular template+TypeScript (`ngc` when `.html` files changed)
+/// right after Fix Bug finishes. Returns `None` when inapplicable or tool binaries are missing.
+pub fn run_fast_typecheck(repo_root: &Path, changed_files: &[String]) -> Option<BugTypeCheckResult> {
+    if !changed_files.iter().any(|f| is_typecheck_target_file(f)) {
+        return None;
+    }
+
+    let tsconfig = if repo_root.join("tsconfig.app.json").is_file() {
+        "tsconfig.app.json"
+    } else if repo_root.join("tsconfig.json").is_file() {
+        "tsconfig.json"
+    } else {
+        return None;
+    };
+
+    let has_html = changed_files.iter().any(|f| {
+        let low = f.trim().to_ascii_lowercase();
+        low.ends_with(".html") || low.ends_with(".htm")
+    });
+
+    #[cfg(windows)]
+    let (ngc_name, tsc_name) = ("ngc.cmd", "tsc.cmd");
+    #[cfg(not(windows))]
+    let (ngc_name, tsc_name) = ("ngc", "tsc");
+
+    let ngc_bin = repo_root.join("node_modules/.bin").join(ngc_name);
+    let tsc_bin = repo_root.join("node_modules/.bin").join(tsc_name);
+    let (tool_bin, tool_label, args, timeout_secs): (PathBuf, String, Vec<&str>, u64) =
+        if has_html && ngc_bin.is_file() {
+            (
+                ngc_bin,
+                format!("ngc -p {tsconfig}"),
+                vec!["-p", tsconfig, "--noEmit"],
+                25,
+            )
+        } else if tsc_bin.is_file() {
+            (
+                tsc_bin,
+                format!("tsc -p {tsconfig}"),
+                vec!["-p", tsconfig, "--noEmit", "--skipLibCheck", "--pretty", "false"],
+                20,
+            )
+        } else {
+            return None;
+        };
+
+    let started = std::time::Instant::now();
+    let mut cmd = std::process::Command::new(&tool_bin);
+    util::no_window(&mut cmd);
+    cmd.args(&args)
+        .current_dir(repo_root)
+        .env("PATH", util::augmented_path_env())
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::piped());
+
+    let mut child = cmd.spawn().ok()?;
+    let stdout_pipe = child.stdout.take();
+    let stderr_pipe = child.stderr.take();
+
+    let out_handle = std::thread::spawn(move || {
+        use std::io::Read;
+        let mut buf = String::new();
+        if let Some(mut p) = stdout_pipe {
+            let _ = p.read_to_string(&mut buf);
+        }
+        buf
+    });
+    let err_handle = std::thread::spawn(move || {
+        use std::io::Read;
+        let mut buf = String::new();
+        if let Some(mut p) = stderr_pipe {
+            let _ = p.read_to_string(&mut buf);
+        }
+        buf
+    });
+
+    let deadline = std::time::Duration::from_secs(timeout_secs);
+    let mut timed_out = false;
+    let exit_status = loop {
+        match child.try_wait() {
+            Ok(Some(st)) => break Some(st),
+            Ok(None) => {
+                if started.elapsed() >= deadline {
+                    timed_out = true;
+                    let _ = child.kill();
+                    let _ = child.wait();
+                    break None;
+                }
+                std::thread::sleep(std::time::Duration::from_millis(25));
+            }
+            Err(_) => break None,
+        }
+    };
+
+    let stdout = out_handle.join().unwrap_or_default();
+    let stderr = err_handle.join().unwrap_or_default();
+    let duration_ms = started.elapsed().as_millis() as u64;
+
+    if timed_out {
+        return Some(BugTypeCheckResult {
+            ok: false,
+            tool: tool_label,
+            duration_ms,
+            total_errors: 1,
+            relevant_errors: vec![format!("Type-check vượt quá {timeout_secs}s (đã tự dừng để không treo).")],
+            checked_at: util::now_iso(),
+            auto_healed: false,
+        });
+    }
+
+    let combined = format!("{stdout}\n{stderr}");
+    let (total_errors, mut relevant_errors) = parse_tsc_errors(&combined, changed_files);
+    let exit_ok = exit_status.map(|s| s.success()).unwrap_or(false);
+
+    let ok = if exit_ok {
+        true
+    } else if !changed_files.is_empty() && total_errors > 0 && relevant_errors.is_empty() {
+        true
+    } else {
+        if relevant_errors.is_empty() {
+            let fallback = combined
+                .lines()
+                .map(str::trim)
+                .find(|l| !l.is_empty())
+                .unwrap_or("Type-check trả về mã lỗi khác 0.")
+                .to_string();
+            relevant_errors.push(fallback);
+        }
+        false
+    };
+
+    Some(BugTypeCheckResult {
+        ok,
+        tool: tool_label,
+        duration_ms,
+        total_errors,
+        relevant_errors,
+        checked_at: util::now_iso(),
+        auto_healed: false,
+    })
+}
+
+/// Extracts `(rel_path, line)` from a `tsc` / `ngc` diagnostic line for auto-heal snippet loading.
+fn parse_diagnostic_file_line(err_line: &str) -> Option<(String, usize)> {
+    let clean = err_line.trim().replace('\\', "/");
+    if let Some(pos) = clean.find("): error ") {
+        let before = &clean[..pos];
+        if let Some(paren) = before.rfind('(') {
+            let file = before[..paren].trim_start_matches("./").to_string();
+            let line_num = before[paren + 1..]
+                .split(',')
+                .next()
+                .and_then(|s| s.trim().parse::<usize>().ok())
+                .unwrap_or(1);
+            if !file.is_empty() {
+                return Some((file, line_num));
+            }
+        }
+    }
+    for pat in [" - error ", ": error "] {
+        if let Some(pos) = clean.find(pat) {
+            let head = &clean[..pos];
+            if let Some((path_and_ln, _col)) = head.rsplit_once(':') {
+                if let Some((path_raw, ln_raw)) = path_and_ln.rsplit_once(':') {
+                    if let Ok(line_num) = ln_raw.trim().parse::<usize>() {
+                        let file = path_raw.trim().trim_start_matches("./").to_string();
+                        if !file.is_empty() {
+                            return Some((file, line_num));
+                        }
+                    }
+                }
+            }
+        }
+    }
+    None
+}
+
+/// Builds a lean 1-shot auto-heal prompt targeting only the compile/template errors after a Fix Bug run.
+pub fn build_bugfix_auto_heal_packet(
+    repo_root: &Path,
+    bug_ids: &[String],
+    tc: &BugTypeCheckResult,
+    changed_files: &[String],
+) -> String {
+    let mut file_lines: HashMap<String, Vec<usize>> = HashMap::new();
+    for err in &tc.relevant_errors {
+        if let Some((f, ln)) = parse_diagnostic_file_line(err) {
+            let list = file_lines.entry(f).or_default();
+            if !list.contains(&ln) {
+                list.push(ln);
+            }
+        }
+    }
+
+    let mut md: Vec<String> = vec![
+        format!("# [KOUNTER AUTO-HEAL] VÁ LỖI BIÊN DỊCH ({})", tc.tool),
+        format!("- **Bug đang sửa**: `{}`", bug_ids.join("`, `")),
+        format!(
+            "- **File đã sửa gần nhất**: `{}`",
+            if changed_files.is_empty() {
+                "(xem trong lỗi bên dưới)".to_string()
+            } else {
+                changed_files.join("`, `")
+            }
+        ),
+        String::new(),
+        "## DANH SÁCH LỖI CẦN VÁ NGAY (CHỈ SỬA ĐỂ HẾT LỖI, KHÔNG PHÁ LOGIC VỪA SỬA)".into(),
+    ];
+    for err in tc.relevant_errors.iter().take(12) {
+        md.push(format!("- `{}`", err.trim()));
+    }
+    md.push(String::new());
+
+    if !file_lines.is_empty() {
+        md.push("## ĐOẠN CODE QUANH VỊ TRÍ LỖI".into());
+        let mut keys: Vec<String> = file_lines.keys().cloned().collect();
+        keys.sort();
+        let mut budget = 6_000usize;
+        for f in keys.into_iter().take(4) {
+            if budget < 400 {
+                break;
+            }
+            if let Some(lines) = file_lines.get(&f) {
+                if let Some(snip) = read_smart_code_slice(repo_root, &f, lines, &[], &[], budget.min(1_800)) {
+                    budget = budget.saturating_sub(snip.len());
+                    md.push(format!("### `{f}`\n```ts\n{snip}\n```"));
+                }
+            }
+        }
+        md.push(String::new());
+    }
+
+    let first_id = bug_ids.first().cloned().unwrap_or_else(|| "BUG-01".into());
+    md.push("## ĐỊNH DẠNG BÁO CÁO KẾT QUẢ (BẮT BUỘC ĐẶT Ở CUỐI PHẢN HỒI)".into());
+    md.push(format!(
+        r#"```kounter-bug-result
+{{
+  "bugs": [
+    {{
+      "id": "{first_id}",
+      "status": "fixed",
+      "rootCause": "Mô tả ngắn lỗi TS/template đã vá",
+      "summary": "Đã vá xong lỗi biên dịch sau khi sửa bug",
+      "selfTestHint": "Kiểm tra lại chức năng trên màn hình",
+      "whatChanged": ["Vá lỗi biên dịch TypeScript/Angular template"],
+      "localTestSteps": ["Mở lại màn hình và thao tác xác nhận chạy ổn định"],
+      "testerReply": "Đã xử lý và kiểm tra biên dịch ổn định.",
+      "changedFiles": ["..."],
+      "suggestedInvariant": ""
+    }}
+  ]
+}}
+```"#
+    ));
+    md.join("\n")
+}
+
+/// Auto-saves or updates a regression invariant from `suggestedInvariant` or a resolved re-fix note,
+/// deduplicating by normalized rule text and capping at 24 entries.
+pub fn upsert_learned_invariant(
+    invariants: &mut Vec<BugInvariant>,
+    bug: &BugItem,
+    suggested: &str,
+    now: &str,
+) {
+    let clean_suggested = suggested.trim();
+    let rule = if !clean_suggested.is_empty() {
+        clean_suggested.to_string()
+    } else {
+        let fail_note = bug.latest_fail_note.as_deref().unwrap_or("").trim();
+        let root = bug.root_cause.as_deref().unwrap_or("").trim();
+        if !fail_note.is_empty() && !root.is_empty() {
+            format!(
+                "Tránh tái diễn: {} — {}",
+                util::js::slice_utf16(fail_note, 110),
+                util::js::slice_utf16(root, 140)
+            )
+        } else {
+            return;
+        }
+    };
+
+    let norm_rule = normalize_vi(&rule);
+    if norm_rule.is_empty() {
+        return;
+    }
+
+    let duplicate_other = invariants
+        .iter()
+        .any(|inv| inv.bug_id != bug.id && normalize_vi(&inv.rule) == norm_rule);
+    if duplicate_other {
+        return;
+    }
+
+    let is_refix = bug.latest_fail_note.as_deref().is_some_and(|n| !n.trim().is_empty());
+    if let Some(existing) = invariants.iter_mut().find(|i| i.bug_id == bug.id) {
+        if is_refix || normalize_vi(&existing.rule) != norm_rule {
+            existing.rule = rule;
+            existing.files = bug.changed_files.clone();
+            existing.created_at = now.to_string();
+        }
+    } else {
+        invariants.push(BugInvariant {
+            id: format!("inv-{}", js::base36(js::now_ms())),
+            bug_id: bug.id.clone(),
+            rule,
+            files: bug.changed_files.clone(),
+            created_at: now.to_string(),
+        });
+    }
+
+    if invariants.len() > 24 {
+        let excess = invariants.len() - 24;
+        invariants.drain(..excess);
+    }
+}
+
+/// Attaches the latest `BugTypeCheckResult` to each targeted bug in the workspace.
+pub fn apply_typecheck_to_bugs(
+    tasks_dir: &Path,
+    task_id: &str,
+    bug_ids: &[String],
+    tc: &BugTypeCheckResult,
+) -> Result<()> {
+    let mut ws = load_workspace(tasks_dir, task_id)?;
+    let mut changed = false;
+    for b in &mut ws.bugs {
+        if bug_ids.contains(&b.id) {
+            b.type_check = Some(tc.clone());
+            changed = true;
+        }
+    }
+    if changed {
+        save_workspace(tasks_dir, task_id, &ws)?;
+    }
+    Ok(())
+}
+
 /// Builds the surgical Knowledge-Graph-backed Bugfix / Re-Fix prompt + native ACP image attachments.
 pub fn build_bugfix_packet(
     tasks_dir: &Path,
@@ -1263,6 +1953,28 @@ pub fn build_bugfix_packet(
         md.push(String::new());
     }
 
+    // 3b. Relevant Business Handbook Context (zero-LLM extract from handbook.json)
+    let hb_query = selected
+        .iter()
+        .map(|b| format!("{} {} {} {}", b.title, b.ht, b.mm, b.extra_context))
+        .collect::<Vec<_>>()
+        .join(" ");
+    let hb_cands: Vec<String> = selected
+        .iter()
+        .flat_map(|b| b.candidates.iter().filter(|c| !c.excluded).map(|c| c.rel_path.clone()))
+        .collect();
+    if let Some(hb_ctx) = crate::bizflow::extract_relevant_handbook_context(
+        tasks_dir,
+        &tid,
+        &hb_query,
+        &hb_cands,
+        if is_fast { 3_600 } else { 5_500 },
+    ) {
+        md.push("## NGỮ CẢNH NGHIỆP VỤ TỪ SỔ TAY (TLNV ↔ CODE)".into());
+        md.push(hb_ctx);
+        md.push(String::new());
+    }
+
     // 4. Per-Bug Specifications + Pre-Resolved Files + Re-Fix Feedback & Native Images
     md.push(format!("## DANH SÁCH {} BUG CẦN XỬ LÝ", selected.len()));
     let mut included_snippets: HashSet<String> = HashSet::new();
@@ -1338,12 +2050,14 @@ pub fn build_bugfix_packet(
             }
         }
 
-        // Pre-resolved target files & code excerpts
+        // Pre-resolved target files & smart inline code excerpts
         let max_cands = if is_fast { 3 } else { 6 };
+        let bug_tokens = query_anchor_tokens(&format!("{} {} {}", b.ht, b.mm, b.extra_context));
+        let mut bug_snippet_budget = if is_fast { 4_800usize } else { 7_200usize };
         let active_cands: Vec<&BugCandidateFile> = b.candidates.iter().filter(|c| !c.excluded).take(max_cands).collect();
         if !active_cands.is_empty() {
             md.push("- **File đích đã định vị từ Knowledge Graph**:".into());
-            for c in &active_cands {
+            for (idx, c) in active_cands.iter().enumerate() {
                 let ln_str = if c.matched_lines.is_empty() {
                     String::new()
                 } else {
@@ -1355,8 +2069,16 @@ pub fn build_bugfix_packet(
                     format!(" — {}", c.reasons.join("; "))
                 };
                 md.push(format!("  - `{}{ln_str}`{why}", c.rel_path));
-                if !c.matched_lines.is_empty() && included_snippets.insert(c.rel_path.clone()) {
-                    if let Some(snip) = read_snippet_around_lines(repo_root, &c.rel_path, &c.matched_lines) {
+                if idx < 3 && bug_snippet_budget >= 400 && included_snippets.insert(c.rel_path.clone()) {
+                    if let Some(snip) = read_smart_code_slice(
+                        repo_root,
+                        &c.rel_path,
+                        &c.matched_lines,
+                        &b.matched_i18n_keys,
+                        &bug_tokens,
+                        bug_snippet_budget.min(2_400),
+                    ) {
+                        bug_snippet_budget = bug_snippet_budget.saturating_sub(snip.len());
                         md.push(format!("    ```ts\n{snip}\n    ```"));
                     }
                 }
@@ -1539,6 +2261,7 @@ pub fn apply_bugfix_run_results(
     response_text: &str,
     targeted_bug_ids: &[String],
     pre_dirty: &[String],
+    mode: &str,
 ) -> Result<()> {
     let tid = task_id_of(task);
     let mut ws = load_workspace(tasks_dir, &tid)?;
@@ -1557,7 +2280,9 @@ pub fn apply_bugfix_run_results(
         .map(|o| (o.id.trim().to_ascii_uppercase(), o))
         .collect();
 
+    let is_plan_mode = mode.trim().eq_ignore_ascii_case("plan");
     let run_ok = run_status == "SUCCESS";
+    let has_explicit_outcomes = !outcomes.is_empty();
 
     for bug in &mut ws.bugs {
         if !targeted_bug_ids.contains(&bug.id) {
@@ -1567,36 +2292,56 @@ pub fn apply_bugfix_run_results(
         let matched = outcome_map.get(&key).copied();
 
         let next_status = if !run_ok {
-            if run_status == "CANCELLED" {
+            if run_status == "CANCELLED" || bug.latest_fail_note.is_none() {
                 "open".to_string()
-            } else if bug.latest_fail_note.is_some() {
+            } else {
+                "failed".to_string()
+            }
+        } else if is_plan_mode {
+            if bug.latest_fail_note.is_some() {
                 "failed".to_string()
             } else {
                 "open".to_string()
             }
         } else if let Some(o) = matched {
-            if o.status.eq_ignore_ascii_case("blocked") || o.status.eq_ignore_ascii_case("failed") {
+            let st_low = o.status.trim().to_ascii_lowercase();
+            if st_low == "blocked" || st_low == "failed" {
                 "failed".to_string()
+            } else if st_low == "be_issue" {
+                "be_issue".to_string()
+            } else if st_low == "no_change" || st_low == "skipped" {
+                "open".to_string()
             } else {
                 "ready_to_test".to_string()
             }
+        } else if has_explicit_outcomes {
+            "open".to_string()
+        } else if targeted_bug_ids.len() > 1 && newly_dirty.is_empty() {
+            "open".to_string()
         } else {
             "ready_to_test".to_string()
         };
 
-        let mut files: Vec<String> = matched
-            .map(|o| {
-                o.changed_files
-                    .iter()
-                    .map(|f| f.trim().replace('\\', "/"))
-                    .filter(|f| !f.is_empty())
-                    .collect::<Vec<_>>()
-            })
-            .unwrap_or_default();
-        if files.is_empty() && run_ok {
-            // Fallback: if single bug targeted, attribute newly dirty files; otherwise intersect dirty files with candidates
+        let mut files: Vec<String> = if is_plan_mode || next_status == "be_issue" || (has_explicit_outcomes && matched.is_none()) {
+            Vec::new()
+        } else {
+            matched
+                .map(|o| {
+                    o.changed_files
+                        .iter()
+                        .map(|f| f.trim().replace('\\', "/"))
+                        .filter(|f| !f.is_empty())
+                        .collect::<Vec<_>>()
+                })
+                .unwrap_or_default()
+        };
+        if !is_plan_mode
+            && files.is_empty()
+            && run_ok
+            && next_status == "ready_to_test"
+        {
             if targeted_bug_ids.len() == 1 {
-                files = if !newly_dirty.is_empty() { newly_dirty.clone() } else { post_dirty.clone() };
+                files = newly_dirty.clone();
             } else {
                 let cand_set: HashSet<&str> = bug
                     .candidates
@@ -1604,7 +2349,7 @@ pub fn apply_bugfix_run_results(
                     .filter(|c| !c.excluded)
                     .map(|c| c.rel_path.as_str())
                     .collect();
-                files = post_dirty
+                files = newly_dirty
                     .iter()
                     .filter(|f| cand_set.contains(f.as_str()))
                     .cloned()
@@ -1622,7 +2367,11 @@ pub fn apply_bugfix_run_results(
         }
 
         let root_cause = matched.map(|o| o.root_cause.clone()).unwrap_or_default();
-        let summary = matched.map(|o| o.summary.clone()).unwrap_or_default();
+        let summary = if has_explicit_outcomes && matched.is_none() && run_ok {
+            "Chưa được Agent xử lý trong lượt này".to_string()
+        } else {
+            matched.map(|o| o.summary.clone()).unwrap_or_default()
+        };
         let self_test_hint = matched.map(|o| o.self_test_hint.clone()).unwrap_or_default();
 
         if !root_cause.is_empty() {
@@ -1632,7 +2381,7 @@ pub fn apply_bugfix_run_results(
             bug.self_test_hint = Some(self_test_hint.clone());
         }
 
-        if run_ok && next_status != "failed" {
+        if run_ok && !is_plan_mode && next_status == "ready_to_test" {
             if let Some(o) = matched {
                 let mut what_changed: Vec<String> = o
                     .what_changed
@@ -1689,18 +2438,10 @@ pub fn apply_bugfix_run_results(
             last_att.changed_files = files.clone();
         }
 
-        // Auto-save suggested invariant (if non-empty and not duplicate)
-        if let Some(o) = matched {
-            let inv_text = o.suggested_invariant.trim();
-            if !inv_text.is_empty() && !ws.invariants.iter().any(|i| i.bug_id == bug.id) {
-                ws.invariants.push(BugInvariant {
-                    id: format!("inv-{}", js::base36(js::now_ms())),
-                    bug_id: bug.id.clone(),
-                    rule: inv_text.to_string(),
-                    files: bug.changed_files.clone(),
-                    created_at: now.clone(),
-                });
-            }
+        // Auto-save learned or AI-suggested invariant cleanly (deduplicated & capped at 24)
+        if run_ok && !is_plan_mode && next_status == "ready_to_test" {
+            let suggested = matched.map(|o| o.suggested_invariant.as_str()).unwrap_or("");
+            upsert_learned_invariant(&mut ws.invariants, bug, suggested, &now);
         }
 
         bug.status = next_status;
@@ -1932,7 +2673,12 @@ pub fn run_bugfix_verify(repo_root: &Path, kind: &str, custom_cmd: &str) -> Resu
 }
 
 /// Re-localizes all open/failed bugs in `ws` against an updated `FeatureCodeGraph` (preserving pinned/excluded flags).
-pub fn relocalize_workspace_bugs(ws: &mut BugfixWorkspace, graph: &FeatureCodeGraph, task: &Value) {
+pub fn relocalize_workspace_bugs(
+    repo_root: &Path,
+    ws: &mut BugfixWorkspace,
+    graph: &FeatureCodeGraph,
+    task: &Value,
+) {
     let screens = task.get("screens").and_then(Value::as_array);
     for b in &mut ws.bugs {
         let route_hint = b
@@ -1952,7 +2698,7 @@ pub fn relocalize_workspace_bugs(ws: &mut BugfixWorkspace, graph: &FeatureCodeGr
             .map(|c| c.rel_path.clone())
             .collect();
 
-        let loc = localize_bug_on_graph(graph, &b.ht, &b.mm, &b.extra_context, route_hint);
+        let loc = localize_bug_with_shared_fallback(repo_root, graph, &b.ht, &b.mm, &b.extra_context, route_hint);
         let mut merged = pinned;
         for mut c in loc.candidates {
             if merged.iter().any(|p| p.rel_path == c.rel_path) {
@@ -2137,6 +2883,7 @@ Mong muốn MM: Clear cache
                     network_snippet: String::new(),
                     trace: None,
                     fix_brief: None,
+                    type_check: None,
                 },
                 BugItem {
                     id: "BUG-02".into(),
@@ -2165,10 +2912,13 @@ Mong muốn MM: Clear cache
                     network_snippet: String::new(),
                     trace: None,
                     fix_brief: None,
+                    type_check: None,
                 },
             ],
             invariants: Vec::new(),
             last_run_id: None,
+            warm_conversation_id: None,
+            warm_session_turns: 0,
         };
 
         let preview = preview_commit_done_bugs(&repo, &ws, &["BUG-01".into()]).unwrap();
@@ -2291,9 +3041,12 @@ Mong muốn MM: Clear cache
                 network_snippet: String::new(),
                 trace: None,
                 fix_brief: None,
+                type_check: None,
             }],
             invariants: Vec::new(),
             last_run_id: None,
+            warm_conversation_id: None,
+            warm_session_turns: 0,
         };
         let graph = FeatureCodeGraph {
             ok: true,
@@ -2424,9 +3177,12 @@ Mong muốn MM: Clear cache
                 network_snippet: big_snippet.clone(),
                 trace: None,
                 fix_brief: None,
+                type_check: None,
             }],
             invariants: Vec::new(),
             last_run_id: None,
+            warm_conversation_id: None,
+            warm_session_turns: 0,
         };
         let graph = FeatureCodeGraph {
             ok: true,
@@ -2517,9 +3273,12 @@ Mong muốn MM: Clear cache
                 network_snippet: String::new(),
                 trace: Some(existing_trace.clone()),
                 fix_brief: None,
+                type_check: None,
             }],
             invariants: Vec::new(),
             last_run_id: None,
+            warm_conversation_id: None,
+            warm_session_turns: 0,
         };
         save_workspace(&tasks_dir, "feat-trace-apply", &ws).unwrap();
 
@@ -2597,6 +3356,7 @@ Mong muốn MM: Clear cache
             network_snippet: String::new(),
             trace: None,
             fix_brief: None,
+            type_check: None,
         };
 
         let ws = BugfixWorkspace {
@@ -2606,6 +3366,8 @@ Mong muốn MM: Clear cache
             bugs: vec![make_bug("BUG-01"), make_bug("BUG-02"), make_bug("BUG-03")],
             invariants: Vec::new(),
             last_run_id: Some("run-1".into()),
+            warm_conversation_id: None,
+            warm_session_turns: 0,
         };
         save_workspace(&tasks_dir, "feat-fix-brief", &ws).unwrap();
 
@@ -2651,6 +3413,7 @@ Mong muốn MM: Clear cache
             reply,
             &["BUG-01".into(), "BUG-02".into(), "BUG-03".into()],
             &[],
+            "accept-edits",
         )
         .unwrap();
 
@@ -2717,6 +3480,7 @@ Mong muốn MM: Clear cache
             network_snippet: String::new(),
             trace: None,
             fix_brief: None,
+            type_check: None,
         };
 
         let ws = BugfixWorkspace {
@@ -2729,10 +3493,408 @@ Mong muốn MM: Clear cache
             ],
             invariants: Vec::new(),
             last_run_id: None,
+            warm_conversation_id: None,
+            warm_session_turns: 0,
         };
 
         let preview = preview_commit_done_bugs(&repo, &ws, &["BUG-01".into()]).unwrap();
         assert_eq!(preview["overlappingFiles"], json!([]));
         assert_eq!(preview["cleanFiles"], json!(["a.ts", "shared.ts"]));
+    }
+
+    #[test]
+    fn handbook_context_warm_session_and_tsc_parser_work_together() {
+        let tmp = tempfile::tempdir().unwrap();
+        let tasks_dir = tmp.path().join("tasks");
+        let repo = tmp.path().join("repo");
+        std::fs::create_dir_all(repo.join("src/app")).unwrap();
+
+        let hb = crate::bizflow::BusinessHandbook {
+            schema_version: crate::bizflow::SCHEMA_VERSION,
+            feature_name: "Đơn hàng".into(),
+            summary: "Xử lý duyệt đơn.".into(),
+            screens: vec![crate::bizflow::HandbookScreen {
+                id: "scr-1".into(),
+                name: "Chi tiết đơn".into(),
+                summary: "Duyệt đơn hàng".into(),
+                component_file: Some("src/app/order-detail.component.ts".into()),
+                actions: vec![crate::bizflow::HandbookAction {
+                    id: "act-1".into(),
+                    name: "Duyệt đơn".into(),
+                    trigger: "Click Duyệt".into(),
+                    rules: vec!["Kiểm tra trạng thái WAIT_APPROVE trước khi gửi.".into()],
+                    ..Default::default()
+                }],
+                ..Default::default()
+            }],
+            gaps: vec![crate::bizflow::HandbookGap {
+                id: "gap-1".into(),
+                title: "Thiếu thông báo khi đơn đã hủy".into(),
+                screen_id: Some("scr-1".into()),
+                action_id: Some("act-1".into()),
+                resolved: true,
+                resolution_note: "Hiện toast Lỗi trạng thái".into(),
+                ..Default::default()
+            }],
+            ..Default::default()
+        };
+        crate::bizflow::save(&tasks_dir, "feat-up", &hb).unwrap();
+
+        let task = json!({ "id": "feat-up", "title": "Đơn hàng" });
+        let mut ws = BugfixWorkspace {
+            scope_dir: "src/app".into(),
+            strategy: "fast".into(),
+            next_seq: 2,
+            bugs: vec![BugItem {
+                id: "BUG-01".into(),
+                title: "Duyệt đơn không báo lỗi".into(),
+                ht: "Bấm Duyệt đơn nhưng im lặng".into(),
+                mm: "Hiện toast Lỗi trạng thái".into(),
+                category: "logic-state".into(),
+                status: "open".into(),
+                extra_context: String::new(),
+                linked_screen_id: None,
+                attachments: Vec::new(),
+                candidates: vec![BugCandidateFile {
+                    rel_path: "src/app/order-detail.component.ts".into(),
+                    node_id: None,
+                    score: 90,
+                    reasons: vec![],
+                    matched_lines: vec![],
+                    matched_symbols: vec![],
+                    pinned: false,
+                    excluded: false,
+                }],
+                matched_node_ids: vec![],
+                blast_radius_node_ids: vec![],
+                matched_i18n_keys: vec![],
+                attempts: vec![],
+                changed_files: vec![],
+                root_cause: None,
+                self_test_hint: None,
+                latest_fail_note: None,
+                fail_attachments: Vec::new(),
+                commit_hash: None,
+                commit_message: None,
+                created_at: String::new(),
+                updated_at: String::new(),
+                network_snippet: String::new(),
+                trace: None,
+                fix_brief: None,
+                type_check: None,
+            }],
+            invariants: vec![],
+            last_run_id: None,
+            warm_conversation_id: None,
+            warm_session_turns: 0,
+        };
+        save_workspace(&tasks_dir, "feat-up", &ws).unwrap();
+
+        let graph = FeatureCodeGraph {
+            ok: true,
+            repo_path: util::path_str(&repo),
+            scope_dir: "src/app".into(),
+            head_sha: String::new(),
+            built_at: String::new(),
+            build_ms: 1,
+            feature_dirs: vec![],
+            nodes: vec![],
+            edges: vec![],
+            i18n_count: 0,
+            file_count: 1,
+            vault_dir: String::new(),
+            ai_enriched_at: None,
+            communities: vec![],
+            report: Default::default(),
+            i18n_entries: vec![],
+            all_scoped_files: vec![],
+        };
+
+        let (trace_pkt, _) = build_bug_trace_packet(&tasks_dir, &task, &repo, &ws, &graph, "BUG-01").unwrap();
+        assert!(trace_pkt.contains("NGỮ CẢNH NGHIỆP VỤ TỪ SỔ TAY"));
+        assert!(trace_pkt.contains("WAIT_APPROVE"));
+        assert!(trace_pkt.contains("Hiện toast Lỗi trạng thái"));
+
+        let (fix_pkt, _, _) = build_bugfix_packet(&tasks_dir, &task, &repo, &ws, &graph, &["BUG-01".into()], "fast").unwrap();
+        assert!(fix_pkt.contains("NGỮ CẢNH NGHIỆP VỤ TỪ SỔ TAY"));
+        assert!(fix_pkt.contains("WAIT_APPROVE"));
+
+        // Warm session tracking & reset
+        record_warm_session_turn(&tasks_dir, "feat-up", "sess-warm-1", true).unwrap();
+        record_warm_session_turn(&tasks_dir, "feat-up", "sess-warm-1", false).unwrap();
+        ws = load_workspace(&tasks_dir, "feat-up").unwrap();
+        assert_eq!(ws.warm_conversation_id.as_deref(), Some("sess-warm-1"));
+        assert_eq!(ws.warm_session_turns, 2);
+
+        let reset_ws = reset_warm_session(&tasks_dir, "feat-up").unwrap();
+        assert!(reset_ws.warm_conversation_id.is_none());
+        assert_eq!(reset_ws.warm_session_turns, 0);
+
+        // TSC output parser filters to changed files cleanly
+        let tsc_out = "\
+src/app/legacy.ts(12,5): error TS2322: Legacy unrelated\n\
+src/app/order-detail.component.ts(44,10): error TS2339: Property 'approve' does not exist.\n";
+        let (total, relevant) = parse_tsc_errors(tsc_out, &["src/app/order-detail.component.ts".into()]);
+        assert_eq!(total, 2);
+        assert_eq!(relevant.len(), 1);
+        assert!(relevant[0].contains("order-detail.component.ts(44,10)"));
+
+        let (total2, relevant2) = parse_tsc_errors(tsc_out, &["src/app/clean.component.ts".into()]);
+        assert_eq!(total2, 2);
+        assert!(relevant2.is_empty());
+    }
+
+    #[test]
+    fn ngc_parser_smart_slice_and_learned_invariants_work() {
+        let tmp = tempfile::tempdir().unwrap();
+        let tasks_dir = tmp.path().join("tasks");
+        let repo = tmp.path().join("repo");
+        std::fs::create_dir_all(repo.join("src/app/orders")).unwrap();
+
+        let mut html_lines = String::new();
+        for i in 1..=65 {
+            html_lines.push_str(&format!("<!-- line {i} -->\n"));
+        }
+        html_lines.push_str("<button (click)=\"onApprove()\">{{ 'ORDERS.APPROVE_BTN' | translate }}</button>\n");
+        html_lines.push_str("<span>Trang thai don</span>\n");
+        std::fs::write(repo.join("src/app/orders/order-detail.component.html"), &html_lines).unwrap();
+        std::fs::write(
+            repo.join("src/app/orders/order-detail.component.ts"),
+            "export class OrderDetailComponent {\n  onApprove() {}\n}\n",
+        )
+        .unwrap();
+
+        // 1. parse_tsc_errors handles Angular ngc template errors and skips NG8107 warnings
+        let ngc_out = "\
+src/app/orders/order-detail.component.html:66:5 - warning NG8107: The left side of optional chain does not include null\n\
+src/app/orders/order-detail.component.html:66:33 - error NG8002: Can't bind to 'ngModel' since it isn't a known property.\n\
+src/app/legacy.ts(9,1): error TS2304: Cannot find name 'legacyVar'.\n";
+        let (tot_ngc, rel_ngc) = parse_tsc_errors(
+            ngc_out,
+            &["src/app/orders/order-detail.component.html".into()],
+        );
+        assert_eq!(tot_ngc, 2);
+        assert_eq!(rel_ngc.len(), 1);
+        assert!(rel_ngc[0].contains("error NG8002"));
+
+        // 2. read_smart_code_slice discovers .html lines dynamically when matched_lines is empty
+        let slice = read_smart_code_slice(
+            &repo,
+            "src/app/orders/order-detail.component.html",
+            &[],
+            &["ORDERS.APPROVE_BTN".into()],
+            &[],
+            2400,
+        )
+        .expect("should find line via i18n key");
+        assert!(slice.contains("ORDERS.APPROVE_BTN"));
+        assert!(slice.contains("66 |"));
+
+        // 3. build_bugfix_auto_heal_packet includes TS/NG errors and code slice around failing line
+        let tc = BugTypeCheckResult {
+            ok: false,
+            tool: "ngc -p tsconfig.app.json".into(),
+            duration_ms: 1200,
+            total_errors: 2,
+            relevant_errors: rel_ngc.clone(),
+            checked_at: "2026-12-06T00:00:00Z".into(),
+            auto_healed: false,
+        };
+        let heal_pkt = build_bugfix_auto_heal_packet(
+            &repo,
+            &["BUG-01".into()],
+            &tc,
+            &["src/app/orders/order-detail.component.html".into()],
+        );
+        assert!(heal_pkt.contains("KOUNTER AUTO-HEAL"));
+        assert!(heal_pkt.contains("NG8002"));
+        assert!(heal_pkt.contains("onApprove"));
+
+        // 4. upsert_learned_invariant synthesizes from fail_note + root_cause, updates on re-fix, and caps at 24
+        let mut invs: Vec<BugInvariant> = (1..=24)
+            .map(|idx| BugInvariant {
+                id: format!("inv-{idx}"),
+                bug_id: format!("BUG-OLD-{idx}"),
+                rule: format!("Rule cu {idx}"),
+                files: vec![],
+                created_at: "2026-12-01T00:00:00Z".into(),
+            })
+            .collect();
+        let mut bug = BugItem {
+            id: "BUG-01".into(),
+            title: "Duyet don loi".into(),
+            ht: "Bam duyet don 500".into(),
+            mm: "Hien loi ro rang".into(),
+            category: "logic-state".into(),
+            status: "failed".into(),
+            extra_context: String::new(),
+            linked_screen_id: None,
+            attachments: vec![],
+            candidates: vec![BugCandidateFile {
+                rel_path: "src/app/orders/order-detail.component.html".into(),
+                node_id: None,
+                score: 80,
+                reasons: vec!["Khớp UI".into()],
+                matched_lines: vec![],
+                matched_symbols: vec![],
+                pinned: false,
+                excluded: false,
+            }],
+            matched_node_ids: vec![],
+            blast_radius_node_ids: vec![],
+            matched_i18n_keys: vec!["ORDERS.APPROVE_BTN".into()],
+            attempts: vec![],
+            changed_files: vec!["src/app/orders/order-detail.component.ts".into()],
+            root_cause: Some("Chua check null payload order".into()),
+            self_test_hint: None,
+            latest_fail_note: Some("Bam duyet van undefined".into()),
+            fail_attachments: vec![],
+            commit_hash: None,
+            commit_message: None,
+            created_at: String::new(),
+            updated_at: String::new(),
+            network_snippet: String::new(),
+            trace: None,
+            fix_brief: None,
+            type_check: None,
+        };
+        upsert_learned_invariant(&mut invs, &bug, "", "2026-12-06T12:05:00Z");
+        assert_eq!(invs.len(), 24);
+        assert!(invs.iter().any(|i| i.bug_id == "BUG-01" && i.rule.contains("Tránh tái diễn")));
+
+        upsert_learned_invariant(&mut invs, &bug, "Luon guard payload truoc khi approve", "2026-12-06T12:06:00Z");
+        assert_eq!(invs.iter().filter(|i| i.bug_id == "BUG-01").count(), 1);
+        assert!(invs.iter().any(|i| i.bug_id == "BUG-01" && i.rule.contains("guard payload")));
+
+        // 5. Smart code slice injects .html lines into trace & fix packets
+        let task = json!({ "id": "feat-rt", "title": "Orders" });
+        let ws = BugfixWorkspace {
+            scope_dir: "src/app/orders".into(),
+            strategy: "fast".into(),
+            next_seq: 2,
+            bugs: vec![bug.clone()],
+            invariants: vec![],
+            last_run_id: None,
+            warm_conversation_id: None,
+            warm_session_turns: 0,
+        };
+        save_workspace(&tasks_dir, "feat-rt", &ws).unwrap();
+        let graph = FeatureCodeGraph {
+            ok: true,
+            repo_path: util::path_str(&repo),
+            scope_dir: "src/app/orders".into(),
+            head_sha: String::new(),
+            built_at: String::new(),
+            build_ms: 1,
+            feature_dirs: vec![],
+            nodes: vec![],
+            edges: vec![],
+            i18n_count: 0,
+            file_count: 2,
+            vault_dir: String::new(),
+            ai_enriched_at: None,
+            communities: vec![],
+            report: Default::default(),
+            i18n_entries: vec![],
+            all_scoped_files: vec![],
+        };
+        let (trace_pkt, _) = build_bug_trace_packet(&tasks_dir, &task, &repo, &ws, &graph, "BUG-01").unwrap();
+        assert!(trace_pkt.contains("ORDERS.APPROVE_BTN"));
+
+        let (fix_pkt, _, _) = build_bugfix_packet(&tasks_dir, &task, &repo, &ws, &graph, &["BUG-01".into()], "fast").unwrap();
+        assert!(fix_pkt.contains("ORDERS.APPROVE_BTN"));
+        bug.status = "ready_to_test".into();
+        let _ = bug.status;
+    }
+
+    #[test]
+    fn parse_bug_input_handles_multiline_quoted_single_row_and_six_column_tsv() {
+        let single = "1\t\"Dòng 1: Bấm Lưu bị đứng\nDòng 2: Hiện lỗi 500\"\t\"Màn hình hiển thị toast thành công\"";
+        let d1 = parse_bug_input(single);
+        assert_eq!(d1.len(), 1);
+        assert!(d1[0].ht.contains("Dòng 2"));
+        assert_eq!(d1[0].mm, "Màn hình hiển thị toast thành công");
+
+        let table = "1\tBUG-11\tOrders\tCao\tKhi chọn nhiều hơn 50 bản ghi thì bảng bị lệch cột\tCác cột phải căn thẳng hàng";
+        let d2 = parse_bug_input(table);
+        assert_eq!(d2.len(), 1);
+        assert!(d2[0].ht.contains("bị lệch cột"));
+        assert!(d2[0].mm.contains("căn thẳng hàng"));
+    }
+
+    #[test]
+    fn apply_bugfix_run_results_respects_plan_be_issue_omissions_and_no_post_dirty_fallback() {
+        let tmp = tempfile::tempdir().unwrap();
+        let tasks_dir = tmp.path().join("tasks");
+        let repo = tmp.path().join("repo");
+        std::fs::create_dir_all(&repo).unwrap();
+        std::process::Command::new("git").args(["init", "-b", "master"]).current_dir(&repo).output().unwrap();
+        std::fs::write(repo.join("unrelated.ts"), "export const a = 1;\n").unwrap();
+
+        let tdir = tasks_dir.join("feat-edge");
+        std::fs::create_dir_all(&tdir).unwrap();
+        let mut task = json!({ "id": "feat-edge", "title": "Edge", "repoPath": util::path_str(&repo) });
+        let pre_dirty = list_git_dirty_files(&repo);
+
+        let ws = BugfixWorkspace {
+            scope_dir: String::new(),
+            strategy: "fast".into(),
+            next_seq: 4,
+            bugs: vec![
+                BugItem {
+                    id: "BUG-01".into(),
+                    title: "B1".into(),
+                    ht: "HT1".into(),
+                    status: "fixing".into(),
+                    ..Default::default()
+                },
+                BugItem {
+                    id: "BUG-02".into(),
+                    title: "B2".into(),
+                    ht: "HT2".into(),
+                    status: "fixing".into(),
+                    ..Default::default()
+                },
+            ],
+            invariants: vec![],
+            last_run_id: Some("r1".into()),
+            warm_conversation_id: None,
+            warm_session_turns: 0,
+        };
+        save_workspace(&tasks_dir, "feat-edge", &ws).unwrap();
+
+        apply_bugfix_run_results(
+            &tasks_dir,
+            &mut task,
+            &repo,
+            "r1",
+            "SUCCESS",
+            "Plan only summary",
+            &["BUG-01".into()],
+            &pre_dirty,
+            "plan",
+        )
+        .unwrap();
+        let ws_plan = load_workspace(&tasks_dir, "feat-edge").unwrap();
+        assert_eq!(ws_plan.bugs[0].status, "open");
+        assert!(ws_plan.bugs[0].changed_files.is_empty());
+
+        let reply = "```json\n{\"bugs\":[{\"id\":\"BUG-01\",\"status\":\"be_issue\",\"summary\":\"Lỗi BE 500\"}]}\n```";
+        apply_bugfix_run_results(
+            &tasks_dir,
+            &mut task,
+            &repo,
+            "r2",
+            "SUCCESS",
+            reply,
+            &["BUG-01".into(), "BUG-02".into()],
+            &pre_dirty,
+            "accept-edits",
+        )
+        .unwrap();
+        let ws_after = load_workspace(&tasks_dir, "feat-edge").unwrap();
+        assert_eq!(ws_after.bugs[0].status, "be_issue");
+        assert!(ws_after.bugs[0].changed_files.is_empty());
+        assert_eq!(ws_after.bugs[1].status, "open");
     }
 }

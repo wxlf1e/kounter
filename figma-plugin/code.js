@@ -490,22 +490,212 @@ function hasVisibleImageFill(node) {
   return node.fills.some((f) => f && f.visible !== false && f.type === 'IMAGE' && f.imageHash);
 }
 
-function hasImageDescendantOrSelf(node) {
-  if (!node || node.visible === false) return false;
-  if (hasVisibleImageFill(node)) return true;
-  if ('children' in node && Array.isArray(node.children)) {
-    return node.children.some((c) => hasImageDescendantOrSelf(c));
+let activeTreeMemos = null;
+
+function createBatchCache() {
+  return {
+    visMemo: new WeakMap(),
+    textMemo: new WeakMap(),
+    imgMemo: new WeakMap(),
+    vecMemo: new WeakMap(),
+    mainCompByNodeId: new Map(),
+    componentSetTemplates: new Map(),
+    bgAssetByImageHash: new Map(),
+    assetBySignature: new Map(),
+    destNameCache: new Map(),
+  };
+}
+
+async function mapWithConcurrency(items, limit, fn) {
+  if (!Array.isArray(items) || items.length === 0) return [];
+  const cap = Math.max(1, Math.min(limit || 6, items.length));
+  const results = new Array(items.length);
+  let cursor = 0;
+  async function runWorker() {
+    while (cursor < items.length) {
+      const idx = cursor++;
+      results[idx] = await fn(items[idx], idx);
+    }
+  }
+  const workers = [];
+  for (let w = 0; w < cap; w++) {
+    workers.push(runWorker());
+  }
+  await Promise.all(workers);
+  return results;
+}
+
+function hasAnyVisibleEffect(node) {
+  return Boolean(
+    node &&
+      'effects' in node &&
+      Array.isArray(node.effects) &&
+      node.effects.some((e) => e && e.visible !== false),
+  );
+}
+
+function hasBoundVars(node) {
+  if (!node || !('boundVariables' in node) || !node.boundVariables) return false;
+  for (const k in node.boundVariables) {
+    if (Object.prototype.hasOwnProperty.call(node.boundVariables, k) && node.boundVariables[k] != null) {
+      return true;
+    }
   }
   return false;
 }
 
+function isPureLayoutContainer(node) {
+  if (!node || (node.type !== 'FRAME' && node.type !== 'GROUP')) return false;
+  if (hasOwnVisiblePaintOrEffect(node) || hasAnyCornerRadius(node) || hasBoundVars(node)) return false;
+  if ('opacity' in node && typeof node.opacity === 'number' && node.opacity < 0.995) return false;
+  if ('blendMode' in node && node.blendMode && !NORMAL_BLEND_MODES.has(node.blendMode)) return false;
+  if (isRotatedOrFlipped(node)) return false;
+  return true;
+}
+
+function buildPureLayoutCss(layoutInfo) {
+  const out = {};
+  if (typeof layoutInfo.width === 'number' && layoutInfo.width > 0) {
+    out.width = `${formatNum(layoutInfo.width)}px`;
+  }
+  if (typeof layoutInfo.height === 'number' && layoutInfo.height > 0) {
+    out.height = `${formatNum(layoutInfo.height)}px`;
+  }
+  if (layoutInfo.layoutMode === 'HORIZONTAL' || layoutInfo.layoutMode === 'VERTICAL') {
+    out.display = 'flex';
+    if (layoutInfo.layoutMode === 'VERTICAL') out['flex-direction'] = 'column';
+    if (layoutInfo.layoutWrap === 'WRAP') out['flex-wrap'] = 'wrap';
+    const mainAlign = {
+      MIN: 'flex-start',
+      CENTER: 'center',
+      MAX: 'flex-end',
+      SPACE_BETWEEN: 'space-between',
+    }[layoutInfo.primaryAxisAlignItems];
+    if (mainAlign && mainAlign !== 'flex-start') out['justify-content'] = mainAlign;
+    const crossAlign = {
+      MIN: 'flex-start',
+      CENTER: 'center',
+      MAX: 'flex-end',
+      BASELINE: 'baseline',
+    }[layoutInfo.counterAxisAlignItems];
+    if (crossAlign) out['align-items'] = crossAlign;
+    const gap = Number(layoutInfo.itemSpacing || 0);
+    const crossGap = typeof layoutInfo.counterAxisSpacing === 'number' ? layoutInfo.counterAxisSpacing : gap;
+    if (gap > 0 || crossGap > 0) {
+      if (layoutInfo.layoutWrap === 'WRAP' && crossGap !== gap) {
+        out['row-gap'] = `${formatNum(crossGap)}px`;
+        out['column-gap'] = `${formatNum(gap)}px`;
+      } else {
+        out.gap = `${formatNum(gap)}px`;
+      }
+    }
+    const pt = Number(layoutInfo.paddingTop || 0);
+    const pr = Number(layoutInfo.paddingRight || 0);
+    const pb = Number(layoutInfo.paddingBottom || 0);
+    const pl = Number(layoutInfo.paddingLeft || 0);
+    if (pt > 0 || pr > 0 || pb > 0 || pl > 0) {
+      out.padding = `${formatNum(pt)}px ${formatNum(pr)}px ${formatNum(pb)}px ${formatNum(pl)}px`;
+    }
+  }
+  return out;
+}
+
+function paintFingerprint(list) {
+  if (!Array.isArray(list) || list.length === 0) return '';
+  const parts = [];
+  for (const p of list) {
+    if (!p || p.visible === false) continue;
+    const op = typeof p.opacity === 'number' ? round2(p.opacity) : 1;
+    if (op <= 0) continue;
+    if (p.type === 'SOLID') {
+      parts.push(`S:${solidPaintToCss(p) || ''}:${op}`);
+    } else if (p.type === 'IMAGE') {
+      if (!p.imageHash) return null;
+      parts.push(`I:${p.imageHash}:${op}`);
+    } else {
+      parts.push(`G:${p.type || ''}:${op}`);
+    }
+  }
+  return parts.join(',');
+}
+
+function computeInstanceAssetSignature(node, kind, mainCompId, svgOpts) {
+  if (!node || !mainCompId || hasAnyVisibleEffect(node)) return null;
+  const visFills = paintFingerprint(node.fills);
+  const visStrokes = paintFingerprint(node.strokes);
+  if (visFills === null || visStrokes === null) return null;
+  const parts = [
+    kind,
+    String(mainCompId),
+    String(svgOpts.preset || 'clean'),
+    svgOpts.currentColor ? 'cc1' : 'cc0',
+    `${round2(node.width || 0)}x${round2(node.height || 0)}`,
+    `r${round2(node.rotation || 0)}`,
+    `o${typeof node.opacity === 'number' ? round2(node.opacity) : 1}`,
+    String(node.blendMode || 'NORMAL'),
+    visFills,
+    visStrokes,
+  ];
+  let visited = 0;
+  let aborted = false;
+  function walkSig(cur, depth) {
+    if (aborted || !cur) return;
+    visited += 1;
+    if (visited > 32 || depth > 4) {
+      aborted = true;
+      return;
+    }
+    if (cur.visible === false) {
+      parts.push(`H:${depth}`);
+      return;
+    }
+    if (cur !== node) {
+      if (hasAnyVisibleEffect(cur)) {
+        aborted = true;
+        return;
+      }
+      const cf = paintFingerprint(cur.fills);
+      const cs = paintFingerprint(cur.strokes);
+      if (cf === null || cs === null) {
+        aborted = true;
+        return;
+      }
+      const sw = typeof cur.strokeWeight === 'number' ? round2(cur.strokeWeight) : '';
+      const cr = typeof cur.cornerRadius === 'number' ? round2(cur.cornerRadius) : '';
+      parts.push(`${depth}:${cur.type}:${round2(cur.width || 0)}x${round2(cur.height || 0)}:${cf}:${cs}:${sw}:${cr}`);
+    }
+    if ('children' in cur && Array.isArray(cur.children)) {
+      for (const ch of cur.children) walkSig(ch, depth + 1);
+    }
+  }
+  walkSig(node, 0);
+  return aborted ? null : parts.join('|');
+}
+
+function hasImageDescendantOrSelf(node) {
+  if (!node || node.visible === false) return false;
+  if (activeTreeMemos && activeTreeMemos.imgMemo.has(node)) return activeTreeMemos.imgMemo.get(node);
+  let res = false;
+  if (hasVisibleImageFill(node)) {
+    res = true;
+  } else if ('children' in node && Array.isArray(node.children)) {
+    res = node.children.some((c) => hasImageDescendantOrSelf(c));
+  }
+  if (activeTreeMemos) activeTreeMemos.imgMemo.set(node, res);
+  return res;
+}
+
 function hasVectorDescendantOrSelf(node) {
   if (!node || node.visible === false) return false;
-  if (VECTOR_ONLY_TYPES.has(node.type)) return true;
-  if ('children' in node && Array.isArray(node.children)) {
-    return node.children.some((c) => hasVectorDescendantOrSelf(c));
+  if (activeTreeMemos && activeTreeMemos.vecMemo.has(node)) return activeTreeMemos.vecMemo.get(node);
+  let res = false;
+  if (VECTOR_ONLY_TYPES.has(node.type)) {
+    res = true;
+  } else if ('children' in node && Array.isArray(node.children)) {
+    res = node.children.some((c) => hasVectorDescendantOrSelf(c));
   }
-  return false;
+  if (activeTreeMemos) activeTreeMemos.vecMemo.set(node, res);
+  return res;
 }
 
 function getFirstImageFillHash(node) {
@@ -515,12 +705,16 @@ function getFirstImageFillHash(node) {
 }
 
 function hasTextDescendant(node) {
-  if (node.visible === false) return false;
-  if (node.type === 'TEXT') return true;
-  if ('children' in node && Array.isArray(node.children)) {
-    return node.children.some((child) => hasTextDescendant(child));
+  if (!node || node.visible === false) return false;
+  if (activeTreeMemos && activeTreeMemos.textMemo.has(node)) return activeTreeMemos.textMemo.get(node);
+  let res = false;
+  if (node.type === 'TEXT') {
+    res = true;
+  } else if ('children' in node && Array.isArray(node.children)) {
+    res = node.children.some((child) => hasTextDescendant(child));
   }
-  return false;
+  if (activeTreeMemos) activeTreeMemos.textMemo.set(node, res);
+  return res;
 }
 
 function isGenericLayerName(name) {
@@ -554,18 +748,20 @@ function hasOwnVisiblePaintOrEffect(node) {
 function hasVisibleContent(node) {
   if (!node || node.visible === false) return false;
   if ('opacity' in node && node.opacity === 0) return false;
+  if (activeTreeMemos && activeTreeMemos.visMemo.has(node)) return activeTreeMemos.visMemo.get(node);
+  let res = false;
   if (
     VECTOR_ONLY_TYPES.has(node.type) ||
     node.type === 'TEXT' ||
     hasVisibleImageFill(node) ||
     hasOwnVisiblePaintOrEffect(node)
   ) {
-    return true;
+    res = true;
+  } else if ('children' in node && Array.isArray(node.children)) {
+    res = node.children.some((child) => hasVisibleContent(child));
   }
-  if ('children' in node && Array.isArray(node.children)) {
-    return node.children.some((child) => hasVisibleContent(child));
-  }
-  return false;
+  if (activeTreeMemos) activeTreeMemos.visMemo.set(node, res);
+  return res;
 }
 
 function getVisibleContentChildren(node) {
@@ -1796,678 +1992,731 @@ function collectInnerAssetNodes(root, out) {
   }
 }
 
-async function extractNodeBundle(root, svgExportOptions) {
-  const assetsByKey = new Map();
-  const usedClasses = new Set();
-  const cssRules = [];
-  const componentSetsByKey = new Map();
-  const svgOpts = Object.assign(
-    {
-      preset: 'clean',
-      prefixIds: true,
-      removeUnusedIds: true,
-      ensureViewBox: true,
-      cleanRedundant: true,
-      currentColor: false,
-      outlineText: true,
-      simplifyStroke: true,
-      autoPngFallback: true,
-      autoUnwrap: true,
-      autoTrimDeadSpace: true,
-      tightTrim: false,
-      pngScale: 2,
-      addPrefix: true,
-    },
-    svgExportOptions || {},
-  );
+async function extractNodeBundle(root, svgExportOptions, batchCache) {
+  const cache = batchCache || createBatchCache();
+  const prevMemos = activeTreeMemos;
+  activeTreeMemos = cache;
+  try {
+    const assetsByKey = new Map();
+    const usedClasses = new Set();
+    const cssRules = [];
+    const componentSetsByKey = new Map();
+    const svgOpts = Object.assign(
+      {
+        preset: 'clean',
+        prefixIds: true,
+        removeUnusedIds: true,
+        ensureViewBox: true,
+        cleanRedundant: true,
+        currentColor: false,
+        outlineText: true,
+        simplifyStroke: true,
+        autoPngFallback: true,
+        autoUnwrap: true,
+        autoTrimDeadSpace: true,
+        tightTrim: false,
+        pngScale: 2,
+        addPrefix: true,
+      },
+      svgExportOptions || {},
+    );
 
-  async function inspectComponentInstance(node) {
-    if (!node || node.type !== 'INSTANCE') return null;
-    const w = Number(node.width || 0);
-    const h = Number(node.height || 0);
-    const isUiSized = w > 0 && h > 0 && w <= 520 && h <= 180;
-    const hasText = hasTextDescendant(node);
-
-    let mainComp = null;
-    if (typeof node.getMainComponentAsync === 'function') {
-      try {
-        mainComp = await node.getMainComponentAsync();
-      } catch (_) {
-        mainComp = null;
+    async function getCachedMainComponent(node) {
+      if (!node || node.type !== 'INSTANCE') return null;
+      if (cache.mainCompByNodeId.has(node.id)) return cache.mainCompByNodeId.get(node.id);
+      let mainComp = null;
+      if (typeof node.getMainComponentAsync === 'function') {
+        try {
+          mainComp = await node.getMainComponentAsync();
+        } catch (_) {
+          mainComp = null;
+        }
       }
+      cache.mainCompByNodeId.set(node.id, mainComp);
+      return mainComp;
     }
 
-    const parentSet = mainComp && mainComp.parent && mainComp.parent.type === 'COMPONENT_SET' ? mainComp.parent : null;
-    let setId = null;
-    let setName = node.name;
-    if (parentSet) {
-      setId = parentSet.id;
-      setName = parentSet.name;
-    } else if (mainComp) {
-      setId = mainComp.id;
-      setName = mainComp.name;
-    }
-    const variantName = mainComp ? mainComp.name : node.name;
-    const instProps = readNodeVariantProperties(node);
-    const mainProps = mainComp ? readNodeVariantProperties(mainComp) : {};
-    const mergedProps = Object.assign({}, mainProps, instProps);
+    async function inspectComponentInstance(node) {
+      if (!node || node.type !== 'INSTANCE') return null;
+      const w = Number(node.width || 0);
+      const h = Number(node.height || 0);
+      const isUiSized = w > 0 && h > 0 && w <= 520 && h <= 180;
+      const hasText = hasTextDescendant(node);
 
-    const metaRef = {
-      setId,
-      setName,
-      variantName,
-      properties: mergedProps,
-    };
+      const mainComp = await getCachedMainComponent(node);
 
-    // Catalog multi-variant UI components (Tags, Badges, Status Pills, Chips, Buttons, etc.)
-    if (!isUiSized || !hasText) {
+      const parentSet = mainComp && mainComp.parent && mainComp.parent.type === 'COMPONENT_SET' ? mainComp.parent : null;
+      let setId = null;
+      let setName = node.name;
+      if (parentSet) {
+        setId = parentSet.id;
+        setName = parentSet.name;
+      } else if (mainComp) {
+        setId = mainComp.id;
+        setName = mainComp.name;
+      }
+      const variantName = mainComp ? mainComp.name : node.name;
+      const instProps = readNodeVariantProperties(node);
+      const mainProps = mainComp ? readNodeVariantProperties(mainComp) : {};
+      const mergedProps = Object.assign({}, mainProps, instProps);
+
+      const metaRef = {
+        setId,
+        setName,
+        variantName,
+        properties: mergedProps,
+        _mainCompId: mainComp ? mainComp.id : null,
+      };
+
+      // Catalog multi-variant UI components (Tags, Badges, Status Pills, Chips, Buttons, etc.)
+      if (!isUiSized || !hasText) {
+        return metaRef;
+      }
+
+      const observedTexts = [];
+      const _d = [];
+      const _i = [];
+      collectTextsAndDots(node, observedTexts, _d, _i, 0);
+      const textValues = observedTexts.map((t) => t.text);
+
+      if (parentSet && Array.isArray(parentSet.children) && parentSet.children.length >= 2) {
+        const key = `set:${parentSet.id}`;
+        let entry = componentSetsByKey.get(key);
+        if (!entry) {
+          let template = cache.componentSetTemplates.get(key);
+          if (!template) {
+            try {
+              const allVis = parentSet.children.filter((c) => c && c.visible !== false);
+              let visibleVariants = allVis.slice(0, 40);
+              if (mainComp && !visibleVariants.some((v) => v.id === mainComp.id)) {
+                const active = allVis.find((v) => v.id === mainComp.id);
+                if (active) {
+                  visibleVariants = [active, ...visibleVariants.slice(0, 39)];
+                }
+              }
+              const variants = await mapWithConcurrency(visibleVariants, 8, (v) =>
+                extractVariantVisualTokens(v, null),
+              );
+              template = {
+                setId: parentSet.id,
+                setName: parentSet.name,
+                source: 'component_set',
+                totalVariantsInFigma: allVis.length,
+                variants,
+              };
+              cache.componentSetTemplates.set(key, template);
+            } catch (_) {
+              template = null;
+            }
+          }
+          if (template) {
+            entry = {
+              setId: template.setId,
+              setName: template.setName,
+              source: template.source,
+              totalVariantsInFigma: template.totalVariantsInFigma,
+              variants: template.variants.map((v) => Object.assign({}, v, { usedOnScreen: false, observedTexts: [] })),
+            };
+            componentSetsByKey.set(key, entry);
+          }
+        }
+
+        const matched = entry ? entry.variants.find((v) => mainComp && v.variantId === mainComp.id) : null;
+        if (matched) {
+          matched.usedOnScreen = true;
+          for (const txt of textValues) {
+            if (txt && !matched.observedTexts.includes(txt)) {
+              matched.observedTexts.push(txt);
+            }
+          }
+        }
+      } else {
+        const groupName = String(setName || node.name || 'Component').split('/')[0].trim() || setName;
+        const key = `obs:${groupName.toLowerCase()}`;
+        let entry = componentSetsByKey.get(key);
+        if (!entry) {
+          entry = {
+            setId: setId || key,
+            setName: groupName,
+            source: 'observed_instances',
+            totalVariantsInFigma: 0,
+            variants: [],
+          };
+          componentSetsByKey.set(key, entry);
+        }
+
+        const token = await extractVariantVisualTokens(node, mergedProps);
+        token.usedOnScreen = true;
+        token.observedTexts = textValues.slice();
+        const sig = JSON.stringify({
+          variantName,
+          props: mergedProps,
+          bg: token.container.background,
+          border: token.container.border,
+          dotBg: token.dot ? token.dot.background : null,
+          textColor: token.text ? token.text.color : null,
+        });
+        const existingVar = entry.variants.find((v) => v._sig === sig);
+        if (existingVar) {
+          for (const txt of textValues) {
+            if (txt && !existingVar.observedTexts.includes(txt)) {
+              existingVar.observedTexts.push(txt);
+            }
+          }
+        } else if (entry.variants.length < 40) {
+          token._sig = sig;
+          entry.variants.push(token);
+          entry.totalVariantsInFigma = entry.variants.length;
+        }
+      }
+
       return metaRef;
     }
 
-    const observedTexts = [];
-    const _d = [];
-    const _i = [];
-    collectTextsAndDots(node, observedTexts, _d, _i, 0);
-    const textValues = observedTexts.map((t) => t.text);
-
-    if (parentSet && Array.isArray(parentSet.children) && parentSet.children.length >= 2) {
-      const key = `set:${parentSet.id}`;
-      let entry = componentSetsByKey.get(key);
-      if (!entry) {
-        try {
-          const allVis = parentSet.children.filter((c) => c && c.visible !== false);
-          let visibleVariants = allVis.slice(0, 40);
-          // Always ensure the active variant (`mainComp`) is included in the sampled 40 variants
-          if (mainComp && !visibleVariants.some((v) => v.id === mainComp.id)) {
-            const active = allVis.find((v) => v.id === mainComp.id);
-            if (active) {
-              visibleVariants = [active, ...visibleVariants.slice(0, 39)];
-            }
-          }
-          const variants = [];
-          for (const v of visibleVariants) {
-            variants.push(await extractVariantVisualTokens(v, null));
-          }
-          entry = {
-            setId: parentSet.id,
-            setName: parentSet.name,
-            source: 'component_set',
-            totalVariantsInFigma: allVis.length,
-            variants,
-          };
-          componentSetsByKey.set(key, entry);
-        } catch (_) {
-          entry = null;
-        }
+    function uniqueClassName(baseName) {
+      const slug = sanitizeSlug(baseName, 'node');
+      let candidate = slug;
+      let i = 2;
+      while (usedClasses.has(candidate)) {
+        candidate = `${slug}-${i++}`;
       }
-
-      // Mark the matching variant as usedOnScreen and record any overridden label text
-      const matched = entry ? entry.variants.find((v) => mainComp && v.variantId === mainComp.id) : null;
-      if (matched) {
-        matched.usedOnScreen = true;
-        for (const txt of textValues) {
-          if (txt && !matched.observedTexts.includes(txt)) {
-            matched.observedTexts.push(txt);
-          }
-        }
-      }
-    } else {
-      // Fallback for remote library instances or non-ComponentSet repeated components
-      const groupName = String(setName || node.name || 'Component').split('/')[0].trim() || setName;
-      const key = `obs:${groupName.toLowerCase()}`;
-      let entry = componentSetsByKey.get(key);
-      if (!entry) {
-        entry = {
-          setId: setId || key,
-          setName: groupName,
-          source: 'observed_instances',
-          totalVariantsInFigma: 0,
-          variants: [],
-        };
-        componentSetsByKey.set(key, entry);
-      }
-
-      const token = await extractVariantVisualTokens(node, mergedProps);
-      token.usedOnScreen = true;
-      token.observedTexts = textValues.slice();
-      const sig = JSON.stringify({
-        variantName,
-        props: mergedProps,
-        bg: token.container.background,
-        border: token.container.border,
-        dotBg: token.dot ? token.dot.background : null,
-        textColor: token.text ? token.text.color : null,
-      });
-      const existingVar = entry.variants.find((v) => v._sig === sig);
-      if (existingVar) {
-        for (const txt of textValues) {
-          if (txt && !existingVar.observedTexts.includes(txt)) {
-            existingVar.observedTexts.push(txt);
-          }
-        }
-      } else if (entry.variants.length < 40) {
-        token._sig = sig;
-        entry.variants.push(token);
-        entry.totalVariantsInFigma = entry.variants.length;
-      }
+      usedClasses.add(candidate);
+      return candidate;
     }
 
-    return metaRef;
-  }
-
-  function uniqueClassName(baseName) {
-    const slug = sanitizeSlug(baseName, 'node');
-    let candidate = slug;
-    let i = 2;
-    while (usedClasses.has(candidate)) {
-      candidate = `${slug}-${i++}`;
-    }
-    usedClasses.add(candidate);
-    return candidate;
-  }
-
-  async function registerBackgroundFillAsset(node) {
-    const imageHash = getFirstImageFillHash(node);
-    if (!imageHash) return null;
-    const imageObj = figma.getImageByHash(imageHash);
-    if (!imageObj) return null;
-    let bytes = null;
-    try {
-      bytes = await imageObj.getBytesAsync();
-    } catch (_) {
-      return null;
-    }
-    if (!bytes || bytes.length === 0) return null;
-    const fmt = sniffImageFormat(bytes);
-    const hash = fnv1aHex(bytes);
-    const key = `bg:${hash}`;
-    if (assetsByKey.has(key)) return assetsByKey.get(key);
-    const prefixedBase = prefixedAssetBase(node.name || 'bg', 'raster');
-    const fileName = `${prefixedBase}-${hash}${fmt.ext}`;
-    const entry = {
-      fileName,
-      category: 'image',
-      mimeType: fmt.mimeType,
-      kind: 'bg-image-fill',
-      sizeBytes: bytes.length,
-      width: round2(node.width || 0),
-      height: round2(node.height || 0),
-      base64: uint8ToBase64(bytes),
-    };
-    assetsByKey.set(key, entry);
-    return entry;
-  }
-
-  async function registerAsset(node, kind) {
-    const prefixedBase = prefixedAssetBase(node.name, kind);
-
-    if (kind === 'raster') {
-      // Always prefer Figma rendered PNG @2x (capped at 4096px) so crops, cornerRadius, overlays,
-      // rotation, and opacity match the Figma canvas 100%; report CSS 1x width/height consistently.
+    async function registerBackgroundFillAsset(node) {
+      const imageHash = getFirstImageFillHash(node);
+      if (!imageHash) return null;
+      const cacheKey = `bg:${imageHash}`;
+      if (assetsByKey.has(cacheKey)) return assetsByKey.get(cacheKey);
+      if (cache.bgAssetByImageHash.has(cacheKey)) {
+        const cloned = Object.assign({}, cache.bgAssetByImageHash.get(cacheKey));
+        assetsByKey.set(cacheKey, cloned);
+        return cloned;
+      }
+      const imageObj = figma.getImageByHash(imageHash);
+      if (!imageObj) return null;
       let bytes = null;
-      const scale = safePngScale(node.width, node.height, 2);
-      let assetKindLabel = scale >= 1.9 ? 'png@2x' : `png@${formatNum(scale)}x`;
-      let fmt = { ext: '.png', mimeType: 'image/png' };
-      const outW = round2(node.width || 0);
-      const outH = round2(node.height || 0);
       try {
-        bytes = await node.exportAsync({
-          format: 'PNG',
-          constraint: { type: 'SCALE', value: scale },
-        });
+        bytes = await imageObj.getBytesAsync();
       } catch (_) {
-        const imageHash = getFirstImageFillHash(node);
-        if (imageHash) {
-          const imageObj = figma.getImageByHash(imageHash);
-          if (imageObj) {
-            try {
-              bytes = await imageObj.getBytesAsync();
-              fmt = sniffImageFormat(bytes);
-              assetKindLabel = 'raster-original';
-            } catch (_) {
-              bytes = null;
-            }
-          }
-        }
+        return null;
       }
-      if (!bytes) return null;
+      if (!bytes || bytes.length === 0) return null;
+      const fmt = sniffImageFormat(bytes);
       const hash = fnv1aHex(bytes);
-      const key = `png:${hash}`;
+      const key = `bg:${hash}`;
       if (assetsByKey.has(key)) return assetsByKey.get(key);
+      const prefixedBase = prefixedAssetBase(node.name || 'bg', 'raster');
       const fileName = `${prefixedBase}-${hash}${fmt.ext}`;
       const entry = {
         fileName,
         category: 'image',
         mimeType: fmt.mimeType,
-        kind: assetKindLabel,
+        kind: 'bg-image-fill',
         sizeBytes: bytes.length,
-        width: outW,
-        height: outH,
+        width: round2(node.width || 0),
+        height: round2(node.height || 0),
         base64: uint8ToBase64(bytes),
       };
+      cache.bgAssetByImageHash.set(cacheKey, entry);
       assetsByKey.set(key, entry);
       return entry;
     }
 
-    let exported = null;
-    try {
-      exported = await exportSingleNodeAsset(node, svgOpts);
-    } catch (_) {
-      return null;
-    }
-    const key = `${exported.kind}:${exported.hash}`;
-    if (assetsByKey.has(key)) return assetsByKey.get(key);
-    const entry = {
-      fileName: exported.dedupFileName,
-      category: exported.category,
-      mimeType: exported.mimeType,
-      kind: exported.kind,
-      sizeBytes: exported.sizeBytes,
-      width: exported.width,
-      height: exported.height,
-      base64: exported.base64,
-    };
-    assetsByKey.set(key, entry);
-    return entry;
-  }
-
-  function rectsIntersect(a, b) {
-    if (!a || !b) return true;
-    return !(a.x + a.width <= b.x || b.x + b.width <= a.x || a.y + a.height <= b.y || b.y + b.height <= a.y);
-  }
-
-  function intersectRects(a, b) {
-    if (!a) return b;
-    if (!b) return a;
-    const x1 = Math.max(a.x, b.x);
-    const y1 = Math.max(a.y, b.y);
-    const x2 = Math.min(a.x + a.width, b.x + b.width);
-    const y2 = Math.min(a.y + a.height, b.y + b.height);
-    return { x: x1, y: y1, width: Math.max(0, x2 - x1), height: Math.max(0, y2 - y1) };
-  }
-
-  const rootOrigin = root.absoluteBoundingBox
-    ? { x: root.absoluteBoundingBox.x, y: root.absoluteBoundingBox.y }
-    : null;
-
-  async function walk(node, isRoot, parentLayoutMode, parentNode, clipRect) {
-    if (node.visible === false) return null;
-    if ('opacity' in node && node.opacity === 0) return null;
-    if (!isRoot && clipRect) {
-      const nbb = node.absoluteRenderBounds || node.absoluteBoundingBox;
-      if (nbb && !rectsIntersect(nbb, clipRect)) return null;
-    }
-
-    const parentHasAutoLayout = parentLayoutMode === 'HORIZONTAL' || parentLayoutMode === 'VERTICAL';
-    const className = uniqueClassName(node.name);
-    const layout = extractLayoutInfo(node, isRoot ? undefined : parentHasAutoLayout, parentNode, rootOrigin);
-    const assetKind = classifyAssetNode(node, isRoot);
-
-    let cssRaw = {};
-    if (typeof node.getCSSAsync === 'function') {
-      try {
-        cssRaw = await node.getCSSAsync();
-      } catch (_) {
-        cssRaw = {};
+    async function registerAsset(node, kind, mainCompId) {
+      const sig =
+        node.type === 'INSTANCE' && mainCompId
+          ? computeInstanceAssetSignature(node, kind, mainCompId, svgOpts)
+          : null;
+      if (sig && cache.assetBySignature.has(sig)) {
+        const cachedEntry = cache.assetBySignature.get(sig);
+        assetsByKey.set(cachedEntry._assetKey, cachedEntry);
+        return cachedEntry;
       }
-    }
-    const css = normalizeCssMap(cssRaw, layout, isRoot ? null : parentLayoutMode);
 
-    if (isSimpleCssDot(node)) {
-      const dotColor = getFirstVisibleSolidColor(node.fills);
-      css.width = `${formatNum(node.width)}px`;
-      css.height = `${formatNum(node.height)}px`;
-      css['border-radius'] = '9999px';
-      if (dotColor) css.background = dotColor;
-      delete css.fill;
-      css['flex-shrink'] = '0';
-    }
+      const prefixedBase = prefixedAssetBase(node.name, kind);
 
-    const componentMeta = node.type === 'INSTANCE' ? await inspectComponentInstance(node) : null;
-
-    if (assetKind) {
-      const asset = await registerAsset(node, assetKind);
-      if (asset) {
-        const imgCss = {};
-        // Preserve positioning, flex sizing, radius & transform from layout CSS
-        for (const k of ['position', 'left', 'top', 'right', 'bottom', 'z-index', 'flex', 'align-self', 'border-radius', 'transform', 'opacity']) {
-          if (css[k]) imgCss[k] = css[k];
+      if (kind === 'raster') {
+        let bytes = null;
+        const scale = safePngScale(node.width, node.height, 2);
+        let assetKindLabel = scale >= 1.9 ? 'png@2x' : `png@${formatNum(scale)}x`;
+        let fmt = { ext: '.png', mimeType: 'image/png' };
+        const outW = round2(node.width || 0);
+        const outH = round2(node.height || 0);
+        try {
+          bytes = await node.exportAsync({
+            format: 'PNG',
+            constraint: { type: 'SCALE', value: scale },
+          });
+        } catch (_) {
+          const imageHash = getFirstImageFillHash(node);
+          if (imageHash) {
+            const imageObj = figma.getImageByHash(imageHash);
+            if (imageObj) {
+              try {
+                bytes = await imageObj.getBytesAsync();
+                fmt = sniffImageFormat(bytes);
+                assetKindLabel = 'raster-original';
+              } catch (_) {
+                bytes = null;
+              }
+            }
+          }
         }
-        const displayW = asset.kind === 'svg' && asset.width ? asset.width : layout.width;
-        const displayH = asset.kind === 'svg' && asset.height ? asset.height : layout.height;
-        if (!imgCss.width && displayW) imgCss.width = `${displayW}px`;
-        if (!imgCss.height && displayH) imgCss.height = `${displayH}px`;
-        imgCss['flex-shrink'] = '0';
-        if (asset.kind !== 'svg') {
-          imgCss['object-fit'] = asset.kind && asset.kind.startsWith('png@') ? 'contain' : 'cover';
-        }
-        cssRules.push({ selector: `.${className}`, declarations: imgCss });
+        if (!bytes) return null;
+        const hash = fnv1aHex(bytes);
+        const key = `png:${hash}`;
+        if (assetsByKey.has(key)) return assetsByKey.get(key);
+        const fileName = `${prefixedBase}-${hash}${fmt.ext}`;
+        const entry = {
+          fileName,
+          category: 'image',
+          mimeType: fmt.mimeType,
+          kind: assetKindLabel,
+          sizeBytes: bytes.length,
+          width: outW,
+          height: outH,
+          base64: uint8ToBase64(bytes),
+        };
+        if (sig) cache.assetBySignature.set(sig, Object.assign({ _assetKey: key }, entry));
+        assetsByKey.set(key, entry);
+        return entry;
+      }
 
-        const assetIr = {
+      let exported = null;
+      try {
+        exported = await exportSingleNodeAsset(node, svgOpts);
+      } catch (_) {
+        return null;
+      }
+      const key = `${exported.kind}:${exported.hash}`;
+      if (assetsByKey.has(key)) return assetsByKey.get(key);
+      const entry = {
+        fileName: exported.dedupFileName,
+        category: exported.category,
+        mimeType: exported.mimeType,
+        kind: exported.kind,
+        sizeBytes: exported.sizeBytes,
+        width: exported.width,
+        height: exported.height,
+        base64: exported.base64,
+      };
+      if (sig) cache.assetBySignature.set(sig, Object.assign({ _assetKey: key }, entry));
+      assetsByKey.set(key, entry);
+      return entry;
+    }
+
+    function rectsIntersect(a, b) {
+      if (!a || !b) return true;
+      return !(a.x + a.width <= b.x || b.x + b.width <= a.x || a.y + a.height <= b.y || b.y + b.height <= a.y);
+    }
+
+    function intersectRects(a, b) {
+      if (!a) return b;
+      if (!b) return a;
+      const x1 = Math.max(a.x, b.x);
+      const y1 = Math.max(a.y, b.y);
+      const x2 = Math.min(a.x + a.width, b.x + b.width);
+      const y2 = Math.min(a.y + a.height, b.y + b.height);
+      return { x: x1, y: y1, width: Math.max(0, x2 - x1), height: Math.max(0, y2 - y1) };
+    }
+
+    const rootOrigin = root.absoluteBoundingBox
+      ? { x: root.absoluteBoundingBox.x, y: root.absoluteBoundingBox.y }
+      : null;
+
+    async function walk(node, isRoot, parentLayoutMode, parentNode, clipRect) {
+      if (node.visible === false) return null;
+      if ('opacity' in node && node.opacity === 0) return null;
+      if (!isRoot && clipRect) {
+        const nbb = node.absoluteRenderBounds || node.absoluteBoundingBox;
+        if (nbb && !rectsIntersect(nbb, clipRect)) return null;
+      }
+
+      const parentHasAutoLayout = parentLayoutMode === 'HORIZONTAL' || parentLayoutMode === 'VERTICAL';
+      const className = uniqueClassName(node.name);
+      const layout = extractLayoutInfo(node, isRoot ? undefined : parentHasAutoLayout, parentNode, rootOrigin);
+      const assetKind = classifyAssetNode(node, isRoot);
+
+      const cssPromise = isPureLayoutContainer(node)
+        ? Promise.resolve(buildPureLayoutCss(layout))
+        : typeof node.getCSSAsync === 'function'
+          ? node.getCSSAsync().catch(() => ({}))
+          : Promise.resolve({});
+
+      const metaPromise = node.type === 'INSTANCE' ? inspectComponentInstance(node) : Promise.resolve(null);
+      const [cssRaw, rawMeta] = await Promise.all([cssPromise, metaPromise]);
+      const mainCompId = rawMeta ? rawMeta._mainCompId : null;
+      const componentMeta = rawMeta
+        ? {
+            setId: rawMeta.setId,
+            setName: rawMeta.setName,
+            variantName: rawMeta.variantName,
+            properties: rawMeta.properties,
+          }
+        : null;
+
+      const css = normalizeCssMap(cssRaw, layout, isRoot ? null : parentLayoutMode);
+
+      if (isSimpleCssDot(node)) {
+        const dotColor = getFirstVisibleSolidColor(node.fills);
+        css.width = `${formatNum(node.width)}px`;
+        css.height = `${formatNum(node.height)}px`;
+        css['border-radius'] = '9999px';
+        if (dotColor) css.background = dotColor;
+        delete css.fill;
+        css['flex-shrink'] = '0';
+      }
+
+      if (assetKind) {
+        const asset = await registerAsset(node, assetKind, mainCompId);
+        if (asset) {
+          const imgCss = {};
+          for (const k of ['position', 'left', 'top', 'right', 'bottom', 'z-index', 'flex', 'align-self', 'border-radius', 'transform', 'opacity']) {
+            if (css[k]) imgCss[k] = css[k];
+          }
+          const displayW = asset.kind === 'svg' && asset.width ? asset.width : layout.width;
+          const displayH = asset.kind === 'svg' && asset.height ? asset.height : layout.height;
+          if (!imgCss.width && displayW) imgCss.width = `${displayW}px`;
+          if (!imgCss.height && displayH) imgCss.height = `${displayH}px`;
+          imgCss['flex-shrink'] = '0';
+          if (asset.kind !== 'svg') {
+            imgCss['object-fit'] = asset.kind && asset.kind.startsWith('png@') ? 'contain' : 'cover';
+          }
+          cssRules.push({ selector: `.${className}`, declarations: imgCss });
+
+          const assetIr = {
+            id: node.id,
+            name: node.name,
+            type: node.type,
+            className,
+            asset: asset.fileName,
+            layout,
+            css: imgCss,
+            html: `<img class="${className}" src="assets/${asset.fileName}" alt="${escapeHtml(node.name)}" />`,
+            children: [],
+          };
+          if (componentMeta) assetIr.component = componentMeta;
+          return assetIr;
+        }
+      }
+
+      let backgroundAssetName = null;
+      if (hasVisibleImageFill(node) && 'children' in node && Array.isArray(node.children) && node.children.length > 0) {
+        const bgEntry = await registerBackgroundFillAsset(node);
+        if (bgEntry) {
+          backgroundAssetName = bgEntry.fileName;
+          for (const k of Object.keys(css)) {
+            if (typeof css[k] === 'string' && css[k].includes('<path-to-image>')) {
+              css[k] = css[k].replace(/<path-to-image>/g, `assets/${bgEntry.fileName}`);
+            }
+          }
+          if (!css['background-image'] && !(css.background && css.background.includes(bgEntry.fileName))) {
+            css['background-image'] = `url("assets/${bgEntry.fileName}")`;
+            css['background-size'] = css['background-size'] || 'cover';
+            css['background-position'] = css['background-position'] || 'center';
+          }
+        }
+      }
+
+      if (node.type === 'TEXT') {
+        const rawText = String(node.characters || '').replace(/\u2028/g, '\n');
+        let segments = null;
+        let innerHtml = escapeHtml(rawText).replace(/\n/g, '<br/>');
+        if (typeof node.getStyledTextSegments === 'function') {
+          try {
+            const rawSegs = node.getStyledTextSegments(['fontSize', 'fontWeight', 'fills', 'textDecoration']);
+            if (Array.isArray(rawSegs) && rawSegs.length > 1) {
+              segments = rawSegs.map((s) => ({
+                text: String(s.characters || '').replace(/\u2028/g, '\n'),
+                fontSize: s.fontSize,
+                fontWeight: s.fontWeight,
+                color: getFirstVisibleSolidColor(s.fills),
+                textDecoration: s.textDecoration && s.textDecoration !== 'NONE' ? s.textDecoration : undefined,
+              }));
+              innerHtml = segments
+                .map((s) => {
+                  const st = [];
+                  if (s.color) st.push(`color:${s.color}`);
+                  if (s.fontWeight) st.push(`font-weight:${s.fontWeight}`);
+                  if (s.fontSize) st.push(`font-size:${s.fontSize}px`);
+                  const body = escapeHtml(s.text).replace(/\n/g, '<br/>');
+                  return st.length ? `<span style="${st.join(';')}">${body}</span>` : body;
+                })
+                .join('');
+            }
+          } catch (_) {}
+        }
+        if (Object.keys(css).length > 0) {
+          cssRules.push({ selector: `.${className}`, declarations: css });
+        }
+        const textIr = {
           id: node.id,
           name: node.name,
-          type: node.type,
+          type: 'TEXT',
           className,
-          asset: asset.fileName,
+          text: rawText,
           layout,
-          css: imgCss,
-          html: `<img class="${className}" src="assets/${asset.fileName}" alt="${escapeHtml(node.name)}" />`,
+          css,
+          html: `<span class="${className}">${innerHtml}</span>`,
           children: [],
         };
-        if (componentMeta) assetIr.component = componentMeta;
-        return assetIr;
+        if (segments) textIr.segments = segments;
+        return textIr;
       }
-    }
 
-    // Export background IMAGE fills on non-leaf containers instead of leaving broken url(<path-to-image>)
-    let backgroundAssetName = null;
-    if (hasVisibleImageFill(node) && 'children' in node && Array.isArray(node.children) && node.children.length > 0) {
-      const bgEntry = await registerBackgroundFillAsset(node);
-      if (bgEntry) {
-        backgroundAssetName = bgEntry.fileName;
-        for (const k of Object.keys(css)) {
-          if (typeof css[k] === 'string' && css[k].includes('<path-to-image>')) {
-            css[k] = css[k].replace(/<path-to-image>/g, `assets/${bgEntry.fileName}`);
-          }
-        }
-        if (!css['background-image'] && !(css.background && css.background.includes(bgEntry.fileName))) {
-          css['background-image'] = `url("assets/${bgEntry.fileName}")`;
-          css['background-size'] = css['background-size'] || 'cover';
-          css['background-position'] = css['background-position'] || 'center';
-        }
+      const thisLayoutMode = layout.layoutMode || 'NONE';
+      let nextClipRect = clipRect;
+      if (
+        node.clipsContent === true &&
+        (!node.overflowDirection || node.overflowDirection === 'NONE') &&
+        node.absoluteBoundingBox
+      ) {
+        nextClipRect = intersectRects(clipRect, node.absoluteBoundingBox);
       }
-    }
 
-    if (node.type === 'TEXT') {
-      const rawText = String(node.characters || '').replace(/\u2028/g, '\n');
-      let segments = null;
-      let innerHtml = escapeHtml(rawText).replace(/\n/g, '<br/>');
-      if (typeof node.getStyledTextSegments === 'function') {
-        try {
-          const rawSegs = node.getStyledTextSegments(['fontSize', 'fontWeight', 'fills', 'textDecoration']);
-          if (Array.isArray(rawSegs) && rawSegs.length > 1) {
-            segments = rawSegs.map((s) => ({
-              text: String(s.characters || '').replace(/\u2028/g, '\n'),
-              fontSize: s.fontSize,
-              fontWeight: s.fontWeight,
-              color: getFirstVisibleSolidColor(s.fills),
-              textDecoration: s.textDecoration && s.textDecoration !== 'NONE' ? s.textDecoration : undefined,
-            }));
-            innerHtml = segments
-              .map((s) => {
-                const st = [];
-                if (s.color) st.push(`color:${s.color}`);
-                if (s.fontWeight) st.push(`font-weight:${s.fontWeight}`);
-                if (s.fontSize) st.push(`font-size:${s.fontSize}px`);
-                const body = escapeHtml(s.text).replace(/\n/g, '<br/>');
-                return st.length ? `<span style="${st.join(';')}">${body}</span>` : body;
-              })
-              .join('');
-          }
-        } catch (_) {}
+      const rawChildren = 'children' in node && Array.isArray(node.children) ? node.children : [];
+      const childResults = await mapWithConcurrency(rawChildren, 6, (child) =>
+        walk(child, false, thisLayoutMode, node, nextClipRect),
+      );
+      const childIrs = childResults.filter(Boolean);
+
+      const hasAbsoluteChild = childIrs.some((c) => c.css && c.css.position === 'absolute');
+      if (hasAbsoluteChild && !css.position) {
+        css.position = 'relative';
       }
       if (Object.keys(css).length > 0) {
         cssRules.push({ selector: `.${className}`, declarations: css });
       }
-      const textIr = {
+
+      const childrenHtml = childIrs.map((c) => c.html).join('\n');
+      const html = childrenHtml
+        ? `<div class="${className}">\n${childrenHtml
+          .split('\n')
+          .map((l) => '  ' + l)
+          .join('\n')}\n</div>`
+        : `<div class="${className}"></div>`;
+
+      const irNode = {
         id: node.id,
         name: node.name,
-        type: 'TEXT',
+        type: node.type,
         className,
-        text: rawText,
         layout,
         css,
-        html: `<span class="${className}">${innerHtml}</span>`,
-        children: [],
+        html,
+        children: childIrs,
       };
-      if (segments) textIr.segments = segments;
-      return textIr;
+      if (backgroundAssetName) irNode.backgroundAsset = backgroundAssetName;
+      if (componentMeta) irNode.component = componentMeta;
+      return irNode;
     }
 
-    const childIrs = [];
-    const thisLayoutMode = layout.layoutMode || 'NONE';
-    let nextClipRect = clipRect;
-    if (
-      node.clipsContent === true &&
-      (!node.overflowDirection || node.overflowDirection === 'NONE') &&
-      node.absoluteBoundingBox
-    ) {
-      nextClipRect = intersectRects(clipRect, node.absoluteBoundingBox);
-    }
-    if ('children' in node && Array.isArray(node.children)) {
-      for (const child of node.children) {
-        const c = await walk(child, false, thisLayoutMode, node, nextClipRect);
-        if (c) childIrs.push(c);
-      }
-    }
+    async function collectPrototypeLinks(rootNode) {
+      const links = [];
+      const seen = new Set();
+      const stack = [rootNode];
+      let visited = 0;
+      const MAX_VISIT = 1500;
+      const destNameCache = cache.destNameCache;
 
-    // Ensure parents containing free/absolute positioned children establish positioning context
-    const hasAbsoluteChild = childIrs.some((c) => c.css && c.css.position === 'absolute');
-    if (hasAbsoluteChild && !css.position) {
-      css.position = 'relative';
-    }
-    if (Object.keys(css).length > 0) {
-      cssRules.push({ selector: `.${className}`, declarations: css });
-    }
-
-    const childrenHtml = childIrs.map((c) => c.html).join('\n');
-    const html = childrenHtml
-      ? `<div class="${className}">\n${childrenHtml
-        .split('\n')
-        .map((l) => '  ' + l)
-        .join('\n')}\n</div>`
-      : `<div class="${className}"></div>`;
-
-    const irNode = {
-      id: node.id,
-      name: node.name,
-      type: node.type,
-      className,
-      layout,
-      css,
-      html,
-      children: childIrs,
-    };
-    if (backgroundAssetName) irNode.backgroundAsset = backgroundAssetName;
-    if (componentMeta) irNode.component = componentMeta;
-    return irNode;
-  }
-
-  const irTree = await walk(root, true, null, null, null);
-  const rawHtml = irTree ? irTree.html : '';
-  // Strip redundant recursive `html` from IR tree before serializing (rawHtml holds the full markup)
-  function stripIrHtml(n) {
-    if (!n || typeof n !== 'object') return;
-    delete n.html;
-    if (Array.isArray(n.children)) {
-      for (const ch of n.children) stripIrHtml(ch);
-    }
-  }
-  stripIrHtml(irTree);
-
-  let referenceBytes = null;
-  try {
-    const refScale = safePngScale(root.width, root.height, 2);
-    referenceBytes = await root.exportAsync({
-      format: 'PNG',
-      constraint: { type: 'SCALE', value: refScale },
-    });
-  } catch (_) {
-    try {
-      referenceBytes = await root.exportAsync({ format: 'PNG' });
-    } catch (_) {
-      referenceBytes = null;
-    }
-  }
-
-  const rawCss = cssRules
-    .map(({ selector, declarations }) => {
-      const body = Object.entries(declarations)
-        .map(([k, v]) => `  ${k}: ${v};`)
-        .join('\n');
-      return `${selector} {\n${body}\n}`;
-    })
-    .join('\n\n');
-
-  const componentVariants = Array.from(componentSetsByKey.values())
-    .filter((entry) => entry.variants.length >= 2)
-    .map((entry) => ({
-      setId: entry.setId,
-      setName: entry.setName,
-      source: entry.source,
-      totalVariantsInFigma: entry.totalVariantsInFigma,
-      variants: entry.variants.map((v) => {
-        const clean = Object.assign({}, v);
-        delete clean._sig;
-        return clean;
-      }),
-    }));
-
-  // Extract enclosing Figma SECTION (e.g. designer grouped all frames of 1 screen inside a Section)
-  function findEnclosingSection(node) {
-    let cur = node && node.parent ? node.parent : null;
-    while (cur && cur.type !== 'PAGE' && cur.type !== 'DOCUMENT') {
-      if (cur.type === 'SECTION') {
-        const sName = String(cur.name || '').trim();
-        if (sName) {
-          return { sectionId: cur.id, sectionName: sName };
+      async function resolveDestName(destId) {
+        if (destNameCache.has(destId)) return destNameCache.get(destId);
+        let dName = '';
+        try {
+          let dest = null;
+          if (typeof figma.getNodeByIdAsync === 'function') {
+            dest = await figma.getNodeByIdAsync(destId);
+          } else if (typeof figma.getNodeById === 'function') {
+            dest = figma.getNodeById(destId);
+          }
+          if (dest && typeof dest.name === 'string') {
+            dName = dest.name.trim();
+          }
+        } catch (_) {
+          dName = '';
         }
+        destNameCache.set(destId, dName);
+        return dName;
       }
-      cur = cur.parent || null;
-    }
-    return null;
-  }
 
-  // Extract first readable text inside a clickable trigger node (e.g. button label "Xem chi tiết")
-  function extractFirstTriggerText(node, depth) {
-    if (!node || depth > 5) return '';
-    if (node.visible === false) return '';
-    if (node.type === 'TEXT' && typeof node.characters === 'string') {
-      const clean = node.characters.replace(/\s+/g, ' ').trim();
-      if (clean) return clean.slice(0, 80);
-    }
-    if ('children' in node && Array.isArray(node.children)) {
-      for (const ch of node.children) {
-        const t = extractFirstTriggerText(ch, depth + 1);
-        if (t) return t;
-      }
-    }
-    return '';
-  }
+      while (stack.length > 0 && visited < MAX_VISIT) {
+        const cur = stack.pop();
+        if (!cur || cur.visible === false) continue;
+        visited += 1;
 
-  // Extract Figma Prototype interactions (`reactions`) pointing to other Frames/Overlays
-  async function collectPrototypeLinks(rootNode) {
-    const links = [];
-    const seen = new Set();
-    const stack = [rootNode];
-    let visited = 0;
-    const MAX_VISIT = 1500;
-    const destNameCache = new Map();
-
-    async function resolveDestName(destId) {
-      if (destNameCache.has(destId)) return destNameCache.get(destId);
-      let dName = '';
-      try {
-        let dest = null;
-        if (typeof figma.getNodeByIdAsync === 'function') {
-          dest = await figma.getNodeByIdAsync(destId);
-        } else if (typeof figma.getNodeById === 'function') {
-          dest = figma.getNodeById(destId);
+        if ('reactions' in cur && Array.isArray(cur.reactions) && cur.reactions.length > 0) {
+          for (const r of cur.reactions) {
+            const trigType = r && r.trigger && r.trigger.type ? String(r.trigger.type) : 'ON_CLICK';
+            const acts = Array.isArray(r && r.actions)
+              ? r.actions
+              : r && r.action
+                ? [r.action]
+                : [];
+            for (const act of acts) {
+              if (!act || act.type !== 'NODE' || !act.destinationId) continue;
+              const destId = String(act.destinationId);
+              if (destId === rootNode.id) continue;
+              const nav = act.navigation ? String(act.navigation) : 'NAVIGATE';
+              const trigText = extractFirstTriggerText(cur, 0);
+              const trigName = String(cur.name || '').trim();
+              const key = `${trigName}|${trigText}|${nav}|${destId}`;
+              if (seen.has(key)) continue;
+              seen.add(key);
+              const destName = await resolveDestName(destId);
+              links.push({
+                triggerNodeId: cur.id,
+                triggerNodeName: trigName,
+                triggerText: trigText,
+                triggerType: trigType,
+                navigation: nav,
+                destinationNodeId: destId,
+                destinationNodeName: destName,
+              });
+            }
+          }
         }
-        if (dest && typeof dest.name === 'string') {
-          dName = dest.name.trim();
-        }
-      } catch (_) {
-        dName = '';
-      }
-      destNameCache.set(destId, dName);
-      return dName;
-    }
 
-    while (stack.length > 0 && visited < MAX_VISIT) {
-      const cur = stack.pop();
-      if (!cur || cur.visible === false) continue;
-      visited += 1;
-
-      if ('reactions' in cur && Array.isArray(cur.reactions) && cur.reactions.length > 0) {
-        for (const r of cur.reactions) {
-          const trigType = r && r.trigger && r.trigger.type ? String(r.trigger.type) : 'ON_CLICK';
-          const acts = Array.isArray(r && r.actions)
-            ? r.actions
-            : r && r.action
-              ? [r.action]
-              : [];
-          for (const act of acts) {
-            if (!act || act.type !== 'NODE' || !act.destinationId) continue;
-            const destId = String(act.destinationId);
-            if (destId === rootNode.id) continue;
-            const nav = act.navigation ? String(act.navigation) : 'NAVIGATE';
-            const trigText = extractFirstTriggerText(cur, 0);
-            const trigName = String(cur.name || '').trim();
-            const key = `${trigName}|${trigText}|${nav}|${destId}`;
-            if (seen.has(key)) continue;
-            seen.add(key);
-            const destName = await resolveDestName(destId);
-            links.push({
-              triggerNodeId: cur.id,
-              triggerNodeName: trigName,
-              triggerText: trigText,
-              triggerType: trigType,
-              navigation: nav,
-              destinationNodeId: destId,
-              destinationNodeName: destName,
-            });
+        if ('children' in cur && Array.isArray(cur.children)) {
+          for (let i = cur.children.length - 1; i >= 0; i--) {
+            stack.push(cur.children[i]);
           }
         }
       }
+      return links;
+    }
 
-      if ('children' in cur && Array.isArray(cur.children)) {
-        for (let i = cur.children.length - 1; i >= 0; i--) {
-          stack.push(cur.children[i]);
+    async function exportReferencePng() {
+      try {
+        const refScale = safePngScale(root.width, root.height, 2);
+        return await root.exportAsync({
+          format: 'PNG',
+          constraint: { type: 'SCALE', value: refScale },
+        });
+      } catch (_) {
+        try {
+          return await root.exportAsync({ format: 'PNG' });
+        } catch (_) {
+          return null;
         }
       }
     }
-    return links;
-  }
 
-  const enclosingSection = findEnclosingSection(root);
-  const prototypeLinks = await collectPrototypeLinks(root);
-  const absBox = root.absoluteBoundingBox;
-  const canvasPos = {
-    x: Math.round(absBox && typeof absBox.x === 'number' ? absBox.x : root.x || 0),
-    y: Math.round(absBox && typeof absBox.y === 'number' ? absBox.y : root.y || 0),
-  };
+    const [irTree, referenceBytes, prototypeLinks] = await Promise.all([
+      walk(root, true, null, null, null),
+      exportReferencePng(),
+      collectPrototypeLinks(root),
+    ]);
 
-  const bundleMeta = {
-    nodeId: root.id,
-    nodeName: root.name,
-    fileKey: figma.fileKey || '',
-    fileName: figma.root.name,
-    pageName: figma.currentPage.name,
-    width: Math.round(root.width || 0),
-    height: Math.round(root.height || 0),
-    canvasPos,
-    extractedAt: new Date().toISOString(),
-  };
-  if (enclosingSection) {
-    bundleMeta.sectionId = enclosingSection.sectionId;
-    bundleMeta.sectionName = enclosingSection.sectionName;
-  }
-  if (prototypeLinks.length > 0) {
-    bundleMeta.prototypeLinks = prototypeLinks;
-  }
+    const rawHtml = irTree ? irTree.html : '';
+    function stripIrHtml(n) {
+      if (!n || typeof n !== 'object') return;
+      delete n.html;
+      if (Array.isArray(n.children)) {
+        for (const ch of n.children) stripIrHtml(ch);
+      }
+    }
+    stripIrHtml(irTree);
 
-  const assets = Array.from(assetsByKey.values());
-  return {
-    meta: bundleMeta,
-    svgExportOptions: svgOpts,
-    referencePngBase64: referenceBytes ? uint8ToBase64(referenceBytes) : null,
-    rawHtml,
-    rawCss,
-    ir: irTree,
-    componentVariants,
-    assets,
-  };
+    const rawCss = cssRules
+      .map(({ selector, declarations }) => {
+        const body = Object.entries(declarations)
+          .map(([k, v]) => `  ${k}: ${v};`)
+          .join('\n');
+        return `${selector} {\n${body}\n}`;
+      })
+      .join('\n\n');
+
+    const componentVariants = Array.from(componentSetsByKey.values())
+      .filter((entry) => entry.variants.length >= 2)
+      .map((entry) => ({
+        setId: entry.setId,
+        setName: entry.setName,
+        source: entry.source,
+        totalVariantsInFigma: entry.totalVariantsInFigma,
+        variants: entry.variants.map((v) => {
+          const clean = Object.assign({}, v);
+          delete clean._sig;
+          return clean;
+        }),
+      }));
+
+    function findEnclosingSection(node) {
+      let cur = node && node.parent ? node.parent : null;
+      while (cur && cur.type !== 'PAGE' && cur.type !== 'DOCUMENT') {
+        if (cur.type === 'SECTION') {
+          const sName = String(cur.name || '').trim();
+          if (sName) {
+            return { sectionId: cur.id, sectionName: sName };
+          }
+        }
+        cur = cur.parent || null;
+      }
+      return null;
+    }
+
+    function extractFirstTriggerText(node, depth) {
+      if (!node || depth > 5) return '';
+      if (node.visible === false) return '';
+      if (node.type === 'TEXT' && typeof node.characters === 'string') {
+        const clean = node.characters.replace(/\s+/g, ' ').trim();
+        if (clean) return clean.slice(0, 80);
+      }
+      if ('children' in node && Array.isArray(node.children)) {
+        for (const ch of node.children) {
+          const t = extractFirstTriggerText(ch, depth + 1);
+          if (t) return t;
+        }
+      }
+      return '';
+    }
+
+    const enclosingSection = findEnclosingSection(root);
+    const absBox = root.absoluteBoundingBox;
+    const canvasPos = {
+      x: Math.round(absBox && typeof absBox.x === 'number' ? absBox.x : root.x || 0),
+      y: Math.round(absBox && typeof absBox.y === 'number' ? absBox.y : root.y || 0),
+    };
+
+    const bundleMeta = {
+      nodeId: root.id,
+      nodeName: root.name,
+      fileKey: figma.fileKey || '',
+      fileName: figma.root.name,
+      pageName: figma.currentPage.name,
+      width: Math.round(root.width || 0),
+      height: Math.round(root.height || 0),
+      canvasPos,
+      extractedAt: new Date().toISOString(),
+    };
+    if (enclosingSection) {
+      bundleMeta.sectionId = enclosingSection.sectionId;
+      bundleMeta.sectionName = enclosingSection.sectionName;
+    }
+    if (prototypeLinks.length > 0) {
+      bundleMeta.prototypeLinks = prototypeLinks;
+    }
+
+    const assets = Array.from(assetsByKey.values()).map((a) => {
+      if (!a || !Object.prototype.hasOwnProperty.call(a, '_assetKey')) return a;
+      const clean = Object.assign({}, a);
+      delete clean._assetKey;
+      return clean;
+    });
+    return {
+      meta: bundleMeta,
+      svgExportOptions: svgOpts,
+      referencePngBase64: referenceBytes ? uint8ToBase64(referenceBytes) : null,
+      rawHtml,
+      rawCss,
+      ir: irTree,
+      componentVariants,
+      assets,
+    };
+  } finally {
+    activeTreeMemos = prevMemos;
+  }
 }
 
 function sendSelectionStatus() {
@@ -2506,8 +2755,45 @@ function cleanVariantLabel(rawName, fallback) {
   return parts.length ? parts.join(' · ') : s;
 }
 
+const pendingBundleAcks = new Map();
+
+function settlePendingBundleAck(index, result) {
+  const entry = pendingBundleAcks.get(index);
+  if (!entry) return;
+  pendingBundleAcks.delete(index);
+  if (entry.timer) clearTimeout(entry.timer);
+  entry.resolve(result);
+}
+
+function clearPendingBundleAcks(reason) {
+  for (const [idx, entry] of pendingBundleAcks.entries()) {
+    if (entry.timer) clearTimeout(entry.timer);
+    entry.resolve({ ok: false, error: reason || 'Hủy tác vụ cũ.' });
+    pendingBundleAcks.delete(idx);
+  }
+}
+
+function waitBundleAck(index, timeoutMs = 120000) {
+  return new Promise((resolve) => {
+    const timer = setTimeout(() => {
+      settlePendingBundleAck(index, {
+        ok: false,
+        error: 'Quá thời gian chờ Desktop App phản hồi (timeout).',
+      });
+    }, timeoutMs);
+    pendingBundleAcks.set(index, { resolve, timer });
+  });
+}
+
 figma.ui.onmessage = async (msg) => {
+  if (msg.type === 'bundle-ack') {
+    settlePendingBundleAck(msg.index, { ok: msg.ok !== false, error: msg.error || '' });
+    return;
+  }
+
   if (msg.type === 'extract') {
+    clearPendingBundleAcks('Bắt đầu phiên trích xuất mới.');
+    const batchCache = createBatchCache();
     try {
       const sel = figma.currentPage.selection;
       if (!sel || sel.length === 0) {
@@ -2556,15 +2842,18 @@ figma.ui.onmessage = async (msg) => {
         }
       }
 
-      const bundles = [];
+      figma.ui.postMessage({ type: 'batch-start', total: queue.length, autoSend: !!msg.autoSend });
+
+      let inFlightAckPromise = null;
+      let abortedByUi = false;
       for (let i = 0; i < queue.length; i++) {
         const entry = queue[i];
         figma.ui.postMessage({
           type: 'status',
           busy: true,
-          text: `Dang trich xuat (${i + 1}/${queue.length}): ${entry.displayName}...`,
+          text: `Đang trích xuất (${i + 1}/${queue.length}): ${entry.displayName}...`,
         });
-        const bundle = await extractNodeBundle(entry.node, msg.svgExportOptions);
+        const bundle = await extractNodeBundle(entry.node, msg.svgExportOptions, batchCache);
         bundle.meta.nodeName = entry.displayName;
         if (entry.stateLabel) bundle.meta.stateLabel = entry.stateLabel;
         if (entry.variantOfNodeId) bundle.meta.variantOfNodeId = entry.variantOfNodeId;
@@ -2572,10 +2861,49 @@ figma.ui.onmessage = async (msg) => {
           bundle.meta.stateOfScreenId = msg.targetParentScreenId;
           if (!bundle.meta.stateLabel) bundle.meta.stateLabel = entry.displayName;
         }
-        bundles.push(bundle);
+
+        if (inFlightAckPromise) {
+          const prevAck = await inFlightAckPromise;
+          inFlightAckPromise = null;
+          if (!prevAck.ok) {
+            abortedByUi = true;
+            break;
+          }
+        }
+
+        const ackPromise = waitBundleAck(i);
+        figma.ui.postMessage({
+          type: 'bundle-item',
+          index: i,
+          total: queue.length,
+          autoSend: !!msg.autoSend,
+          bundle,
+        });
+
+        if (i === 0) {
+          const firstAck = await ackPromise;
+          if (!firstAck.ok) {
+            abortedByUi = true;
+            break;
+          }
+        } else {
+          inFlightAckPromise = ackPromise;
+        }
       }
-      figma.ui.postMessage({ type: 'bundles', bundles, autoSend: !!msg.autoSend });
+
+      if (!abortedByUi && inFlightAckPromise) {
+        const lastAck = await inFlightAckPromise;
+        if (!lastAck.ok) abortedByUi = true;
+      }
+
+      figma.ui.postMessage({
+        type: 'batch-done',
+        total: queue.length,
+        autoSend: !!msg.autoSend,
+        aborted: abortedByUi,
+      });
     } catch (err) {
+      clearPendingBundleAcks(err && err.message ? err.message : String(err));
       figma.ui.postMessage({
         type: 'error',
         text: err && err.message ? err.message : String(err),

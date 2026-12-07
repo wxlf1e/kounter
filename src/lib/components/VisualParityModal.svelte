@@ -8,11 +8,9 @@
     Columns2,
     Ellipsis,
     Eye,
-    Flame,
     Globe,
     MessageSquare,
     RefreshCw,
-    SlidersHorizontal,
     Sparkles,
     Upload,
     X,
@@ -21,9 +19,7 @@
   import { api, taskFileUrl } from '../api';
   import {
     buildFeatureFrameTree,
-    computeCanvasPixelDiff,
     effectiveFrameRole,
-    type PixelDiffResult,
   } from '../frameTree';
   import { copyText } from '../native';
   import { tasks } from '../stores/tasks.svelte';
@@ -53,7 +49,6 @@
 
   let { open, onclose, task, screen = null, initialScreenId = null }: Props = $props();
 
-  type ImageMode = 'split' | 'side' | 'diff';
   type DimFilter = 'all' | 'typography' | 'spacing' | 'surface' | 'shadow' | 'text' | 'missing';
 
   const REMOTE_DEBUG_URL = 'chrome://inspect/#remote-debugging';
@@ -65,8 +60,6 @@
   let dimFilter = $state<DimFilter>('all');
 
   let showImageCompare = $state(false);
-  let imageMode = $state<ImageMode>('split');
-  let splitPct = $state(50);
   let showMoreMenu = $state(false);
   let showChromeGuide = $state(false);
   let showOkChecks = $state(false);
@@ -94,9 +87,6 @@
   let checkedByKey = $state<Record<string, Record<string, boolean>>>({});
   let auditLoading = $state(false);
 
-  let diffLoading = $state(false);
-  let diffResult = $state<PixelDiffResult | null>(null);
-  let lastDiffKey = '';
   let fileInputEl = $state<HTMLInputElement | null>(null);
 
   const allScreens = $derived<Screen[]>(task.screens ?? []);
@@ -368,36 +358,6 @@
     const stamp = activeScreen.livePreviewAt || activeScreen.updatedAt || 'init';
     if (auditStampByScreen[sid] === stamp && auditByKey[sid]) return;
     void loadScreenAudit(sid, stamp);
-  });
-
-  // Only compute Canvas Pixel Heatmap when the user explicitly turns on `👁 Ảnh` -> `Heatmap`
-  $effect(() => {
-    if (!open || !showImageCompare || imageMode !== 'diff' || !refUrl || !liveImgUrl) {
-      return;
-    }
-    const sid = activeScreen?.id || '';
-    if (!sid) return;
-    const key = `${sid}|${refUrl}|${liveImgUrl}`;
-    if (key === lastDiffKey && diffResult) return;
-    lastDiffKey = key;
-
-    const rUrl = refUrl;
-    const lUrl = liveImgUrl;
-    let cancelled = false;
-    diffLoading = true;
-    computeCanvasPixelDiff(rUrl, lUrl)
-      .then((res) => {
-        if (!cancelled) diffResult = res;
-      })
-      .catch(() => {
-        if (!cancelled) diffResult = null;
-      })
-      .finally(() => {
-        if (!cancelled) diffLoading = false;
-      });
-    return () => {
-      cancelled = true;
-    };
   });
 
   // Global Cmd+V paste listener
@@ -1104,26 +1064,10 @@
     {#if showImageCompare && canShowImage}
       <div class="mb-4 flex flex-col gap-2.5 rounded-[14px] border border-line bg-surface/70 p-3">
         <div class="flex items-center justify-between gap-2">
-          <div class="flex items-center gap-1 rounded-full border border-line bg-surface-2/85 p-0.5">
-            {#each [
-              { id: 'split' as const, label: 'Trượt', icon: SlidersHorizontal },
-              { id: 'side' as const, label: 'Song song', icon: Columns2 },
-              { id: 'diff' as const, label: 'Heatmap', icon: Flame },
-            ] as m (m.id)}
-              {@const IconComp = m.icon}
-              <button
-                type="button"
-                onclick={() => (imageMode = m.id)}
-                class={cx(
-                  'inline-flex h-6 items-center gap-1 rounded-full border px-2.5 text-[11px] font-medium transition-colors',
-                  imageMode === m.id ? 'glass-seg-active' : 'border-transparent text-muted hover:text-fg-strong',
-                )}
-              >
-                <IconComp size={11} aria-hidden="true" />
-                {m.label}
-              </button>
-            {/each}
-          </div>
+          <span class="inline-flex items-center gap-1.5 text-[11px] font-medium text-fg-strong">
+            <Columns2 size={12} aria-hidden="true" />
+            Ảnh đối chiếu song song
+          </span>
           <button
             type="button"
             onclick={() => (showImageCompare = false)}
@@ -1134,32 +1078,10 @@
         </div>
 
         <div class="flex justify-center">
-          {#if imageMode === 'side'}
-            <div class="grid w-full grid-cols-1 gap-3 sm:grid-cols-2">
-              <img src={refUrl} alt="Figma gốc" class="mx-auto max-h-[32vh] rounded-lg border border-accent/35 object-contain" />
-              <img src={liveImgUrl} alt="Live App" class="mx-auto max-h-[32vh] rounded-lg border border-success/35 object-contain" />
-            </div>
-          {:else if imageMode === 'split'}
-            <div class="relative inline-block max-h-[34vh] max-w-full overflow-hidden rounded-lg border border-line-strong bg-black/40">
-              <img src={refUrl} alt="Figma gốc" class="block max-h-[34vh] max-w-full select-none object-contain" draggable="false" />
-              <div class="pointer-events-none absolute inset-0" style={`clip-path: inset(0 0 0 ${splitPct}%);`}>
-                <img src={liveImgUrl} alt="Live App" class="size-full select-none object-contain" draggable="false" />
-              </div>
-              <div class="pointer-events-none absolute top-0 bottom-0 w-[2px] bg-accent" style={`left: ${splitPct}%;`}></div>
-              <input
-                type="range"
-                min="0"
-                max="100"
-                bind:value={splitPct}
-                aria-label="Kéo so sánh ảnh"
-                class="absolute inset-0 h-full w-full cursor-ew-resize opacity-0"
-              />
-            </div>
-          {:else if diffLoading}
-            <p class="py-6 text-[12px] text-muted">Đang tạo Heatmap…</p>
-          {:else if diffResult}
-            <img src={diffResult.heatmapDataUrl} alt="Heatmap" class="max-h-[34vh] rounded-lg border border-danger/45 object-contain" />
-          {/if}
+          <div class="grid w-full grid-cols-1 gap-3 sm:grid-cols-2">
+            <img src={refUrl} alt="Figma gốc" class="mx-auto max-h-[32vh] rounded-lg border border-accent/35 object-contain" />
+            <img src={liveImgUrl} alt="Live App" class="mx-auto max-h-[32vh] rounded-lg border border-success/35 object-contain" />
+          </div>
         </div>
       </div>
     {/if}

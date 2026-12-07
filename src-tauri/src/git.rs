@@ -349,6 +349,66 @@ pub fn get_git_graph_info(
     get_git_graph_info_with_meta(repo_path, explicit_base, limit, last_packed_sha, "")
 }
 
+/// Computes the next contiguous checkpoint `(head_sha, updated_packed_shas)` after a VDI pack.
+/// - Packing Working Tree alone (`selected_commits.is_empty()`) NEVER advances `headSha`!
+/// - Cherry-picking a newer commit while leaving older commits unpacked records the SHA in `packed_shas`
+///   without advancing `headSha` past the unpacked commits.
+pub fn resolve_contiguous_checkpoint(
+    repo_path: &str,
+    prev_head_sha: &str,
+    explicit_base: &str,
+    already_packed: &[String],
+    selected_commits: &[String],
+) -> (String, Vec<String>) {
+    let mut packed_order: Vec<String> = Vec::new();
+    let mut packed_set: HashSet<String> = HashSet::new();
+    for s in already_packed.iter().chain(selected_commits.iter()) {
+        let clean = s.trim();
+        if !clean.is_empty() && packed_set.insert(clean.to_string()) {
+            packed_order.push(clean.to_string());
+        }
+    }
+    if packed_order.len() > 200 {
+        let start = packed_order.len() - 200;
+        packed_order = packed_order.split_off(start);
+        packed_set = packed_order.iter().cloned().collect();
+    }
+    if repo_path.is_empty() || !Path::new(repo_path).exists() || selected_commits.is_empty() {
+        return (prev_head_sha.to_string(), packed_order);
+    }
+
+    let cwd = Path::new(repo_path);
+    let base_ref = if !prev_head_sha.trim().is_empty() && is_ancestor_of_head(repo_path, prev_head_sha.trim()) {
+        prev_head_sha.trim().to_string()
+    } else {
+        match crate::vdi::detect_clean_base_info(cwd, explicit_base) {
+            Ok(b) => b.base_sha,
+            Err(_) => String::new(),
+        }
+    };
+
+    let rev_range = if base_ref.is_empty() {
+        "HEAD".to_string()
+    } else {
+        format!("{base_ref}..HEAD")
+    };
+    let mut next_head = prev_head_sha.to_string();
+    if let Ok(log_out) = exec_git(&["rev-list", "--first-parent", "--reverse", "-n", "200", &rev_range], cwd) {
+        for line in log_out.lines() {
+            let sha = line.trim();
+            if sha.is_empty() {
+                continue;
+            }
+            if packed_set.contains(sha) {
+                next_head = sha.to_string();
+            } else {
+                break;
+            }
+        }
+    }
+    (next_head, packed_order)
+}
+
 /// Interactive Git graph snapshot including per-branch checkpoint timestamp & raster image sizes.
 pub fn get_git_graph_info_with_meta(
     repo_path: &str,
@@ -356,6 +416,17 @@ pub fn get_git_graph_info_with_meta(
     limit: usize,
     last_packed_sha: &str,
     last_packed_at: &str,
+) -> Value {
+    get_git_graph_info_with_checkpoint(repo_path, explicit_base, limit, last_packed_sha, last_packed_at, &[])
+}
+
+pub fn get_git_graph_info_with_checkpoint(
+    repo_path: &str,
+    explicit_base: &str,
+    limit: usize,
+    last_packed_sha: &str,
+    last_packed_at: &str,
+    packed_shas: &[String],
 ) -> Value {
     let empty = || {
         json!({
@@ -581,6 +652,7 @@ pub fn get_git_graph_info_with_meta(
         parsed.truncate(clamped);
     }
 
+    let packed_set: HashSet<&str> = packed_shas.iter().map(|s| s.trim()).filter(|s| !s.is_empty()).collect();
     let commits_json: Vec<Value> = parsed
         .into_iter()
         .map(|c| {
@@ -590,6 +662,7 @@ pub fn get_git_graph_info_with_meta(
             let in_branch = branch_shas.contains(&c.sha);
             let is_outgoing = outgoing_shas.contains(&c.sha);
             let is_last_packed = !last_packed_sha.is_empty() && c.sha == last_packed_sha;
+            let is_packed = packed_set.contains(c.sha.as_str());
             json!({
                 "sha": c.sha,
                 "shortSha": c.short_sha,
@@ -605,6 +678,7 @@ pub fn get_git_graph_info_with_meta(
                 "inBranch": in_branch,
                 "isOutgoing": is_outgoing,
                 "isLastPacked": is_last_packed,
+                "isPacked": is_packed,
                 "fileCount": c.file_count,
                 "files": c.files,
             })
@@ -703,13 +777,15 @@ fn find_auto_stash_for_branch(cwd: &Path, branch: &str) -> Option<(String, Strin
         return None;
     }
     let needle = format!("kounter:auto:{branch}");
+    let suffix = format!(": {needle}");
     let raw = exec_git(&["stash", "list", "--format=%gd\x1f%gs"], cwd).ok()?;
     for line in raw.lines() {
         let Some((ref_name, msg)) = line.split_once('\x1f') else {
             continue;
         };
-        if msg.contains(&needle) {
-            return Some((ref_name.trim().to_string(), msg.trim().to_string()));
+        let trimmed = msg.trim();
+        if trimmed == needle || trimmed.ends_with(&suffix) {
+            return Some((ref_name.trim().to_string(), trimmed.to_string()));
         }
     }
     None
@@ -1068,7 +1144,11 @@ pub fn switch_git_branch(
     if let Err(err) = checkout_res {
         // If we auto-stashed right before a failed checkout, pop the stash back so the user loses nothing!
         if stashed_from {
-            let _ = exec_git_stash(&["pop"], cwd);
+            if let Err(pop_err) = exec_git_stash(&["pop"], cwd) {
+                return Err(format!(
+                    "Không thể chuyển sang nhánh {clean_target}: {err}. Khôi phục stash tự động cũng gặp lỗi (thay đổi của bạn vẫn nằm trong git stash): {pop_err}"
+                ));
+            }
         }
         return Err(format!("Không thể chuyển sang nhánh {clean_target}: {err}"));
     }

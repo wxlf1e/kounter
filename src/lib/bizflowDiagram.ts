@@ -2,10 +2,11 @@ import type {
   BusinessHandbook,
   HandbookAction,
   HandbookFieldMapping,
+  HandbookGap,
   HandbookScreen,
 } from './bizflowHandbook';
 
-export type HandbookDiagramMode = 'flowchart' | 'sequence';
+export type HandbookDiagramMode = 'connection' | 'flowchart' | 'sequence';
 
 export interface HandbookDiagramScope {
   screenId?: string;
@@ -58,6 +59,7 @@ export function sanitizeMermaidLabel(raw: string, maxLen = 64): string {
     .replace(/-->/g, ' - ')
     .replace(/---/g, ' - ')
     .replace(/\$\$/g, ' USD ')
+    .replace(/%{2,}/g, (m) => '％'.repeat(m.length))
     .replace(/["`]/g, "'")
     .replace(/[\[\]{}()<>]/g, ' ')
     .replace(/[|;#]/g, ' · ')
@@ -424,6 +426,363 @@ export function buildSequenceMermaid(
     subtitle: hasApis
       ? `3 cột User ↔ FE ↔ Backend (${actions.length} thao tác)`
       : `2 cột theo TLNV (${actions.length} thao tác)`,
+    emptyReason: '',
+    hasApis,
+  };
+}
+
+function formatConnectionGapSource(source: string): string {
+  if (source === 'api_vs_tlnv') return 'Lệch TLNV↔API';
+  if (source === 'figma_vs_tlnv') return 'Lệch TLNV↔Figma';
+  if (source === 'api_vs_figma') return 'Lệch API↔Figma';
+  if (source === 'code_diff') return 'Lệch Code';
+  return 'Mơ hồ TLNV';
+}
+
+function collectScopedOpenGaps(
+  handbook: BusinessHandbook,
+  screenId: string,
+  actionId?: string,
+): HandbookGap[] {
+  return (handbook.gaps ?? []).filter((g) => {
+    if (g.resolved) return false;
+    if (g.screenId !== screenId) return false;
+    if (!actionId) return !g.actionId;
+    return g.actionId === actionId;
+  });
+}
+
+function buildFeatureOverviewConnection(handbook: BusinessHandbook): GeneratedHandbookDiagram {
+  const screens = handbook.screens ?? [];
+  const lines: string[] = ['flowchart LR'];
+  let hasApis = false;
+
+  const scrIds: string[] = [];
+  const loadIds: string[] = [];
+  const apiIds: string[] = [];
+  const uiIds: string[] = [];
+  const beSpecIds: string[] = [];
+  const warnIds: string[] = [];
+
+  for (let si = 0; si < screens.length; si++) {
+    const scr = screens[si];
+    const scrNodeId = `CS_${si}`;
+    const scrParts: string[] = [sanitizeMermaidLabel(scr.name || scr.id, 38)];
+    const figmaNames = (scr.figmaScreenNames ?? []).filter(Boolean);
+    if (figmaNames.length > 0) {
+      const figmaHint = sanitizeMermaidLabel(figmaNames[0], 28);
+      const extraFigma = figmaNames.length > 1 ? ` +${figmaNames.length - 1}` : '';
+      scrParts.push(`Figma: ${figmaHint}${extraFigma}`);
+    }
+    if ((scr.uiDisplayRules ?? []).length > 0) {
+      scrParts.push(`Hiển thị: ${(scr.uiDisplayRules ?? []).length} quy tắc`);
+    }
+    lines.push(`  ${scrNodeId}["${scrParts.join('<br/>')}"]`);
+    scrIds.push(scrNodeId);
+
+    const scrOpenGaps = collectScopedOpenGaps(handbook, scr.id);
+    if (scrOpenGaps.length > 0) {
+      const sGapId = `CG_${si}_scr`;
+      const gapTitle = sanitizeMermaidLabel(scrOpenGaps[0].title, 34);
+      const extra = scrOpenGaps.length > 1 ? ` +${scrOpenGaps.length - 1}` : '';
+      lines.push(`  ${sGapId}["⚠ ${formatConnectionGapSource(scrOpenGaps[0].source)}${extra}<br/>${gapTitle}"]`);
+      lines.push(`  ${scrNodeId} -.-> ${sGapId}`);
+      warnIds.push(sGapId);
+    }
+
+    const actions = scr.actions ?? [];
+    for (let ai = 0; ai < actions.length; ai++) {
+      const act = actions[ai];
+      const actNodeId = `CA_${si}_${ai}`;
+      const isLoad = act.phase === 'on_load';
+      const phaseTag = isLoad ? 'Vào màn' : 'Thao tác';
+      const actTitle = sanitizeMermaidLabel(act.name || act.id, 36);
+      lines.push(`  ${actNodeId}["${phaseTag}: ${actTitle}"]`);
+      lines.push(`  ${scrNodeId} -->|"${isLoad ? 'Mở màn' : 'Kích hoạt'}"| ${actNodeId}`);
+      if (isLoad) {
+        loadIds.push(actNodeId);
+      }
+
+      const apis = act.apis ?? [];
+      let tailNodeId = actNodeId;
+
+      if (apis.length > 0) {
+        hasApis = true;
+        for (let ki = 0; ki < apis.length; ki++) {
+          const api = apis[ki];
+          const apiNodeId = `CK_${si}_${ai}_${ki}`;
+          const apiTitle = sanitizeMermaidLabel(`${api.method || 'API'} ${api.endpoint}`, 40);
+          lines.push(`  ${apiNodeId}["${apiTitle}"]`);
+          lines.push(`  ${actNodeId} --> ${apiNodeId}`);
+          apiIds.push(apiNodeId);
+          tailNodeId = apiNodeId;
+
+          const fields = (api.fields ?? []).filter((f) => Boolean(f.uiTarget?.trim() || f.uiLabel?.trim() || f.apiField?.trim()));
+          if (fields.length > 0) {
+            const uiNodeId = `CU_${si}_${ai}_${ki}`;
+            const uiLines = fields.slice(0, 3).map((f) => {
+              const target = f.uiTarget?.trim() || f.uiLabel?.trim() || 'UI';
+              const src = f.apiField?.trim() || f.uiLabel?.trim() || 'data';
+              return `${sanitizeMermaidLabel(src, 18)} → ${sanitizeMermaidLabel(target, 22)}`;
+            });
+            if (fields.length > 3) uiLines.push(`+${fields.length - 3} trường khác`);
+            lines.push(`  ${uiNodeId}["Ghép UI<br/>${uiLines.join('<br/>')}"]`);
+            lines.push(`  ${apiNodeId} --> ${uiNodeId}`);
+            uiIds.push(uiNodeId);
+            tailNodeId = uiNodeId;
+          }
+
+          const behaviors = api.responseBehaviors ?? [];
+          if (behaviors.length > 0) {
+            const beNodeId = `CB_${si}_${ai}_${ki}`;
+            const beLines = behaviors.slice(0, 2).map((rb) => {
+              const cond = sanitizeMermaidLabel(rb.condition, 24);
+              const handle = sanitizeMermaidLabel(rb.uiHandling, 28);
+              return `${cond} → ${handle}`;
+            });
+            if (behaviors.length > 2) beLines.push(`+${behaviors.length - 2} nhánh BE khác`);
+            lines.push(`  ${beNodeId}["Xử lý BE<br/>${beLines.join('<br/>')}"]`);
+            lines.push(`  ${tailNodeId} --> ${beNodeId}`);
+            beSpecIds.push(beNodeId);
+            tailNodeId = beNodeId;
+          }
+        }
+      } else if ((act.rules ?? []).length > 0) {
+        const uiRuleNodeId = `CR_${si}_${ai}`;
+        const ruleText = sanitizeMermaidLabel(act.rules[0], 38);
+        lines.push(`  ${uiRuleNodeId}["Xử lý trên UI<br/>${ruleText}"]`);
+        lines.push(`  ${actNodeId} --> ${uiRuleNodeId}`);
+        uiIds.push(uiRuleNodeId);
+        tailNodeId = uiRuleNodeId;
+      }
+
+      const actOpenGaps = collectScopedOpenGaps(handbook, scr.id, act.id);
+      if (actOpenGaps.length > 0) {
+        const aGapId = `CG_${si}_${ai}`;
+        const gLabel = sanitizeMermaidLabel(actOpenGaps[0].title, 34);
+        const extra = actOpenGaps.length > 1 ? ` +${actOpenGaps.length - 1}` : '';
+        lines.push(`  ${aGapId}["⚠ ${formatConnectionGapSource(actOpenGaps[0].source)}${extra}<br/>${gLabel}"]`);
+        lines.push(`  ${tailNodeId} -.-> ${aGapId}`);
+        warnIds.push(aGapId);
+      }
+    }
+  }
+
+  appendConnectionStyles(lines, { scrIds, loadIds, apiIds, uiIds, beOkIds: [], beSpecIds, warnIds });
+
+  return {
+    chart: lines.join('\n'),
+    mode: 'connection',
+    title: handbook.featureName?.trim() || 'Liên kết UI ↔ API ↔ BE',
+    subtitle: `${screens.length} màn hình · Chọn riêng 1 màn hình để bung đủ từng vùng UI & nhánh phản hồi BE`,
+    emptyReason: '',
+    hasApis,
+  };
+}
+
+function appendConnectionStyles(
+  lines: string[],
+  groups: {
+    scrIds: string[];
+    loadIds: string[];
+    apiIds: string[];
+    uiIds: string[];
+    beOkIds: string[];
+    beSpecIds: string[];
+    warnIds: string[];
+  },
+): void {
+  if (groups.scrIds.length > 0) {
+    lines.push('  classDef scrNode stroke:#52525b,stroke-width:1.5px');
+    lines.push(`  class ${groups.scrIds.join(',')} scrNode`);
+  }
+  if (groups.loadIds.length > 0) {
+    lines.push('  classDef loadNode stroke:#0d9488,stroke-width:2px');
+    lines.push(`  class ${groups.loadIds.join(',')} loadNode`);
+  }
+  if (groups.apiIds.length > 0) {
+    lines.push('  classDef apiNode stroke:#0284c7,stroke-width:1.5px');
+    lines.push(`  class ${groups.apiIds.join(',')} apiNode`);
+  }
+  if (groups.uiIds.length > 0) {
+    lines.push('  classDef uiNode stroke:#4f46e5,stroke-width:1.5px');
+    lines.push(`  class ${groups.uiIds.join(',')} uiNode`);
+  }
+  if (groups.beOkIds.length > 0) {
+    lines.push('  classDef beOkNode stroke:#16a34a,stroke-width:1.5px');
+    lines.push(`  class ${groups.beOkIds.join(',')} beOkNode`);
+  }
+  if (groups.beSpecIds.length > 0) {
+    lines.push('  classDef beSpecNode stroke:#0284c7,stroke-dasharray:4 2,stroke-width:1.5px');
+    lines.push(`  class ${groups.beSpecIds.join(',')} beSpecNode`);
+  }
+  if (groups.warnIds.length > 0) {
+    lines.push('  classDef warnNode stroke:#d97706,stroke-width:2px');
+    lines.push(`  class ${groups.warnIds.join(',')} warnNode`);
+  }
+}
+
+/** Builds a left-to-right connection map linking Screen (Figma + UI Display Rules) -> Trigger/On-load -> API -> UI Target -> BE Response Handling -> Ambiguities/Mismatches. */
+export function buildConnectionMermaid(
+  handbook: BusinessHandbook,
+  scope: HandbookDiagramScope = {},
+): GeneratedHandbookDiagram {
+  const screens = handbook.screens ?? [];
+  if (screens.length === 0) {
+    return {
+      chart: '',
+      mode: 'connection',
+      title: 'Liên kết UI ↔ API ↔ BE',
+      subtitle: '',
+      emptyReason: 'Chưa có màn hình nào trong sổ tay để vẽ bản đồ liên kết.',
+      hasApis: false,
+    };
+  }
+
+  if (!(scope.screenId ?? '').trim()) {
+    return buildFeatureOverviewConnection(handbook);
+  }
+
+  const { screen, actions } = resolveScreenAndActions(handbook, scope);
+  if (!screen) {
+    return buildFeatureOverviewConnection(handbook);
+  }
+
+  const lines: string[] = ['flowchart LR'];
+  const scrIds: string[] = ['SCR'];
+  const loadIds: string[] = [];
+  const apiIds: string[] = [];
+  const uiIds: string[] = [];
+  const beOkIds: string[] = [];
+  const beSpecIds: string[] = [];
+  const warnIds: string[] = [];
+
+  const scrLines: string[] = [sanitizeMermaidLabel(screen.name || screen.id, 42)];
+  const figmaNames = (screen.figmaScreenNames ?? []).filter(Boolean);
+  if (figmaNames.length > 0) {
+    scrLines.push(`Figma: ${figmaNames.slice(0, 2).map((n) => sanitizeMermaidLabel(n, 26)).join(', ')}`);
+  }
+  for (const rule of (screen.uiDisplayRules ?? []).slice(0, 2)) {
+    scrLines.push(`UI: ${sanitizeMermaidLabel(rule, 38)}`);
+  }
+  lines.push(`  SCR["${scrLines.join('<br/>')}"]`);
+
+  const screenGaps = collectScopedOpenGaps(handbook, screen.id);
+  for (let gi = 0; gi < screenGaps.length; gi++) {
+    const gap = screenGaps[gi];
+    const gid = `SGAP_${gi}`;
+    lines.push(`  ${gid}["⚠ ${formatConnectionGapSource(gap.source)}<br/>${sanitizeMermaidLabel(gap.title, 40)}"]`);
+    lines.push(`  SCR -.-> ${gid}`);
+    warnIds.push(gid);
+  }
+
+  if (actions.length === 0) {
+    lines.push('  EMPTY["Chưa tách thao tác hoặc API cho màn hình này"]');
+    lines.push('  SCR --> EMPTY');
+    appendConnectionStyles(lines, { scrIds, loadIds, apiIds, uiIds, beOkIds, beSpecIds, warnIds });
+    return {
+      chart: lines.join('\n'),
+      mode: 'connection',
+      title: screen.name || screen.id,
+      subtitle: 'Chưa có thao tác / API chi tiết',
+      emptyReason: '',
+      hasApis: false,
+    };
+  }
+
+  let hasApis = false;
+
+  for (let ai = 0; ai < actions.length; ai++) {
+    const act = actions[ai];
+    const actId = `ACT_${ai}`;
+    const isLoad = act.phase === 'on_load';
+    const phaseLabel = isLoad ? 'Vào màn' : 'Thao tác';
+    const triggerHint = act.trigger?.trim() ? `<br/>Khi: ${sanitizeMermaidLabel(act.trigger, 38)}` : '';
+    lines.push(`  ${actId}["${phaseLabel}: ${sanitizeMermaidLabel(act.name || act.id, 38)}${triggerHint}"]`);
+    lines.push(`  SCR -->|"${isLoad ? 'Tải khi mở' : 'Người dùng'}"| ${actId}`);
+    if (isLoad) loadIds.push(actId);
+
+    const apis = act.apis ?? [];
+    let tailId = actId;
+
+    if (apis.length > 0) {
+      hasApis = true;
+      for (let ki = 0; ki < apis.length; ki++) {
+        const api = apis[ki];
+        const apiId = `API_${ai}_${ki}`;
+        const apiLabel = sanitizeMermaidLabel(`${api.method || 'API'} ${api.endpoint}`, 44);
+        const purpose = api.purpose?.trim() ? `<br/>${sanitizeMermaidLabel(api.purpose, 38)}` : '';
+        lines.push(`  ${apiId}["${apiLabel}${purpose}"]`);
+        lines.push(`  ${actId} --> ${apiId}`);
+        apiIds.push(apiId);
+        tailId = apiId;
+
+        const fields = (api.fields ?? []).filter((f) => Boolean(f.uiTarget?.trim() || f.uiLabel?.trim() || f.apiField?.trim()));
+        if (fields.length > 0) {
+          const uiId = `UI_${ai}_${ki}`;
+          const fLines = fields.slice(0, 5).map((f) => {
+            const target = f.uiTarget?.trim();
+            const label = f.uiLabel?.trim();
+            const dest = target && label && target !== label ? `${target} (${label})` : target || label || 'UI';
+            const src = f.apiField?.trim() || label || 'field';
+            return `${sanitizeMermaidLabel(src, 20)} → ${sanitizeMermaidLabel(dest, 28)}`;
+          });
+          if (fields.length > 5) fLines.push(`+${fields.length - 5} trường khác`);
+          lines.push(`  ${uiId}["Data ghép vào UI<br/>${fLines.join('<br/>')}"]`);
+          lines.push(`  ${apiId} --> ${uiId}`);
+          uiIds.push(uiId);
+          tailId = uiId;
+        }
+
+        const behaviors = api.responseBehaviors ?? [];
+        if (behaviors.length > 0) {
+          for (let bi = 0; bi < behaviors.length; bi++) {
+            const rb = behaviors[bi];
+            const beId = `BE_${ai}_${ki}_${bi}`;
+            const cond = sanitizeMermaidLabel(rb.condition, 32);
+            const uiHandling = sanitizeMermaidLabel(rb.uiHandling, 38);
+            const actualNote = rb.actualInCode?.trim()
+              ? `<br/>Code: ${sanitizeMermaidLabel(rb.actualInCode, 34)}`
+              : '';
+            lines.push(`  ${beId}["${cond}<br/>→ ${uiHandling}${actualNote}"]`);
+            lines.push(`  ${tailId} --> ${beId}`);
+            if (rb.status === 'missing' || rb.status === 'mismatch') {
+              warnIds.push(beId);
+            } else if (rb.status === 'ok') {
+              beOkIds.push(beId);
+            } else {
+              beSpecIds.push(beId);
+            }
+          }
+        }
+      }
+    } else if ((act.rules ?? []).length > 0) {
+      const ruleId = `RULE_${ai}`;
+      const rLines = act.rules.slice(0, 3).map((r) => sanitizeMermaidLabel(r, 40));
+      lines.push(`  ${ruleId}["Logic hiển thị UI<br/>${rLines.join('<br/>')}"]`);
+      lines.push(`  ${actId} --> ${ruleId}`);
+      uiIds.push(ruleId);
+      tailId = ruleId;
+    }
+
+    const actGaps = collectScopedOpenGaps(handbook, screen.id, act.id);
+    for (let gi = 0; gi < actGaps.length; gi++) {
+      const gap = actGaps[gi];
+      const agId = `AGAP_${ai}_${gi}`;
+      lines.push(`  ${agId}["⚠ ${formatConnectionGapSource(gap.source)}<br/>${sanitizeMermaidLabel(gap.title, 40)}"]`);
+      lines.push(`  ${tailId} -.-> ${agId}`);
+      warnIds.push(agId);
+    }
+  }
+
+  appendConnectionStyles(lines, { scrIds, loadIds, apiIds, uiIds, beOkIds, beSpecIds, warnIds });
+
+  const singleActionTitle = actions.length === 1 ? ` · ${actions[0].name}` : '';
+  return {
+    chart: lines.join('\n'),
+    mode: 'connection',
+    title: `${screen.name || screen.id}${singleActionTitle}`,
+    subtitle: `${actions.length} thao tác · Màn Figma → Vào màn/Thao tác → API → Vùng UI → Xử lý BE`,
     emptyReason: '',
     hasApis,
   };

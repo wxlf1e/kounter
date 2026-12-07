@@ -1,7 +1,6 @@
 import { api } from '../api';
 import { readFileAsBase64 } from '../native';
 import type {
-  BundleResponse,
   DocCategory,
   RunMode,
   Screen,
@@ -158,16 +157,18 @@ class TasksStore {
     await this.savePatch({ tlgpConfig: cfg });
   }
 
-  async saveScreenPatch(screenId: string, patch: ScreenPatch): Promise<void> {
+  async saveScreenPatch(screenId: string, patch: ScreenPatch): Promise<boolean> {
     const task = this.selected;
-    if (!task) return;
-    await this.guard(async () => {
+    if (!task) return false;
+    const ok = await this.guard(async () => {
       const data = await api<TaskResponse>(`/api/tasks/${task.id}/screens/${screenId}`, {
         method: 'PATCH',
         body: patch,
       });
       this.upsert(data.task);
+      return true;
     });
+    return ok === true;
   }
 
   async deleteScreen(screen: Screen): Promise<void> {
@@ -191,32 +192,6 @@ class TasksStore {
         const nextIdx = Math.min(Math.max(0, prevIdx), remaining.length - 1);
         this.selectedScreenId = remaining[nextIdx].id;
       }
-    });
-  }
-
-  /** Posts each bundle .json to /api/figma-bundle (into `targetTaskId` or a new task). */
-  async importBundles(files: File[], targetTaskId: string | null): Promise<void> {
-    if (files.length === 0) return;
-    await this.guard(async () => {
-      let activeTaskId = targetTaskId;
-      let firstScreenId: string | null = null;
-      for (const file of files) {
-        const bundle: unknown = JSON.parse(await file.text());
-        const endpoint = activeTaskId
-          ? `/api/figma-bundle?taskId=${encodeURIComponent(activeTaskId)}`
-          : '/api/figma-bundle';
-        const data = await api<BundleResponse>(endpoint, { method: 'POST', body: bundle });
-        activeTaskId = data.taskId;
-        if (!firstScreenId) firstScreenId = data.screenId;
-        this.upsert(data.task);
-      }
-      if (activeTaskId) {
-        const latest = this.tasks.find((t) => t.id === activeTaskId);
-        const startId = targetTaskId ? (firstScreenId ?? latest?.screens?.[0]?.id ?? null) : (latest?.screens?.[0]?.id ?? firstScreenId);
-        this.select(activeTaskId, startId);
-        ui.setTab('inputs');
-      }
-      toasts.success(`Đã import ${files.length} màn hình`);
     });
   }
 
@@ -318,13 +293,20 @@ class TasksStore {
     return this.run(mode || task.mode || 'accept-edits', text.trim(), images, { directChat });
   }
 
-  async runBizflowSummarize(): Promise<boolean> {
+  async runBizflowSummarize(includeFigma = true): Promise<boolean> {
     const task = this.selected;
     if (!task) return false;
-    agent.set(task.id, 'Đang đọc TLNV để tóm tắt nghiệp vụ và soi lỗ hổng tài liệu...\n\n', true);
+    agent.set(
+      task.id,
+      'Đang tổng hợp TLNV, tài liệu API & Figma để lập Sổ tay nghiệp vụ...\n\n',
+      true,
+    );
     ui.openAgentDrawer();
     const ok = await this.guard(() =>
-      api(`/api/tasks/${task.id}/bizflow/summarize`, { method: 'POST', body: this.runOptions(task) }),
+      api(`/api/tasks/${task.id}/bizflow/summarize`, {
+        method: 'POST',
+        body: { ...this.runOptions(task), includeFigma },
+      }),
     );
     if (!ok) {
       agent.clear(task.id);

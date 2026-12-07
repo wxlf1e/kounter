@@ -8,6 +8,7 @@
     PackageOpen,
     X,
   } from '@lucide/svelte';
+  import { untrack } from 'svelte';
   import { api } from '../../api';
   import { copyText } from '../../native';
   import { toasts } from '../../stores/toasts.svelte';
@@ -46,14 +47,21 @@
   let showOtherDirty = $state(false);
   let committing = $state(false);
   let commitResult = $state<CommitExecuteResponse | null>(null);
+  let committedBugsSnapshot = $state<BugItem[]>([]);
+  let prevOpen = false;
 
   $effect(() => {
-    if (open) {
-      commitResult = null;
-      previewError = '';
-      showOtherDirty = false;
-      const validInitial = initialSelectedIds.filter((id) => doneBugs.some((b) => b.id === id));
-      selectedBugIds = validInitial.length > 0 ? validInitial : doneBugs.map((b) => b.id);
+    const isOpening = open && !prevOpen;
+    prevOpen = open;
+    if (isOpening) {
+      untrack(() => {
+        commitResult = null;
+        committedBugsSnapshot = [];
+        previewError = '';
+        showOtherDirty = false;
+        const validInitial = initialSelectedIds.filter((id) => doneBugs.some((b) => b.id === id));
+        selectedBugIds = validInitial.length > 0 ? validInitial : doneBugs.map((b) => b.id);
+      });
     }
   });
 
@@ -121,6 +129,8 @@
           message: commitMessage.trim(),
         },
       });
+      const committedSet = new Set(selectedBugIds);
+      committedBugsSnapshot = doneBugs.filter((b) => committedSet.has(b.id));
       commitResult = res;
       onCommitted(res);
       toasts.success(`Đã commit ${selectedBugIds.length} bug (${res.commitHash})`, { title: 'Selective Git Commit' });
@@ -134,7 +144,7 @@
   async function copyTesterReport(): Promise<void> {
     if (!commitResult) return;
     const committedSet = new Set(selectedBugIds);
-    const items = doneBugs.filter((b) => committedSet.has(b.id));
+    const items = committedBugsSnapshot.length > 0 ? committedBugsSnapshot : doneBugs.filter((b) => committedSet.has(b.id));
     const lines = [
       `Đã fix và commit ${items.length} bug (commit ${commitResult.commitHash}):`,
       '',

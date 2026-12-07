@@ -46,9 +46,11 @@ pub struct AcpTurnRequest {
     pub mode: String,
     pub model: Option<String>,
     pub effort: Option<String>,
+    pub auto_approve: bool,
     pub reset_conversation: bool,
     pub saved_conversation_id: Option<String>,
     pub persist_conversation: bool,
+    pub keep_session_warm: bool,
     pub prompt: String,
     pub images: Vec<PromptImage>,
     pub run_record: Value,
@@ -62,7 +64,9 @@ enum AcpCmd {
         request_id: String,
         option_id: Option<String>,
         cancelled: bool,
+        enable_auto_approve: bool,
     },
+    SetAutoApprove(bool),
     CancelTurn,
     CloseSession,
     SetConfig {
@@ -163,66 +167,93 @@ impl AcpManager {
             agent_name: agent_name.trim().to_string(),
         };
 
-        let (cmd_tx, pid_arc) = {
+        let spawn_worker = |state: &Arc<AppState>, task_id: &str, spec: WorkerSpec| -> Result<(mpsc::UnboundedSender<AcpCmd>, Arc<Mutex<Option<u32>>>)> {
             let mut map = self.workers.lock().map_err(|_| anyhow!("ACP worker lock poisoned"))?;
             let reuse = map
-                .get(&task_id)
+                .get(task_id)
                 .map(|e| e.spec == spec && !e.cmd_tx.is_closed())
                 .unwrap_or(false);
             if reuse {
-                let e = map.get(&task_id).unwrap();
-                (e.cmd_tx.clone(), e.pid.clone())
-            } else {
-                if let Some(old) = map.remove(&task_id) {
-                    let _ = old.cmd_tx.send(AcpCmd::Shutdown);
+                let e = map.get(task_id).unwrap();
+                return Ok((e.cmd_tx.clone(), e.pid.clone()));
+            }
+            if let Some(old) = map.remove(task_id) {
+                let _ = old.cmd_tx.send(AcpCmd::Shutdown);
+            }
+            let (tx, rx) = mpsc::unbounded_channel::<AcpCmd>();
+            let pid_arc = Arc::new(Mutex::new(None));
+            let meta_arc = Arc::new(Mutex::new(json!({ "connected": false })));
+            let spawn_spec = spec.clone();
+            let spawn_pid = pid_arc.clone();
+            let spawn_meta = meta_arc.clone();
+            let spawn_tid = task_id.to_string();
+            let spawn_state = state.clone();
+            tokio::spawn(async move {
+                run_acp_worker(spawn_state, spawn_tid, spawn_spec, rx, spawn_pid, spawn_meta).await;
+            });
+            map.insert(
+                task_id.to_string(),
+                WorkerEntry {
+                    spec,
+                    cmd_tx: tx.clone(),
+                    pid: pid_arc.clone(),
+                    session_meta: meta_arc,
+                },
+            );
+            Ok((tx, pid_arc))
+        };
+
+        let (mut cmd_tx, mut pid_arc) = spawn_worker(&state, &task_id, spec.clone())?;
+
+        let register_active = |cmd_tx: &mpsc::UnboundedSender<AcpCmd>, pid_arc: &Arc<Mutex<Option<u32>>>| {
+            let (kill_tx, kill_rx) = tokio::sync::oneshot::channel::<()>();
+            let cancel_tx = cmd_tx.clone();
+            tokio::spawn(async move {
+                if kill_rx.await.is_ok() {
+                    let _ = cancel_tx.send(AcpCmd::CancelTurn);
                 }
-                let (tx, rx) = mpsc::unbounded_channel::<AcpCmd>();
-                let pid_arc = Arc::new(Mutex::new(None));
-                let meta_arc = Arc::new(Mutex::new(json!({ "connected": false })));
-                let spawn_spec = spec.clone();
-                let spawn_pid = pid_arc.clone();
-                let spawn_meta = meta_arc.clone();
-                let spawn_tid = task_id.clone();
-                let spawn_state = state.clone();
-                tokio::spawn(async move {
-                    run_acp_worker(spawn_state, spawn_tid, spawn_spec, rx, spawn_pid, spawn_meta).await;
-                });
-                map.insert(
+            });
+            let cur_pid = pid_arc.lock().ok().and_then(|g| *g);
+            if let Ok(mut runs) = state.active_runs.lock() {
+                runs.insert(
                     task_id.clone(),
-                    WorkerEntry {
-                        spec,
-                        cmd_tx: tx.clone(),
-                        pid: pid_arc.clone(),
-                        session_meta: meta_arc,
+                    RunHandle {
+                        run_id: run_id.clone(),
+                        pid: cur_pid,
+                        kill_tx: Some(kill_tx),
                     },
                 );
-                (tx, pid_arc)
             }
         };
 
-        // Register a cancel hook on `state.active_runs` so existing `stop_run` works seamlessly.
-        let (kill_tx, kill_rx) = tokio::sync::oneshot::channel::<()>();
-        let cancel_tx = cmd_tx.clone();
-        tokio::spawn(async move {
-            if kill_rx.await.is_ok() {
-                let _ = cancel_tx.send(AcpCmd::CancelTurn);
-            }
-        });
-        let cur_pid = pid_arc.lock().ok().and_then(|g| *g);
-        if let Ok(mut runs) = state.active_runs.lock() {
-            runs.insert(
-                task_id.clone(),
-                RunHandle {
-                    run_id,
-                    pid: cur_pid,
-                    kill_tx: Some(kill_tx),
-                },
-            );
-        }
+        register_active(&cmd_tx, &pid_arc);
 
-        cmd_tx
-            .send(AcpCmd::StartTurn(Box::new(req)))
-            .map_err(|_| anyhow!("ACP worker channel closed before turn start"))?;
+        if let Err(tokio::sync::mpsc::error::SendError(AcpCmd::StartTurn(returned_req))) =
+            cmd_tx.send(AcpCmd::StartTurn(Box::new(req)))
+        {
+            if let Ok(mut map) = self.workers.lock() {
+                map.remove(&task_id);
+            }
+            match spawn_worker(&state, &task_id, spec) {
+                Ok((new_tx, new_pid)) => {
+                    cmd_tx = new_tx;
+                    pid_arc = new_pid;
+                    register_active(&cmd_tx, &pid_arc);
+                    if cmd_tx.send(AcpCmd::StartTurn(returned_req)).is_err() {
+                        if let Ok(mut runs) = state.active_runs.lock() {
+                            runs.remove(&task_id);
+                        }
+                        bail!("ACP worker channel closed before turn start");
+                    }
+                }
+                Err(e) => {
+                    if let Ok(mut runs) = state.active_runs.lock() {
+                        runs.remove(&task_id);
+                    }
+                    return Err(e);
+                }
+            }
+        }
         Ok(())
     }
 
@@ -232,6 +263,7 @@ impl AcpManager {
         request_id: String,
         option_id: Option<String>,
         cancelled: bool,
+        enable_auto_approve: bool,
     ) -> Result<bool> {
         let map = self.workers.lock().map_err(|_| anyhow!("ACP worker lock poisoned"))?;
         let Some(entry) = map.get(task_id) else {
@@ -243,8 +275,19 @@ impl AcpManager {
                 request_id,
                 option_id,
                 cancelled,
+                enable_auto_approve,
             })
             .is_ok())
+    }
+
+    pub fn set_auto_approve(&self, task_id: &str, enabled: bool) -> bool {
+        let Ok(map) = self.workers.lock() else {
+            return false;
+        };
+        if let Some(entry) = map.get(task_id) {
+            return entry.cmd_tx.send(AcpCmd::SetAutoApprove(enabled)).is_ok();
+        }
+        false
     }
 
     pub fn close_session(&self, task_id: &str) -> bool {
@@ -271,6 +314,21 @@ impl AcpManager {
         if let Ok(mut map) = self.workers.lock() {
             if let Some(entry) = map.remove(task_id) {
                 let _ = entry.cmd_tx.send(AcpCmd::Shutdown);
+            }
+        }
+    }
+
+    pub fn shutdown_idle(&self, busy_task_ids: &[String]) {
+        if let Ok(mut map) = self.workers.lock() {
+            let idle_keys: Vec<String> = map
+                .keys()
+                .filter(|k| !busy_task_ids.iter().any(|b| b == *k))
+                .cloned()
+                .collect();
+            for k in idle_keys {
+                if let Some(entry) = map.remove(&k) {
+                    let _ = entry.cmd_tx.send(AcpCmd::Shutdown);
+                }
             }
         }
     }
@@ -562,6 +620,69 @@ pub fn normalize_acp_mode(raw: &str) -> String {
         "default" | "ask" => "default".into(),
         "code" | "accept-edits" | "edit" | "" => "accept-edits".into(),
         other => other.to_string(),
+    }
+}
+
+/// Picks the best non-reject allow option ID for auto-approving `session/request_permission`.
+/// Preference: `allow_always` -> `allow_once` -> first non-reject option.
+pub fn pick_auto_approve_option_id(options: &[Value]) -> Option<String> {
+    let opt_id_of = |v: &Value| -> Option<String> {
+        v.get("optionId")
+            .or_else(|| v.get("id"))
+            .and_then(Value::as_str)
+            .map(|s| s.trim().to_string())
+            .filter(|s| !s.is_empty())
+    };
+    let kind_of = |v: &Value| -> String {
+        v.get("kind")
+            .and_then(Value::as_str)
+            .unwrap_or("")
+            .trim()
+            .to_ascii_lowercase()
+    };
+    if let Some(id) = options
+        .iter()
+        .find(|v| kind_of(v) == "allow_always")
+        .and_then(opt_id_of)
+    {
+        return Some(id);
+    }
+    if let Some(id) = options
+        .iter()
+        .find(|v| kind_of(v) == "allow_once")
+        .and_then(opt_id_of)
+    {
+        return Some(id);
+    }
+    options
+        .iter()
+        .find(|v| !kind_of(v).starts_with("reject"))
+        .and_then(opt_id_of)
+}
+
+/// Resolves the effective ACP `mode` sent to `session/set_config_option`.
+/// When `auto_approve` is enabled (outside read-only `plan` mode), upgrades to `"auto"`
+/// if advertised by ACP `configOptions` so shell/MCP tools are never downgraded to manual prompts.
+pub fn resolve_effective_acp_mode(
+    requested_mode: &str,
+    auto_approve: bool,
+    available_config_options: &Value,
+) -> String {
+    let norm = normalize_acp_mode(requested_mode);
+    if !auto_approve || norm == "plan" {
+        return norm;
+    }
+    let has_auto = available_config_options
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter(|opt| opt.get("id").and_then(Value::as_str) == Some("mode"))
+        .flat_map(|opt| opt.get("options").and_then(Value::as_array).into_iter().flatten())
+        .any(|ch| ch.get("value").and_then(Value::as_str) == Some("auto"));
+    if has_auto {
+        "auto".into()
+    } else {
+        norm
     }
 }
 
@@ -873,10 +994,37 @@ async fn run_acp_worker(
         return;
     }
 
-    let init_res = wait_rpc_response(&mut line_rx, init_id, Duration::from_secs(15)).await;
-    let agent_info = match init_res {
-        Ok(res) => res.get("agentInfo").cloned().unwrap_or_else(|| json!({ "name": "Antigravity ACP" })),
-        Err(err) => {
+    let agent_info = match wait_rpc_response_ctrl(&mut line_rx, &mut cmd_rx, init_id, Duration::from_secs(15)).await {
+        RpcWaitControl::Response(Ok(res)) => res
+            .get("agentInfo")
+            .cloned()
+            .unwrap_or_else(|| json!({ "name": "Antigravity ACP" })),
+        RpcWaitControl::Cancelled => {
+            while let Ok(c) = cmd_rx.try_recv() {
+                if let AcpCmd::StartTurn(req) = c {
+                    let r = *req;
+                    finalize_acp_turn(
+                        &state,
+                        &task_id,
+                        &r.run_id,
+                        r.run_record,
+                        Value::Null,
+                        r.persist_conversation,
+                        "CANCELLED",
+                        None,
+                        r.fallback_task,
+                        r.on_close,
+                    )
+                    .await;
+                }
+            }
+            if let Some(p) = pid {
+                terminate_pid_best_effort(p);
+            }
+            let _ = child.start_kill();
+            return;
+        }
+        RpcWaitControl::Response(Err(err)) => {
             let msg = format!("ACP initialize thất bại: {err}");
             while let Ok(c) = cmd_rx.try_recv() {
                 if let AcpCmd::StartTurn(req) = c {
@@ -896,6 +1044,7 @@ async fn run_acp_worker(
     }
 
     let mut active_session_id: Option<String> = None;
+    let mut active_session_persistent = false;
     let mut active_config_options: Value = json!([]);
     let mut active_commands: Value = json!([]);
     let mut active_tier: Value = Value::Null;
@@ -909,11 +1058,34 @@ async fn run_acp_worker(
 
         match cmd {
             AcpCmd::Shutdown => break,
+            AcpCmd::SetAutoApprove(enabled) => {
+                if let Some(ref sid) = active_session_id {
+                    let _ = write_jsonrpc(
+                        &mut stdin,
+                        &json!({
+                            "jsonrpc": "2.0",
+                            "id": alloc_id(),
+                            "method": "session/set_config_option",
+                            "params": {
+                                "sessionId": sid,
+                                "configId": "mode",
+                                "value": if enabled { "auto" } else { "default" },
+                            }
+                        }),
+                    )
+                    .await;
+                }
+                // Respawn cleanly without `--dangerously-skip-permissions` when Auto-Approve is turned OFF.
+                if !enabled && spec.auto_approve {
+                    break;
+                }
+            }
             AcpCmd::CancelTurn | AcpCmd::RespondPermission { .. } => {
                 // No turn running right now; ignore stale cancel/permission replies.
             }
             AcpCmd::CloseSession => {
                 if let Some(sid) = active_session_id.take() {
+                    active_session_persistent = false;
                     let close_id = alloc_id();
                     let _ = write_jsonrpc(
                         &mut stdin,
@@ -974,6 +1146,8 @@ async fn run_acp_worker(
             AcpCmd::StartTurn(req) => {
                 let turn_started = Instant::now();
                 let mut req = *req;
+                let mut session_auto_approve =
+                    req.auto_approve || req.mode.eq_ignore_ascii_case("auto");
                 let mut run = req.run_record.clone();
                 let mut stderr_buf = String::new();
                 let mut response_text = String::new();
@@ -991,48 +1165,73 @@ async fn run_acp_worker(
                 }
 
                 // A. Ensure session (reuse warm, resume persisted, or create new)
-                let need_new_or_resume = req.reset_conversation || !req.persist_conversation || active_session_id.is_none();
+                let keep_alive = req.persist_conversation || req.keep_session_warm;
+                let saved_trimmed = req
+                    .saved_conversation_id
+                    .as_deref()
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty());
+
                 if req.reset_conversation {
-                    if let Some(old_sid) = active_session_id.take() {
-                        let cid = alloc_id();
-                        let _ = write_jsonrpc(
-                            &mut stdin,
-                            &json!({
-                                "jsonrpc": "2.0",
-                                "id": cid,
-                                "method": "session/close",
-                                "params": { "sessionId": old_sid }
-                            }),
-                        )
-                        .await;
-                        let _ = wait_rpc_response(&mut line_rx, cid, Duration::from_secs(3)).await;
+                    let should_close_active = active_session_id.as_deref().is_some_and(|cur| {
+                        if req.persist_conversation {
+                            active_session_persistent || saved_trimmed == Some(cur)
+                        } else if req.keep_session_warm {
+                            !active_session_persistent || saved_trimmed == Some(cur)
+                        } else {
+                            false
+                        }
+                    });
+                    if should_close_active {
+                        if let Some(old_sid) = active_session_id.take() {
+                            active_session_persistent = false;
+                            let cid = alloc_id();
+                            let _ = write_jsonrpc(
+                                &mut stdin,
+                                &json!({
+                                    "jsonrpc": "2.0",
+                                    "id": cid,
+                                    "method": "session/close",
+                                    "params": { "sessionId": old_sid }
+                                }),
+                            )
+                            .await;
+                            let _ = wait_rpc_response(&mut line_rx, cid, Duration::from_secs(3)).await;
+                        }
                     }
                 }
 
-                let mut turn_session_id: Option<String> = if !need_new_or_resume {
+                let can_reuse_active = !req.reset_conversation
+                    && keep_alive
+                    && active_session_id.is_some()
+                    && match saved_trimmed {
+                        Some(sc) => active_session_id.as_deref() == Some(sc),
+                        None => req.persist_conversation && active_session_persistent,
+                    };
+
+                let mut turn_session_id: Option<String> = if can_reuse_active {
                     active_session_id.clone()
                 } else {
                     None
                 };
 
-                // Try `session/resume` if we have a saved conversationId from a prior app session
-                if turn_session_id.is_none() && !req.reset_conversation && req.persist_conversation {
-                    if let Some(ref saved_cid) = req.saved_conversation_id {
-                        let s = saved_cid.trim();
-                        if !s.is_empty() {
-                            let rid = alloc_id();
-                            let resume_req = json!({
-                                "jsonrpc": "2.0",
-                                "id": rid,
-                                "method": "session/resume",
-                                "params": {
-                                    "sessionId": s,
-                                    "cwd": req.repo_path,
-                                    "mcpServers": []
-                                }
-                            });
-                            if write_jsonrpc(&mut stdin, &resume_req).await.is_ok() {
-                                if let Ok(res) = wait_rpc_response(&mut line_rx, rid, Duration::from_secs(12)).await {
+                // Try `session/resume` if we have a saved conversationId from a prior app session or switched stream
+                if turn_session_id.is_none() && !req.reset_conversation && keep_alive {
+                    if let Some(s) = saved_trimmed {
+                        let rid = alloc_id();
+                        let resume_req = json!({
+                            "jsonrpc": "2.0",
+                            "id": rid,
+                            "method": "session/resume",
+                            "params": {
+                                "sessionId": s,
+                                "cwd": req.repo_path,
+                                "mcpServers": []
+                            }
+                        });
+                        if write_jsonrpc(&mut stdin, &resume_req).await.is_ok() {
+                            match wait_rpc_response_ctrl(&mut line_rx, &mut cmd_rx, rid, Duration::from_secs(12)).await {
+                                RpcWaitControl::Response(Ok(res)) => {
                                     let sid = res
                                         .get("sessionId")
                                         .and_then(Value::as_str)
@@ -1046,6 +1245,27 @@ async fn run_acp_worker(
                                     }
                                     turn_session_id = Some(sid);
                                 }
+                                RpcWaitControl::Cancelled => {
+                                    if let Some(p) = pid {
+                                        terminate_pid_best_effort(p);
+                                    }
+                                    let _ = child.start_kill();
+                                    finalize_acp_turn(
+                                        &state,
+                                        &task_id,
+                                        &req.run_id,
+                                        run,
+                                        Value::Null,
+                                        req.persist_conversation,
+                                        "CANCELLED",
+                                        None,
+                                        req.fallback_task,
+                                        req.on_close.take(),
+                                    )
+                                    .await;
+                                    break;
+                                }
+                                RpcWaitControl::Response(Err(_)) => {}
                             }
                         }
                     }
@@ -1080,8 +1300,8 @@ async fn run_acp_worker(
                         .await;
                         break;
                     }
-                    match wait_rpc_response(&mut line_rx, nid, Duration::from_secs(20)).await {
-                        Ok(res) => {
+                    match wait_rpc_response_ctrl(&mut line_rx, &mut cmd_rx, nid, Duration::from_secs(20)).await {
+                        RpcWaitControl::Response(Ok(res)) => {
                             let sid = res
                                 .get("sessionId")
                                 .and_then(Value::as_str)
@@ -1110,11 +1330,31 @@ async fn run_acp_worker(
                                 active_tier = t.clone();
                             }
                             turn_session_id = Some(sid);
-                            if !req.persist_conversation {
+                            if !keep_alive {
                                 ephemeral_session = true;
                             }
                         }
-                        Err(err) => {
+                        RpcWaitControl::Cancelled => {
+                            if let Some(p) = pid {
+                                terminate_pid_best_effort(p);
+                            }
+                            let _ = child.start_kill();
+                            finalize_acp_turn(
+                                &state,
+                                &task_id,
+                                &req.run_id,
+                                run,
+                                Value::Null,
+                                req.persist_conversation,
+                                "CANCELLED",
+                                None,
+                                req.fallback_task,
+                                req.on_close.take(),
+                            )
+                            .await;
+                            break;
+                        }
+                        RpcWaitControl::Response(Err(err)) => {
                             finalize_acp_turn(
                                 &state,
                                 &task_id,
@@ -1134,14 +1374,19 @@ async fn run_acp_worker(
                 }
 
                 let sid = turn_session_id.unwrap();
-                if req.persist_conversation {
+                if keep_alive {
                     active_session_id = Some(sid.clone());
+                    active_session_persistent = req.persist_conversation;
                 }
                 obj_mut(&mut run).insert("conversationId".into(), json!(sid));
                 obj_mut(&mut run).insert("transport".into(), json!("acp"));
 
                 // B. Apply live config options (`mode`, `model`, `thought_level`)
-                let norm_mode = normalize_acp_mode(&req.mode);
+                let norm_mode = resolve_effective_acp_mode(
+                    &req.mode,
+                    session_auto_approve,
+                    &active_config_options,
+                );
                 let (acp_model, acp_effort) = resolve_acp_model_and_effort(
                     req.model.as_deref(),
                     req.effort.as_deref(),
@@ -1155,6 +1400,7 @@ async fn run_acp_worker(
                 if let Some(e) = acp_effort {
                     cfg_calls.push(("thought_level", e));
                 }
+                let mut cfg_cancelled = false;
                 for (cfg_id, cfg_val) in cfg_calls {
                     let set_id = alloc_id();
                     let set_req = json!({
@@ -1168,12 +1414,39 @@ async fn run_acp_worker(
                         }
                     });
                     if write_jsonrpc(&mut stdin, &set_req).await.is_ok() {
-                        if let Ok(res) = wait_rpc_response(&mut line_rx, set_id, Duration::from_secs(8)).await {
-                            if let Some(co) = res.get("configOptions") {
-                                active_config_options = co.clone();
+                        match wait_rpc_response_ctrl(&mut line_rx, &mut cmd_rx, set_id, Duration::from_secs(8)).await {
+                            RpcWaitControl::Response(Ok(res)) => {
+                                if let Some(co) = res.get("configOptions") {
+                                    active_config_options = co.clone();
+                                }
                             }
+                            RpcWaitControl::Cancelled => {
+                                cfg_cancelled = true;
+                                break;
+                            }
+                            RpcWaitControl::Response(Err(_)) => {}
                         }
                     }
+                }
+                if cfg_cancelled {
+                    if let Some(p) = pid {
+                        terminate_pid_best_effort(p);
+                    }
+                    let _ = child.start_kill();
+                    finalize_acp_turn(
+                        &state,
+                        &task_id,
+                        &req.run_id,
+                        run,
+                        json!(sid),
+                        req.persist_conversation,
+                        "CANCELLED",
+                        None,
+                        req.fallback_task,
+                        req.on_close.take(),
+                    )
+                    .await;
+                    break;
                 }
 
                 update_session_meta(
@@ -1230,7 +1503,7 @@ async fn run_acp_worker(
                 }
 
                 // D. Multiplex stdout updates + interactive permission responses + cancellation
-                let mut pending_perm: Option<(String, Value)> = None; // (requestId, jsonrpc_id)
+                let mut pending_perms: Vec<(String, Value, Vec<Value>)> = Vec::new(); // FIFO queue: (requestId, jsonrpc_id, options)
                 let mut cancel_requested = false;
                 let mut shutdown_after = false;
                 let mut final_status = "SUCCESS".to_string();
@@ -1326,8 +1599,35 @@ async fn run_acp_worker(
                                         }),
                                     )
                                     .await;
+                                } else if session_auto_approve || req.mode.eq_ignore_ascii_case("auto") {
+                                    if let Some(opt_id) = pick_auto_approve_option_id(&options) {
+                                        let _ = write_jsonrpc(
+                                            &mut stdin,
+                                            &json!({
+                                                "jsonrpc": "2.0",
+                                                "id": rpc_id,
+                                                "result": { "outcome": { "outcome": "selected", "optionId": opt_id } }
+                                            }),
+                                        )
+                                        .await;
+                                    } else {
+                                        pending_perms.push((req_id.clone(), rpc_id, options.clone()));
+                                        state.broadcast(
+                                            "agy-permission",
+                                            json!({
+                                                "taskId": task_id,
+                                                "runId": req.run_id,
+                                                "requestId": req_id,
+                                                "toolTitle": title,
+                                                "toolKind": kind,
+                                                "inputPreview": input_preview,
+                                                "locations": locations,
+                                                "options": options,
+                                            }),
+                                        );
+                                    }
                                 } else {
-                                    pending_perm = Some((req_id.clone(), rpc_id));
+                                    pending_perms.push((req_id.clone(), rpc_id, options.clone()));
                                     state.broadcast(
                                         "agy-permission",
                                         json!({
@@ -1518,38 +1818,120 @@ async fn run_acp_worker(
                         }
                         maybe_cmd = cmd_rx.recv() => {
                             match maybe_cmd {
-                                Some(AcpCmd::RespondPermission { request_id, option_id, cancelled }) => {
-                                    if let Some((ref cur_req_id, ref rpc_id)) = pending_perm {
-                                        if cur_req_id == &request_id {
-                                            let outcome = if cancelled || option_id.as_deref().unwrap_or("").is_empty() {
-                                                json!({ "outcome": "cancelled" })
+                                Some(AcpCmd::RespondPermission {
+                                    request_id,
+                                    option_id,
+                                    cancelled,
+                                    enable_auto_approve,
+                                }) => {
+                                    if enable_auto_approve && !cancelled {
+                                        session_auto_approve = true;
+                                    }
+                                    if let Some(pos) = pending_perms.iter().position(|(cur_id, _, _)| cur_id == &request_id) {
+                                        let (_, rpc_id, opts) = pending_perms.remove(pos);
+                                        let resolved_opt_id = option_id
+                                            .map(|s| s.trim().to_string())
+                                            .filter(|s| !s.is_empty())
+                                            .or_else(|| {
+                                                if !cancelled && enable_auto_approve {
+                                                    pick_auto_approve_option_id(&opts)
+                                                } else {
+                                                    None
+                                                }
+                                            });
+                                        let outcome = if cancelled || resolved_opt_id.is_none() {
+                                            json!({ "outcome": "cancelled" })
+                                        } else {
+                                            json!({
+                                                "outcome": "selected",
+                                                "optionId": resolved_opt_id.unwrap_or_default(),
+                                            })
+                                        };
+                                        let _ = write_jsonrpc(
+                                            &mut stdin,
+                                            &json!({
+                                                "jsonrpc": "2.0",
+                                                "id": rpc_id,
+                                                "result": { "outcome": outcome }
+                                            }),
+                                        )
+                                        .await;
+                                        state.broadcast(
+                                            "agy-permission-resolved",
+                                            json!({ "taskId": task_id, "requestId": request_id }),
+                                        );
+                                    }
+                                    if enable_auto_approve && !pending_perms.is_empty() {
+                                        let mut kept = Vec::new();
+                                        for (req_id, rpc_id, opts) in pending_perms.drain(..) {
+                                            if let Some(opt_id) = pick_auto_approve_option_id(&opts) {
+                                                let _ = write_jsonrpc(
+                                                    &mut stdin,
+                                                    &json!({
+                                                        "jsonrpc": "2.0",
+                                                        "id": rpc_id,
+                                                        "result": { "outcome": { "outcome": "selected", "optionId": opt_id } }
+                                                    }),
+                                                )
+                                                .await;
+                                                state.broadcast(
+                                                    "agy-permission-resolved",
+                                                    json!({ "taskId": task_id, "requestId": req_id }),
+                                                );
                                             } else {
-                                                json!({
-                                                    "outcome": "selected",
-                                                    "optionId": option_id.unwrap_or_default(),
-                                                })
-                                            };
-                                            let _ = write_jsonrpc(
-                                                &mut stdin,
-                                                &json!({
-                                                    "jsonrpc": "2.0",
-                                                    "id": rpc_id,
-                                                    "result": { "outcome": outcome }
-                                                }),
-                                            )
-                                            .await;
-                                            pending_perm = None;
-                                            state.broadcast(
-                                                "agy-permission-resolved",
-                                                json!({ "taskId": task_id, "requestId": request_id }),
-                                            );
+                                                kept.push((req_id, rpc_id, opts));
+                                            }
                                         }
+                                        pending_perms = kept;
+                                    }
+                                }
+                                Some(AcpCmd::SetAutoApprove(enabled)) => {
+                                    session_auto_approve = enabled;
+                                    let _ = write_jsonrpc(
+                                        &mut stdin,
+                                        &json!({
+                                            "jsonrpc": "2.0",
+                                            "id": alloc_id(),
+                                            "method": "session/set_config_option",
+                                            "params": {
+                                                "sessionId": sid,
+                                                "configId": "mode",
+                                                "value": if enabled { "auto" } else { "default" },
+                                            }
+                                        }),
+                                    )
+                                    .await;
+                                    if !enabled && spec.auto_approve {
+                                        shutdown_after = true;
+                                    }
+                                    if enabled && !pending_perms.is_empty() {
+                                        let mut kept = Vec::new();
+                                        for (req_id, rpc_id, opts) in pending_perms.drain(..) {
+                                            if let Some(opt_id) = pick_auto_approve_option_id(&opts) {
+                                                let _ = write_jsonrpc(
+                                                    &mut stdin,
+                                                    &json!({
+                                                        "jsonrpc": "2.0",
+                                                        "id": rpc_id,
+                                                        "result": { "outcome": { "outcome": "selected", "optionId": opt_id } }
+                                                    }),
+                                                )
+                                                .await;
+                                                state.broadcast(
+                                                    "agy-permission-resolved",
+                                                    json!({ "taskId": task_id, "requestId": req_id }),
+                                                );
+                                            } else {
+                                                kept.push((req_id, rpc_id, opts));
+                                            }
+                                        }
+                                        pending_perms = kept;
                                     }
                                 }
                                 Some(AcpCmd::CancelTurn) => {
                                     if !cancel_requested {
                                         cancel_requested = true;
-                                        if let Some((req_id, rpc_id)) = pending_perm.take() {
+                                        for (req_id, rpc_id, _) in pending_perms.drain(..) {
                                             let _ = write_jsonrpc(
                                                 &mut stdin,
                                                 &json!({
@@ -1592,12 +1974,21 @@ async fn run_acp_worker(
                     }
                 }
 
-                // Clear any dangling permission card on UI
-                if let Some((req_id, _)) = pending_perm.take() {
+                // Clear any dangling permission cards on UI
+                for (req_id, _, _) in pending_perms.drain(..) {
                     state.broadcast(
                         "agy-permission-resolved",
                         json!({ "taskId": task_id, "requestId": req_id }),
                     );
+                }
+
+                // Kill hung cancelled child BEFORE `finalize_acp_turn` runs `on_close` / removes `active_runs`.
+                if shutdown_after && cancel_requested {
+                    if let Some(p) = pid {
+                        terminate_pid_best_effort(p);
+                    }
+                    let _ = child.start_kill();
+                    let _ = tokio::time::timeout(Duration::from_millis(800), child.wait()).await;
                 }
 
                 // Close ephemeral auxiliary sessions (`audit-tlnv`, `tlgp-run`, etc.) cleanly
@@ -1679,6 +2070,60 @@ async fn run_acp_worker(
     }
     if let Ok(mut m) = session_meta.lock() {
         *m = json!({ "connected": false });
+    }
+}
+
+enum RpcWaitControl {
+    Response(Result<Value>),
+    Cancelled,
+}
+
+async fn wait_rpc_response_ctrl(
+    line_rx: &mut mpsc::UnboundedReceiver<(bool, String)>,
+    cmd_rx: &mut mpsc::UnboundedReceiver<AcpCmd>,
+    target_id: u64,
+    timeout: Duration,
+) -> RpcWaitControl {
+    let deadline = tokio::time::Instant::now() + timeout;
+    loop {
+        let rem = deadline.saturating_duration_since(tokio::time::Instant::now());
+        if rem.is_zero() {
+            return RpcWaitControl::Response(Err(anyhow!("Quá thời gian chờ phản hồi từ agy acp")));
+        }
+        tokio::select! {
+            maybe_cmd = cmd_rx.recv() => {
+                match maybe_cmd {
+                    Some(AcpCmd::CancelTurn) | Some(AcpCmd::Shutdown) | None => {
+                        return RpcWaitControl::Cancelled;
+                    }
+                    _ => {}
+                }
+            }
+            msg = tokio::time::timeout(rem, line_rx.recv()) => {
+                let Ok(Some((is_stdout, line))) = msg else {
+                    return RpcWaitControl::Response(Err(anyhow!("Luồng `agy acp` đã đóng trước khi phản hồi")));
+                };
+                if !is_stdout {
+                    continue;
+                }
+                let Ok(parsed) = serde_json::from_str::<Value>(line.trim()) else {
+                    continue;
+                };
+                if parsed.get("id").and_then(Value::as_u64) == Some(target_id)
+                    && (parsed.get("result").is_some() || parsed.get("error").is_some())
+                {
+                    if let Some(err) = parsed.get("error") {
+                        let code = err.get("code").and_then(Value::as_i64).unwrap_or(0);
+                        let emsg = err.get("message").and_then(Value::as_str).unwrap_or("ACP error");
+                        if code == -32000 {
+                            return RpcWaitControl::Response(Err(anyhow!("Chưa đăng nhập Antigravity CLI. Hãy chạy `agy` trong terminal để đăng nhập Google rồi thử lại.")));
+                        }
+                        return RpcWaitControl::Response(Err(anyhow!("{emsg}")));
+                    }
+                    return RpcWaitControl::Response(Ok(parsed.get("result").cloned().unwrap_or(Value::Null)));
+                }
+            }
+        }
     }
 }
 
@@ -2055,5 +2500,53 @@ mod tests {
         assert_eq!(blocks[0]["mimeType"], "image/png");
         assert_eq!(blocks[1]["type"], "text");
         assert_eq!(blocks[1]["text"], "Fix padding");
+    }
+
+    #[test]
+    fn pick_auto_approve_option_id_prefers_allow_always_then_allow_once_and_skips_reject() {
+        let all_opts = vec![
+            json!({ "optionId": "rej-1", "kind": "reject_once" }),
+            json!({ "optionId": "once-1", "kind": "allow_once" }),
+            json!({ "optionId": "always-1", "kind": "allow_always" }),
+        ];
+        assert_eq!(pick_auto_approve_option_id(&all_opts).as_deref(), Some("always-1"));
+
+        let once_only = vec![
+            json!({ "optionId": "rej-1", "kind": "reject_always" }),
+            json!({ "optionId": "once-1", "kind": "allow_once" }),
+        ];
+        assert_eq!(pick_auto_approve_option_id(&once_only).as_deref(), Some("once-1"));
+
+        let only_once_mcp = vec![
+            json!({ "optionId": "once", "kind": "allow_once" }),
+            json!({ "optionId": "rej", "kind": "reject_once" }),
+        ];
+        assert_eq!(pick_auto_approve_option_id(&only_once_mcp).as_deref(), Some("once"));
+
+        let reject_only = vec![
+            json!({ "optionId": "rej-1", "kind": "reject_once" }),
+        ];
+        assert_eq!(pick_auto_approve_option_id(&reject_only), None);
+    }
+
+    #[test]
+    fn resolve_effective_acp_mode_upgrades_to_auto_when_auto_approve_enabled_except_plan() {
+        let cfg = json!([
+            {
+                "id": "mode",
+                "options": [
+                    { "value": "plan" },
+                    { "value": "accept-edits" },
+                    { "value": "auto" }
+                ]
+            }
+        ]);
+        assert_eq!(resolve_effective_acp_mode("accept-edits", true, &cfg), "auto");
+        assert_eq!(resolve_effective_acp_mode("code", true, &cfg), "auto");
+        assert_eq!(resolve_effective_acp_mode("plan", true, &cfg), "plan");
+        assert_eq!(resolve_effective_acp_mode("accept-edits", false, &cfg), "accept-edits");
+
+        let cfg_without_auto = json!([{ "id": "mode", "options": [{ "value": "accept-edits" }] }]);
+        assert_eq!(resolve_effective_acp_mode("accept-edits", true, &cfg_without_auto), "accept-edits");
     }
 }

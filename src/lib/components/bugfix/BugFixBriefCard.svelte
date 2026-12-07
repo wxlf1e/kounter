@@ -1,19 +1,22 @@
 <script lang="ts">
   import { onDestroy } from 'svelte';
   import {
+    AlertTriangle,
     Check,
     CheckCircle2,
     Copy,
+    GitCommitHorizontal,
     ImagePlus,
     RotateCcw,
+    Wrench,
     X,
     XCircle,
   } from '@lucide/svelte';
-  import { buildFallbackFixBrief } from '../../bugfixHelpers';
+  import { buildFallbackFixBrief, parseTscErrorLocation } from '../../bugfixHelpers';
   import { copyText, readFileAsBase64 } from '../../native';
   import { toasts } from '../../stores/toasts.svelte';
   import { ui } from '../../stores/ui.svelte';
-  import type { BugItem } from '../../types';
+  import type { BugItem, BugTypeCheckResult } from '../../types';
   import { errMessage, modKey } from '../../utils';
   import Button from '../ui/Button.svelte';
 
@@ -28,15 +31,31 @@
   interface Props {
     bug: BugItem;
     busy: boolean;
+    typeCheck?: BugTypeCheckResult | null;
+    isRunning?: boolean;
     onMarkDone: () => void;
     onSubmitFail: (
       note: string,
       images: { mimeType: string; base64: string; label: string }[],
     ) => Promise<void>;
     onRefix: () => void;
+    onFixTypeErrors?: () => void;
+    onOpenFile?: (relPath: string, line?: number) => void;
+    onCommitBug?: () => void;
   }
 
-  let { bug, busy, onMarkDone, onSubmitFail, onRefix }: Props = $props();
+  let {
+    bug,
+    busy,
+    typeCheck,
+    isRunning = false,
+    onMarkDone,
+    onSubmitFail,
+    onRefix,
+    onFixTypeErrors,
+    onOpenFile,
+    onCommitBug,
+  }: Props = $props();
 
   let copiedReply = $state(false);
   let copyTimer: ReturnType<typeof setTimeout> | null = null;
@@ -49,8 +68,10 @@
 
   const brief = $derived(buildFallbackFixBrief(bug));
   const changedFiles = $derived(Array.isArray(bug.changedFiles) ? bug.changedFiles : []);
+  const effectiveTypeCheck = $derived(typeCheck !== undefined ? typeCheck : (bug.typeCheck ?? null));
   const shouldRender = $derived(
     brief !== null ||
+      effectiveTypeCheck !== null ||
       changedFiles.length > 0 ||
       bug.status === 'ready_to_test' ||
       bug.status === 'done' ||
@@ -58,6 +79,9 @@
       bug.status === 'committed',
   );
   const canMarkDone = $derived(bug.status !== 'done' && bug.status !== 'committed');
+  const isThisBugLocked = $derived(
+    bug.status === 'fixing' || bug.status === 'tracing' || bug.status === 'committed',
+  );
 
   $effect(() => {
     const currentId = bug.id;
@@ -189,15 +213,84 @@
 
   <div class="flex flex-col gap-2.5 rounded-[6px] border border-line bg-bg p-3">
     <div class="flex flex-wrap items-center justify-between gap-2">
-      <span class="text-[11.5px] font-semibold text-fg-strong">
-        AI vừa sửa gì?
-      </span>
+      <div class="flex flex-wrap items-center gap-2">
+        <span class="text-[11.5px] font-semibold text-fg-strong">
+          AI vừa sửa gì?
+        </span>
+        {#if effectiveTypeCheck}
+          {@const tcSecs = (effectiveTypeCheck.durationMs / 1000).toFixed(1)}
+          {#if effectiveTypeCheck.ok}
+            {@const legacyTitle =
+              effectiveTypeCheck.totalErrors > 0
+                ? `${effectiveTypeCheck.tool}: file đã sửa sạch lỗi (còn ${effectiveTypeCheck.totalErrors} lỗi legacy ngoài phạm vi)`
+                : `${effectiveTypeCheck.tool}: 0 lỗi TypeScript`}
+            <span
+              title={legacyTitle}
+              class="inline-flex items-center gap-1 rounded-[4px] border border-success/40 bg-success-soft/50 px-1.5 py-0.5 font-mono text-[10px] font-medium text-success"
+            >
+              <Check size={10} aria-hidden="true" />
+              <span>{effectiveTypeCheck.autoHealed ? 'Type-check PASS · đã tự vá' : 'Type-check PASS'} ({tcSecs}s)</span>
+            </span>
+          {:else}
+            <span
+              title={effectiveTypeCheck.tool}
+              class="inline-flex items-center gap-1 rounded-[4px] border border-danger/45 bg-danger-soft/45 px-1.5 py-0.5 font-mono text-[10px] font-medium text-danger"
+            >
+              <AlertTriangle size={10} aria-hidden="true" />
+              <span>{effectiveTypeCheck.relevantErrors.length} lỗi TypeScript ({tcSecs}s)</span>
+            </span>
+          {/if}
+        {/if}
+      </div>
       {#if changedFiles.length > 0}
         <span class="font-mono text-[10px] text-muted">
           {changedFiles.length} file thay đổi
         </span>
       {/if}
     </div>
+
+    {#if effectiveTypeCheck && !effectiveTypeCheck.ok}
+      {@const tsErrors = Array.isArray(effectiveTypeCheck.relevantErrors) ? effectiveTypeCheck.relevantErrors : []}
+      <div class="flex flex-col gap-2 rounded-[5px] border border-danger/45 bg-danger-soft/25 p-2.5">
+        <div class="flex flex-wrap items-center justify-between gap-2">
+          <span class="font-mono text-[10.5px] font-medium text-danger">
+            Lỗi TypeScript phát hiện sau khi sửa ({effectiveTypeCheck.tool})
+          </span>
+          {#if onFixTypeErrors}
+            <Button
+              size="xs"
+              variant="danger"
+              icon={Wrench}
+              disabled={isRunning || busy || submittingFail}
+              onclick={() => onFixTypeErrors?.()}
+            >
+              Vá lỗi TypeScript ngay
+            </Button>
+          {/if}
+        </div>
+        {#if tsErrors.length > 0}
+          <ul class="space-y-1 font-mono text-[10.5px] leading-snug text-fg">
+            {#each tsErrors as errLine, idx (`ts-err-${idx}`)}
+              {@const loc = parseTscErrorLocation(errLine)}
+              <li class="break-all">
+                {#if loc && onOpenFile}
+                  <button
+                    type="button"
+                    onclick={() => onOpenFile?.(loc.file, loc.line)}
+                    title={`Mở ${loc.file}:${loc.line}`}
+                    class="text-left text-danger underline-offset-2 hover:underline"
+                  >
+                    {errLine}
+                  </button>
+                {:else}
+                  <span class="text-danger">{errLine}</span>
+                {/if}
+              </li>
+            {/each}
+          </ul>
+        {/if}
+      </div>
+    {/if}
 
     <!-- Nguyên nhân & đã sửa -->
     <div class="flex flex-col gap-1 rounded-[5px] border border-line/80 bg-surface px-2.5 py-2">
@@ -248,10 +341,21 @@
             size="xs"
             variant="soft"
             icon={CheckCircle2}
-            disabled={busy || submittingFail}
+            disabled={isThisBugLocked || submittingFail}
             onclick={onMarkDone}
           >
             Đã test OK
+          </Button>
+        {/if}
+
+        {#if bug.status === 'done' && onCommitBug}
+          <Button
+            size="xs"
+            variant="primary"
+            icon={GitCommitHorizontal}
+            onclick={onCommitBug}
+          >
+            Commit bug này
           </Button>
         {/if}
 
@@ -259,7 +363,7 @@
           size="xs"
           variant={failOpen ? 'danger' : 'outline'}
           icon={XCircle}
-          disabled={busy || submittingFail}
+          disabled={isThisBugLocked || submittingFail}
           onclick={toggleFailPanel}
         >
           Vẫn lỗi

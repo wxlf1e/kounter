@@ -41,6 +41,7 @@ class CdpSession {
     this.ws = new WebSocket(wsUrl);
     this.nextId = 1;
     this.pending = new Map();
+    this.listeners = new Map();
     this.ready = new Promise((resolve, reject) => {
       this.ws.addEventListener('open', resolve);
       this.ws.addEventListener('error', (err) =>
@@ -59,8 +60,38 @@ class CdpSession {
         this.pending.delete(msg.id);
         if (msg.error) reject(new Error(msg.error.message || JSON.stringify(msg.error)));
         else resolve(msg.result);
+        return;
+      }
+      if (!msg.id && msg.method) {
+        const fns = this.listeners.get(msg.method);
+        if (fns) {
+          for (const fn of [...fns]) {
+            try {
+              fn(msg.params || {}, msg.sessionId || null);
+            } catch {
+              // ignore listener errors
+            }
+          }
+        }
       }
     });
+  }
+
+  on(method, fn) {
+    let set = this.listeners.get(method);
+    if (!set) {
+      set = new Set();
+      this.listeners.set(method, set);
+    }
+    set.add(fn);
+  }
+
+  off(method, fn) {
+    const set = this.listeners.get(method);
+    if (set) {
+      set.delete(fn);
+      if (set.size === 0) this.listeners.delete(method);
+    }
   }
 
   async send(method, params = {}, sessionId = null) {
@@ -300,17 +331,21 @@ async function tryConnectKounterChrome(cdpPort, preferredTabId, needAttach = tru
   };
 }
 
-async function launchIsolatedHeadless(chromeBin, width, height) {
-  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'kounter-parity-'));
+async function launchIsolatedHeadless(chromeBin, width, height, opts = {}) {
+  const persistentDir = opts.profileDir && !opts.ephemeralProfile ? String(opts.profileDir).trim() : '';
+  const isTempDir = !persistentDir;
+  const userDataDir = persistentDir || fs.mkdtempSync(path.join(os.tmpdir(), 'kounter-parity-'));
+  fs.mkdirSync(userDataDir, { recursive: true });
   const proc = spawn(
     chromeBin,
     [
       '--headless=new',
       '--disable-gpu',
       '--no-sandbox',
+      '--ignore-certificate-errors',
       '--hide-scrollbars',
       '--remote-debugging-port=0',
-      `--user-data-dir=${tmpDir}`,
+      `--user-data-dir=${userDataDir}`,
       `--window-size=${width},${height}`,
       'about:blank',
     ],
@@ -352,35 +387,344 @@ async function launchIsolatedHeadless(chromeBin, width, height) {
     try {
       proc.kill('SIGKILL');
     } catch {}
-    fs.rmSync(tmpDir, { recursive: true, force: true });
+    if (isTempDir) {
+      fs.rmSync(userDataDir, { recursive: true, force: true });
+    }
     throw new Error('Không tìm thấy page target trong Chrome headless.');
   }
 
   return {
     cdp: new CdpSession(target.webSocketDebuggerUrl),
     sessionId: null,
-    source: 'headless',
-    cleanup: () => {
-      try {
-        proc.kill('SIGKILL');
-      } catch {}
-      try {
-        fs.rmSync(tmpDir, { recursive: true, force: true });
-      } catch {}
+    source: persistentDir ? 'headless-profile' : 'headless',
+    cleanup: async () => {
+      if (proc.exitCode === null) {
+        try {
+          proc.kill('SIGTERM');
+        } catch {}
+        await new Promise((resolve) => {
+          const t = setTimeout(() => {
+            try {
+              proc.kill('SIGKILL');
+            } catch {}
+            resolve();
+          }, 800);
+          proc.once('exit', () => {
+            clearTimeout(t);
+            resolve();
+          });
+        });
+      }
+      if (isTempDir) {
+        try {
+          fs.rmSync(userDataDir, { recursive: true, force: true });
+        } catch {}
+      }
     },
   };
 }
 
-async function waitPageReady(cdp, sessionId, waitMs) {
-  const deadline = Date.now() + 12000;
-  while (Date.now() < deadline) {
-    try {
-      const ready = await cdp.evalJs('document.readyState', sessionId);
-      if (ready === 'complete' || ready === 'interactive') break;
-    } catch {
-      // navigation still transitioning
+function isDataApiUrl(rawUrl) {
+  const u = String(rawUrl || '').trim();
+  if (!/^https?:\/\//i.test(u)) return false;
+  let pathname = '';
+  try {
+    pathname = new URL(u).pathname.toLowerCase();
+  } catch {
+    pathname = u.toLowerCase();
+  }
+  const staticExts = [
+    '.js', '.mjs', '.css', '.scss', '.png', '.jpg', '.jpeg', '.webp', '.gif', '.svg',
+    '.woff', '.woff2', '.ttf', '.eot', '.ico', '.map',
+  ];
+  if (staticExts.some((ext) => pathname.endsWith(ext))) return false;
+  if (
+    pathname.includes('/assets/') ||
+    pathname.includes('/i18n/') ||
+    pathname.includes('sockjs') ||
+    pathname.includes('hot-update') ||
+    pathname.includes('/@vite')
+  ) {
+    return false;
+  }
+  const authOrShellSegs = [
+    '/auth', '/login', '/logout', '/token', '/refresh',
+    '/me', '/profile', '/user-info', '/permission', '/permissions',
+    '/menu', '/menus', '/config', '/health',
+  ];
+  if (authOrShellSegs.some((seg) => pathname === seg || pathname.endsWith(seg) || pathname.includes(`${seg}/`))) {
+    return false;
+  }
+  return true;
+}
+
+const LIST_ARRAY_KEYS = new Set([
+  'content', 'items', 'records', 'rows', 'list', 'results', 'data',
+  'employees', 'packages', 'orders', 'members', 'notifications',
+]);
+const LIST_COUNT_KEYS = new Set([
+  'total', 'totalelements', 'totalcount', 'totalitems', 'totalrecords', 'count', 'totalpages',
+]);
+const LIST_NESTED_KEYS = new Set(['data', 'result', 'payload', 'page']);
+
+function emptyJsonListEnvelope(val, depth = 0) {
+  if (depth > 3 || val == null) return { changed: false, value: val };
+  if (Array.isArray(val)) {
+    return { changed: true, value: [] };
+  }
+  if (typeof val !== 'object') return { changed: false, value: val };
+  let changed = false;
+  const out = {};
+  for (const [k, v] of Object.entries(val)) {
+    const low = k.toLowerCase();
+    if (Array.isArray(v) && LIST_ARRAY_KEYS.has(low)) {
+      out[k] = [];
+      changed = true;
+    } else if (typeof v === 'number' && LIST_COUNT_KEYS.has(low)) {
+      out[k] = 0;
+      if (v !== 0) changed = true;
+    } else if (v && typeof v === 'object' && LIST_NESTED_KEYS.has(low)) {
+      const sub = emptyJsonListEnvelope(v, depth + 1);
+      out[k] = sub.value;
+      if (sub.changed) changed = true;
+    } else {
+      out[k] = v;
     }
-    await sleep(150);
+  }
+  return { changed, value: out };
+}
+
+async function setupApiIntercept(cdp, sessionId, rawMode) {
+  const apiMode = String(rawMode || 'none').trim().toLowerCase();
+  if (!apiMode || apiMode === 'none') {
+    return { cleanup: async () => {}, interceptedCount: () => 0 };
+  }
+
+  let count = 0;
+  const heldRequests = new Set();
+  const stage = apiMode === 'empty' ? 'Response' : 'Request';
+
+  const onPaused = (params, evSessionId) => {
+    if (sessionId && evSessionId && evSessionId !== sessionId) return;
+    const requestId = params.requestId;
+    if (!requestId) return;
+    const url = params.request?.url || '';
+    const method = String(params.request?.method || 'GET').toUpperCase();
+    const isResponseStage = typeof params.responseStatusCode === 'number';
+
+    const fallbackContinue = () =>
+      (isResponseStage
+        ? cdp.send('Fetch.continueResponse', { requestId }, sessionId)
+        : cdp.send('Fetch.continueRequest', { requestId }, sessionId)
+      ).catch(() => {});
+
+    void (async () => {
+      try {
+        if (method === 'OPTIONS' || !isDataApiUrl(url)) {
+          await fallbackContinue();
+          return;
+        }
+
+        if (apiMode === 'error') {
+          if (method !== 'GET' && method !== 'POST') {
+            await fallbackContinue();
+            return;
+          }
+          count += 1;
+          const reqOrigin = params.request?.headers?.Origin || params.request?.headers?.origin || '';
+          const corsHeaders = reqOrigin
+            ? [
+                { name: 'access-control-allow-origin', value: String(reqOrigin) },
+                { name: 'access-control-allow-credentials', value: 'true' },
+              ]
+            : [{ name: 'access-control-allow-origin', value: '*' }];
+          const body = Buffer.from(
+            JSON.stringify({ code: 'INTERNAL_ERROR', message: 'Simulated 500 error' }),
+            'utf8',
+          ).toString('base64');
+          await cdp.send(
+            'Fetch.fulfillRequest',
+            {
+              requestId,
+              responseCode: 500,
+              responseHeaders: [
+                { name: 'content-type', value: 'application/json; charset=utf-8' },
+                ...corsHeaders,
+              ],
+              body,
+            },
+            sessionId,
+          );
+          return;
+        }
+
+        if (apiMode === 'loading') {
+          if (method !== 'GET' && method !== 'POST') {
+            await fallbackContinue();
+            return;
+          }
+          count += 1;
+          heldRequests.add(requestId);
+          return;
+        }
+
+        if (apiMode === 'empty') {
+          const status = Number(params.responseStatusCode || 0);
+          const rawHeaders = Array.isArray(params.responseHeaders) ? params.responseHeaders : [];
+          const ct = rawHeaders.find((h) => String(h.name || '').toLowerCase() === 'content-type')?.value || '';
+          if (status < 200 || status >= 300 || !String(ct).toLowerCase().includes('json')) {
+            await fallbackContinue();
+            return;
+          }
+          const bodyRes = await cdp.send('Fetch.getResponseBody', { requestId }, sessionId);
+          const rawStr = bodyRes?.base64Encoded
+            ? Buffer.from(bodyRes.body || '', 'base64').toString('utf8')
+            : String(bodyRes?.body || '');
+          let parsed;
+          try {
+            parsed = JSON.parse(rawStr);
+          } catch {
+            await fallbackContinue();
+            return;
+          }
+          const emptied = emptyJsonListEnvelope(parsed);
+          if (!emptied.changed) {
+            await fallbackContinue();
+            return;
+          }
+          count += 1;
+          const jsonStr = JSON.stringify(emptied.value);
+          const nextHeaders = rawHeaders.filter((h) => {
+            const n = String(h.name || '').toLowerCase();
+            return n !== 'content-length' && n !== 'content-encoding' && n !== 'transfer-encoding';
+          });
+          await cdp.send(
+            'Fetch.fulfillRequest',
+            {
+              requestId,
+              responseCode: status,
+              responseHeaders: nextHeaders,
+              body: Buffer.from(jsonStr, 'utf8').toString('base64'),
+            },
+            sessionId,
+          );
+          return;
+        }
+
+        await fallbackContinue();
+      } catch {
+        await fallbackContinue();
+      }
+    })();
+  };
+
+  cdp.on('Fetch.requestPaused', onPaused);
+  await cdp.send(
+    'Fetch.enable',
+    {
+      patterns: [
+        { urlPattern: '*', resourceType: 'XHR', requestStage: stage },
+        { urlPattern: '*', resourceType: 'Fetch', requestStage: stage },
+      ],
+    },
+    sessionId,
+  );
+
+  return {
+    interceptedCount: () => count,
+    cleanup: async () => {
+      cdp.off('Fetch.requestPaused', onPaused);
+      for (const reqId of heldRequests) {
+        await cdp.send('Fetch.failRequest', { requestId: reqId, errorReason: 'Aborted' }, sessionId).catch(() => {});
+      }
+      heldRequests.clear();
+      await cdp.send('Fetch.disable', {}, sessionId).catch(() => {});
+    },
+  };
+}
+
+async function tryClickTrigger(cdp, sessionId, rawTrigger) {
+  const trigger = String(rawTrigger || '').trim();
+  if (!trigger) return { triggered: true, matchedText: '' };
+  const res = await cdp
+    .evalJs(
+      `(() => {
+    const fold = (s) => String(s || '')
+      .normalize('NFD')
+      .replace(/[\\u0300-\\u036f]/g, '')
+      .replace(/đ/g, 'd')
+      .replace(/Đ/g, 'd')
+      .toLowerCase()
+      .replace(/\\s+/g, ' ')
+      .trim();
+    const needle = fold(${JSON.stringify(trigger)});
+    if (!needle) return { triggered: false, reason: 'Thiếu tên nút kích hoạt.' };
+    const candidates = Array.from(document.querySelectorAll('button, a, [role="button"], [role="tab"], [role="menuitem"], .ant-btn, .btn, [data-testid]'));
+    const visible = candidates.filter((el) => {
+      if (el.disabled || el.getAttribute('aria-disabled') === 'true') return false;
+      const cs = getComputedStyle(el);
+      if (cs.display === 'none' || cs.visibility === 'hidden' || parseFloat(cs.opacity || '1') <= 0.02) return false;
+      const r = el.getBoundingClientRect();
+      return Boolean(r && r.width > 4 && r.height > 4);
+    });
+    const labelOf = (el) => fold(el.innerText || el.textContent || el.getAttribute('aria-label') || el.getAttribute('title') || el.getAttribute('data-testid') || '');
+    const DESTRUCTIVE_SHORT = new Set(['xoa', 'delete', 'remove', 'huy', 'cancel', 'dong', 'close']);
+    let chosen = visible.find((el) => labelOf(el) === needle);
+    if (!chosen) {
+      chosen = visible.find((el) => {
+        const lbl = labelOf(el);
+        return lbl && (lbl.startsWith(needle) || needle.startsWith(lbl + ' '));
+      });
+    }
+    if (!chosen) {
+      chosen = visible.find((el) => {
+        const lbl = labelOf(el);
+        if (!lbl || lbl.length < 4 || DESTRUCTIVE_SHORT.has(lbl)) return false;
+        return lbl.includes(needle);
+      });
+    }
+    if (!chosen) {
+      return { triggered: false, reason: 'Không tìm thấy nút "' + ${JSON.stringify(trigger)} + '" để tự mở component — cần mở tay rồi bấm "Soi màn đang mở".' };
+    }
+    try { chosen.scrollIntoView({ block: 'center', inline: 'center' }); } catch {}
+    chosen.click();
+    return { triggered: true, matchedText: (chosen.innerText || chosen.textContent || '').trim() };
+  })()`,
+      sessionId,
+    )
+    .catch((err) => ({ triggered: false, reason: err?.message || 'Lỗi click trigger tự động.' }));
+  if (res?.triggered) {
+    await sleep(650);
+  }
+  return res || { triggered: false, reason: 'Không kích hoạt được nút mở component.' };
+}
+
+async function navigateAndWaitReady(cdp, sessionId, url, waitMs, forceBlankReset = false) {
+  if (forceBlankReset) {
+    await cdp.send('Page.navigate', { url: 'about:blank' }, sessionId).catch(() => {});
+    await sleep(120);
+  }
+  let loadFired = false;
+  const onLoad = (_params, evSessionId) => {
+    if (!sessionId || !evSessionId || evSessionId === sessionId) {
+      loadFired = true;
+    }
+  };
+  cdp.on('Page.loadEventFired', onLoad);
+  try {
+    await cdp.send('Page.navigate', { url }, sessionId);
+    const deadline = Date.now() + 12000;
+    while (Date.now() < deadline && !loadFired) {
+      try {
+        const ready = await cdp.evalJs('document.readyState', sessionId);
+        if (ready === 'complete') break;
+      } catch {
+        // navigation still transitioning
+      }
+      await sleep(150);
+    }
+  } finally {
+    cdp.off('Page.loadEventFired', onLoad);
   }
   await sleep(Math.max(400, Math.min(8000, Number(waitMs) || 1800)));
 }
@@ -416,6 +760,11 @@ async function extractLiveDomSnapshot(cdp, sessionId, selector) {
     const rootSel = ${JSON.stringify(String(selector || '').trim())};
     const root = (rootSel ? document.querySelector(rootSel) : null) || document.body;
     if (!root) return { url: location.href, title: document.title, elements: [] };
+    const rootRect = rootSel && root !== document.body ? root.getBoundingClientRect() : null;
+    const baseLeft = rootRect ? rootRect.left : 0;
+    const baseTop = rootRect ? rootRect.top : 0;
+    const baseW = rootRect ? Math.max(1, rootRect.width) : (window.innerWidth || 1440);
+    const baseH = rootRect ? Math.max(1, rootRect.height) : (window.innerHeight || 900);
 
     const isTransparent = (bg) => {
       if (!bg) return true;
@@ -435,6 +784,32 @@ async function extractLiveDomSnapshot(cdp, sessionId, selector) {
         .filter((c) => c && !c.startsWith('ng-') && !c.startsWith('_ng') && c.length <= 36)
         .slice(0, 2);
       return classes.length > 0 ? tag + '.' + classes.join('.') : tag;
+    };
+
+    const RE_SHARED_HOST_TAG = /^(?:app-(?:base|shared|common|ui|core)-|app-(?:button|modal-layout|popup-confirm|schedule-popup|upload-modal|stepper-|sticker|image-cropper|loading-overlay|header|sidebar|navbar|footer|toast|confirm|dialog|table|pagination|breadcrumb|dropdown|select|datepicker|date-range|badge|status|chip|tag|avatar|tabs|card|empty|skeleton)|nz-|p-|mat-|cdk-|el-|mui-|ant-)/i;
+    const RE_SHARED_CLASS = /^(?:ant-|nz-|p-|mat-|cdk-|el-|ngx-toastr|toast-|oa-(?:header|nav|page|title|content|create-btn|table|status|btn|modal|card|badge|chip|input|select|tab|filter|pagination)|base-|shared-|common-|ui-)/i;
+
+    const detectSharedComponent = (el) => {
+      let cur = el;
+      let fallbackClass = '';
+      for (let depth = 0; depth < 12 && cur && cur !== document.body && cur !== document.documentElement; depth++) {
+        const tag = (cur.tagName || '').toLowerCase();
+        if (tag.includes('-') && RE_SHARED_HOST_TAG.test(tag)) {
+          return tag;
+        }
+        if (depth <= 3 && !fallbackClass) {
+          const rawCls = typeof cur.className === 'string' ? cur.className : '';
+          const hit = rawCls
+            .split(/\\s+/)
+            .map((c) => c.trim())
+            .find((c) => c && RE_SHARED_CLASS.test(c));
+          if (hit) {
+            fallbackClass = '.' + hit;
+          }
+        }
+        cur = cur.parentElement;
+      }
+      return fallbackClass;
     };
 
     const extractBorder = (cs) => {
@@ -479,6 +854,12 @@ async function extractLiveDomSnapshot(cdp, sessionId, selector) {
         tag,
         width: Math.round(rect.width),
         height: Math.round(rect.height),
+        rect: {
+          x: Math.round(rect.left - baseLeft),
+          y: Math.round(rect.top - baseTop),
+          width: Math.round(rect.width),
+          height: Math.round(rect.height),
+        },
         backgroundColor: hasBg ? cs.backgroundColor : '',
         backgroundImage: bgImg,
         borderWidth: border.width,
@@ -539,6 +920,7 @@ async function extractLiveDomSnapshot(cdp, sessionId, selector) {
       elements.push({
         tag,
         selector: shortSelector(el),
+        sharedComponent: detectSharedComponent(el),
         role: el.getAttribute('role') || '',
         text,
         fontFamily: cs.fontFamily || '',
@@ -559,8 +941,8 @@ async function extractLiveDomSnapshot(cdp, sessionId, selector) {
         boxWidth: primaryBox?.width || Math.round(r.width),
         boxes,
         rect: {
-          x: Math.round(r.left),
-          y: Math.round(r.top),
+          x: Math.round(r.left - baseLeft),
+          y: Math.round(r.top - baseTop),
           width: Math.round(r.width),
           height: Math.round(r.height),
         },
@@ -582,6 +964,7 @@ async function extractLiveDomSnapshot(cdp, sessionId, selector) {
       elements.push({
         tag: 'placeholder',
         selector: shortSelector(inp),
+        sharedComponent: detectSharedComponent(inp),
         role: 'placeholder',
         text: ph,
         fontFamily: cs.fontFamily || '',
@@ -602,8 +985,8 @@ async function extractLiveDomSnapshot(cdp, sessionId, selector) {
         boxWidth: primaryBox?.width || Math.round(r.width),
         boxes,
         rect: {
-          x: Math.round(r.left),
-          y: Math.round(r.top),
+          x: Math.round(r.left - baseLeft),
+          y: Math.round(r.top - baseTop),
           width: Math.round(r.width),
           height: Math.round(r.height),
         },
@@ -613,8 +996,8 @@ async function extractLiveDomSnapshot(cdp, sessionId, selector) {
     return {
       url: location.href,
       title: document.title,
-      viewportWidth: window.innerWidth,
-      viewportHeight: window.innerHeight,
+      viewportWidth: Math.round(baseW),
+      viewportHeight: Math.round(baseH),
       elements,
     };
   })()`;
@@ -631,10 +1014,12 @@ async function extractLiveDomSnapshot(cdp, sessionId, selector) {
 async function captureToPng(cdp, sessionId, outPng, opts) {
   const selector = String(opts.selector || '').trim();
   const clip = selector ? await measureSelectorClip(cdp, sessionId, selector) : null;
+  const wantBeyond = Boolean(clip || Number(opts.height || 0) > 1600 || opts.fullPage);
   const params = {
     format: 'png',
     fromSurface: true,
-    ...(clip ? { clip, captureBeyondViewport: true } : {}),
+    ...(clip ? { clip } : {}),
+    ...(wantBeyond ? { captureBeyondViewport: true } : {}),
   };
   const res = await cdp.send('Page.captureScreenshot', params, sessionId);
   if (!res?.data) {
@@ -725,13 +1110,19 @@ async function main() {
     return;
   }
 
+  // Isolate headless test runs when requested so personal/Kounter Chrome tabs are untouched.
+  const headlessOnly = Boolean(job.headlessOnly);
+  const ephemeralProfile = Boolean(job.ephemeralProfile);
+  const headlessProfileDir = !ephemeralProfile && job.headlessProfileDir ? String(job.headlessProfileDir).trim() : '';
+
   // Use a silent background tab (`background: true`) for URL & batch modes so we never hijack the user's active tab!
   const wantBackgroundTab = (mode === 'batch' || mode === 'url') && !job.tabId;
 
   // Prefer User's ALREADY SIGNED-IN Main Chrome (`DevToolsActivePort`), then Kounter Chrome (:9229)
-  let conn = await tryConnectMainChrome(mainPortFile, job.tabId || null, true, wantBackgroundTab);
-  if (!conn) {
-    conn = await tryConnectKounterChrome(cdpPort, job.tabId || null, true, wantBackgroundTab);
+  let conn = headlessOnly ? null : await tryConnectMainChrome(mainPortFile, job.tabId || null, true, wantBackgroundTab);
+  if (!conn && (!headlessOnly || headlessProfileDir)) {
+    // Reuse running Kounter Chrome (:9229) via silent background tab when it holds the persistent profile lock
+    conn = await tryConnectKounterChrome(cdpPort, headlessOnly ? null : (job.tabId || null), true, wantBackgroundTab || headlessOnly);
   }
   let cleanup = conn?.cleanup || null;
 
@@ -742,22 +1133,51 @@ async function main() {
   }
 
   if (!conn) {
-    if (!chromeBin || !fs.existsSync(chromeBin)) {
+    const resolvedBin =
+      chromeBin && fs.existsSync(chromeBin)
+        ? chromeBin
+        : ['/Applications/Google Chrome.app/Contents/MacOS/Google Chrome', '/usr/bin/google-chrome', '/usr/bin/chromium'].find(
+            (p) => fs.existsSync(p),
+          ) || '';
+    if (!resolvedBin) {
       throw new Error('Không tìm thấy Google Chrome / Chromium trên máy để chụp Live App.');
     }
     const initW = Number(job.width || job.items?.[0]?.width || 1440);
     const initH = Number(job.height || job.items?.[0]?.height || 900);
-    const launched = await launchIsolatedHeadless(chromeBin, initW, initH);
+    const launched = await launchIsolatedHeadless(resolvedBin, initW, initH, {
+      profileDir: headlessProfileDir,
+      ephemeralProfile,
+    });
     conn = launched;
     cleanup = launched.cleanup;
   }
 
   const { cdp, sessionId, source } = conn;
-  const usingPersistent = source === 'main-chrome' || source === 'kounter-chrome';
+  const usingPersistent = source === 'main-chrome' || source === 'kounter-chrome' || source === 'headless-profile';
   const usedBackgroundTab = Boolean(conn.backgroundTargetId);
   try {
     await cdp.send('Page.enable', {}, sessionId);
     await cdp.send('Runtime.enable', {}, sessionId);
+    await cdp.send('Security.setIgnoreCertificateErrors', { ignore: true }, sessionId).catch(() => {});
+    if (job.initStorage && typeof job.initStorage === 'object' && Object.keys(job.initStorage).length > 0) {
+      const storageJson = JSON.stringify(job.initStorage);
+      await cdp
+        .send(
+          'Page.addScriptToEvaluateOnNewDocument',
+          {
+            source: `(() => {
+              try {
+                const entries = ${storageJson};
+                for (const [k, v] of Object.entries(entries)) {
+                  localStorage.setItem(k, typeof v === 'string' ? v : JSON.stringify(v));
+                }
+              } catch {}
+            })();`,
+          },
+          sessionId,
+        )
+        .catch(() => {});
+    }
     if (usedBackgroundTab) {
       // Ensure Angular/charts render smoothly inside the hidden background tab without stealing OS focus
       await cdp.send('Emulation.setFocusEmulationEnabled', { enabled: true }, sessionId).catch(() => {});
@@ -798,46 +1218,67 @@ async function main() {
     if (mode === 'url') {
       const width = Number(job.width) || 1440;
       const height = Number(job.height) || 900;
-      await cdp.send(
-        'Emulation.setDeviceMetricsOverride',
-        {
+      const apiMode = job.apiMode || 'none';
+      const triggerText = job.triggerText || '';
+      const intercept = await setupApiIntercept(cdp, sessionId, apiMode);
+      try {
+        await cdp.send(
+          'Emulation.setDeviceMetricsOverride',
+          {
+            width,
+            height,
+            deviceScaleFactor: 2,
+            mobile: width <= 600,
+          },
+          sessionId,
+        );
+        const effWait = apiMode === 'loading' ? Math.min(Number(job.waitMs) || 700, 800) : job.waitMs;
+        await navigateAndWaitReady(cdp, sessionId, job.url, effWait, false);
+        if (triggerText) {
+          const trig = await tryClickTrigger(cdp, sessionId, triggerText);
+          if (!trig.triggered) {
+            throw new Error(trig.reason || 'Không kích hoạt được nút mở component.');
+          }
+        }
+        const meta = await captureToPng(cdp, sessionId, job.outPng, {
+          url: job.url,
           width,
           height,
-          deviceScaleFactor: 2,
-          mobile: width <= 600,
-        },
-        sessionId,
-      );
-      await cdp.send('Page.navigate', { url: job.url }, sessionId);
-      await waitPageReady(cdp, sessionId, job.waitMs);
-      const meta = await captureToPng(cdp, sessionId, job.outPng, {
-        url: job.url,
-        width,
-        height,
-        selector: job.selector || '',
-        outDomJson: job.outDomJson || '',
-      });
-      if (usingPersistent) {
-        await cdp.send('Emulation.clearDeviceMetricsOverride', {}, sessionId).catch(() => {});
+          selector: job.selector || '',
+          outDomJson: job.outDomJson || '',
+        });
+        if (usingPersistent) {
+          await cdp.send('Emulation.clearDeviceMetricsOverride', {}, sessionId).catch(() => {});
+        }
+        process.stdout.write(
+          JSON.stringify({
+            ok: true,
+            usedPersistentChrome: usingPersistent,
+            usedBackgroundTab,
+            chromeSource: source,
+            apiMode,
+            interceptedCount: intercept.interceptedCount(),
+            ...meta,
+          }),
+        );
+      } finally {
+        await intercept.cleanup();
       }
-      process.stdout.write(
-        JSON.stringify({
-          ok: true,
-          usedPersistentChrome: usingPersistent,
-          usedBackgroundTab,
-          chromeSource: source,
-          ...meta,
-        }),
-      );
       return;
     }
 
     if (mode === 'batch') {
       const items = Array.isArray(job.items) ? job.items : [];
       const results = [];
+      let prevUrl = '';
       for (const item of items) {
         const width = Number(item.width) || 1440;
         const height = Number(item.height) || 900;
+        const apiMode = item.apiMode || 'none';
+        const triggerText = item.triggerText || '';
+        const sameUrlAsPrev = Boolean(prevUrl && prevUrl === item.url);
+        prevUrl = item.url;
+        const intercept = await setupApiIntercept(cdp, sessionId, apiMode);
         try {
           await cdp.send(
             'Emulation.setDeviceMetricsOverride',
@@ -849,8 +1290,22 @@ async function main() {
             },
             sessionId,
           );
-          await cdp.send('Page.navigate', { url: item.url }, sessionId);
-          await waitPageReady(cdp, sessionId, item.waitMs || 1800);
+          const effWait = apiMode === 'loading' ? Math.min(Number(item.waitMs) || 700, 800) : (item.waitMs || 1800);
+          await navigateAndWaitReady(cdp, sessionId, item.url, effWait, sameUrlAsPrev);
+          if (triggerText) {
+            const trig = await tryClickTrigger(cdp, sessionId, triggerText);
+            if (!trig.triggered) {
+              results.push({
+                screenId: item.screenId,
+                ok: false,
+                status: 'needs_manual',
+                apiMode,
+                interceptedCount: intercept.interceptedCount(),
+                error: trig.reason || 'Cần mở tay component trên Chrome rồi bấm "Soi màn đang mở".',
+              });
+              continue;
+            }
+          }
           const meta = await captureToPng(cdp, sessionId, item.outPng, {
             url: item.url,
             width,
@@ -858,9 +1313,25 @@ async function main() {
             selector: item.selector || '',
             outDomJson: item.outDomJson || '',
           });
-          results.push({ screenId: item.screenId, ok: true, ...meta });
+          results.push({
+            screenId: item.screenId,
+            ok: true,
+            status: 'ok',
+            apiMode,
+            interceptedCount: intercept.interceptedCount(),
+            triggeredText: triggerText || undefined,
+            ...meta,
+          });
         } catch (err) {
-          results.push({ screenId: item.screenId, ok: false, error: err?.message || String(err) });
+          results.push({
+            screenId: item.screenId,
+            ok: false,
+            status: 'error',
+            apiMode,
+            error: err?.message || String(err),
+          });
+        } finally {
+          await intercept.cleanup();
         }
       }
       if (usingPersistent && !usedBackgroundTab) {

@@ -69,6 +69,30 @@ pub fn now_iso() -> String {
     chrono::Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Millis, true)
 }
 
+/// Atomically writes `bytes` to `dest` via a unique PID+UUID temporary file in the same directory
+/// so concurrent writers never collide on a shared `.tmp` path.
+pub fn atomic_write_bytes(dest: &Path, bytes: &[u8]) -> anyhow::Result<()> {
+    if let Some(parent) = dest.parent() {
+        std::fs::create_dir_all(parent)?;
+    }
+    let file_name = dest
+        .file_name()
+        .map(|n| n.to_string_lossy().into_owned())
+        .unwrap_or_else(|| "file".to_string());
+    let tmp_name = format!(
+        ".{file_name}.{}.{}.tmp",
+        std::process::id(),
+        uuid::Uuid::new_v4().simple()
+    );
+    let tmp_path = dest.with_file_name(tmp_name);
+    std::fs::write(&tmp_path, bytes)?;
+    if let Err(err) = std::fs::rename(&tmp_path, dest) {
+        let _ = std::fs::remove_file(&tmp_path);
+        return Err(err.into());
+    }
+    Ok(())
+}
+
 /// Guess the default target repo (parent folder of the app source when it contains package.json + angular.json).
 /// Never falls back to `$HOME` on colleague machines — returns empty `PathBuf` so the UI prompts to choose a repo.
 pub fn guess_default_repo() -> PathBuf {

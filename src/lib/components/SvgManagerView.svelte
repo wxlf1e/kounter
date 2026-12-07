@@ -503,6 +503,22 @@
           iconDir = detIcon;
           imageDir = detImg;
         }
+        const dirChanged =
+          iconDir.trim() !== detIcon ||
+          imageDir.trim() !== detImg;
+        if (dirChanged) {
+          const refreshed = await api<InspectAssetsResponse>(`/api/tasks/${task.id}/inspect-assets`, {
+            method: 'POST',
+            body: {
+              screenId: 'all',
+              iconDir: iconDir.trim(),
+              imageDir: imageDir.trim(),
+              addPrefix,
+              currentColor,
+            },
+          });
+          inspection = refreshed;
+        }
       }
       const allItems = res.items ?? [];
       const firstValid = allItems.find((it) => !it.suggestedHtmlCss);
@@ -668,6 +684,18 @@
       });
       return;
     }
+    let overwriteExisting = false;
+    if (repoNameConflictMap.size > 0) {
+      const sampleList = Array.from(repoNameConflictMap.values()).slice(0, 4).join(', ');
+      const ok = await ui.confirm({
+        title: `Ghi đè ${repoNameConflictMap.size} file có sẵn?`,
+        message: `Thư mục đích đã có file khác nội dung cùng tên (${sampleList}${repoNameConflictMap.size > 4 ? ', …' : ''}). Chọn Xác nhận để ghi đè, hoặc Hủy để đổi tên.`,
+        confirmLabel: 'Ghi đè',
+        danger: true,
+      });
+      if (!ok) return;
+      overwriteExisting = true;
+    }
     exporting = true;
     try {
       const skipList = items.filter((it) => isItemSkipped(it)).map((it) => it.sha256);
@@ -691,6 +719,7 @@
           imageDir: imageDir.trim(),
           addPrefix,
           reuseRepoAssets,
+          overwriteExisting,
           currentColor,
           skipHashes: skipList,
           renameMap: cleanRenames,

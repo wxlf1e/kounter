@@ -27,6 +27,15 @@ const REDUCE_MOTION_KEY = 'studio.reduceMotion.v1';
 
 export type Theme = 'dark' | 'light';
 
+export type SettingsSectionId =
+  | 'agent'
+  | 'permissions'
+  | 'extensions'
+  | 'workspace'
+  | 'appearance'
+  | 'environment'
+  | 'keyboard';
+
 export interface LearnHarnessThemeColors {
   background: string;
   surface: string;
@@ -794,7 +803,7 @@ class UiStore {
 
   paletteOpen = $state(false);
   settingsOpen = $state(false);
-  settingsSection = $state<'appearance' | 'workspace' | 'extensions' | 'environment' | 'keyboard'>('appearance');
+  settingsSection = $state<SettingsSectionId>('agent');
   agentDraftPrompt = $state('');
   agentChatDispatch = $state<AgentChatDispatch | null>(null);
   notificationsOpen = $state(false);
@@ -996,7 +1005,7 @@ class UiStore {
     }
   }
 
-  openSettings(section: 'appearance' | 'workspace' | 'extensions' | 'environment' | 'keyboard' = 'appearance'): void {
+  openSettings(section: SettingsSectionId = 'agent'): void {
     this.settingsSection = section;
     this.settingsOpen = true;
     this.notificationsOpen = false;

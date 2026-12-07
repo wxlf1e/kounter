@@ -559,11 +559,11 @@
     letter-spacing: -0.015em;
   }
 
-  /* Composer input: same reading face & 16px size, tighter 1.25 leading so caret hugs glyphs */
+  /* Composer input: crisp 14px reading face with balanced 1.4 leading so wrapped placeholder never clips */
   .lh-input {
     font-family: var(--font-prose);
-    font-size: 16px;
-    line-height: 1.25;
+    font-size: 14px;
+    line-height: 1.4;
   }
 
   /* Chrome Melt: Code well is DARKER than canvas (#141414 -> 86% mix with black; light -> 96%) */

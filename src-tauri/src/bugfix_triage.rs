@@ -385,6 +385,7 @@ mod tests {
             network_snippet: String::new(),
             trace: None,
             fix_brief: None,
+            type_check: None,
         }
     }
 
@@ -425,6 +426,8 @@ mod tests {
             ],
             invariants: Vec::new(),
             last_run_id: None,
+            warm_conversation_id: None,
+            warm_session_turns: 0,
         };
         save_workspace(&tasks_dir, "feat-1", &ws).unwrap();
 

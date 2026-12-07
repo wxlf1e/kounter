@@ -915,6 +915,7 @@ pub fn build_tlgp_prompt(tasks_dir: &Path, task: &Value, options: &Value) -> Res
         _ => "upsert_module",
     };
     let number_headings = opt("numberHeadings") == Some(&Value::Bool(true));
+    let gdocs_create_backup = opt("gdocsCreateBackup") == Some(&Value::Bool(true));
     let tlgp_mode = match js::or_str(opt("tlgpMode"), "full").trim() {
         "upgrade" => "upgrade",
         _ => "full",
@@ -945,8 +946,9 @@ pub fn build_tlgp_prompt(tasks_dir: &Path, task: &Value, options: &Value) -> Res
     }
 
     let screen_name = screen.as_ref().and_then(|s| s.get("name"));
+    let has_repo_path = !js::trim_str(task.get("repoPath")).is_empty();
     let branch_live_target =
-        auto_mode && capture_mode != "figma" && (!target_branch.is_empty() || !diff_scope.is_empty());
+        auto_mode && capture_mode != "figma" && (has_repo_path || !target_branch.is_empty() || !diff_scope.is_empty());
     let scope_leaf = derive_scopes_leaf(&diff_scopes);
     let slug_src = if auto_mode && capture_mode != "figma" {
         if !scope_leaf.is_empty() {
@@ -1080,8 +1082,13 @@ pub fn build_tlgp_prompt(tasks_dir: &Path, task: &Value, options: &Value) -> Res
             } else {
                 format!(" --scope \"{}\"", esc_quotes(&diff_scope))
             };
+            let target_flag = if target_branch.is_empty() {
+                String::new()
+            } else {
+                format!(" --target \"{}\"", esc_quotes(&target_branch))
+            };
             lines.push(format!(
-                "   - Chay script phan tich delta truoc khi lap bang: `python3 \"{}\" --repo \"{}\" --base \"{diff_base}\"{scope_flag}`",
+                "   - Chay script phan tich delta truoc khi lap bang: `python3 \"{}\" --repo \"{}\" --base \"{diff_base}\"{target_flag}{scope_flag}`",
                 path_str(&sp),
                 esc_quotes(&js::tpl(task.get("repoPath")))
             ));
@@ -1452,8 +1459,10 @@ pub fn build_tlgp_prompt(tasks_dir: &Path, task: &Value, options: &Value) -> Res
             } else {
                 format!(" --gdocs-tab \"{}\"", esc_quotes(&target_tab_id))
             };
+            let backup_f = if gdocs_create_backup { " --create-backup" } else { "" };
+            let num_f = if number_headings { "true" } else { "false" };
             format!(
-                " --gdocs-id \"{}\" --gdocs-mode {gdocs_insert_mode}{tab_f}",
+                " --gdocs-id \"{}\" --gdocs-mode {gdocs_insert_mode}{tab_f}{backup_f} --number-headings {num_f}",
                 esc_quotes(&target_doc_id)
             )
         } else {

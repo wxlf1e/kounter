@@ -4,7 +4,6 @@
     ArrowLeft,
     ArrowUpCircle,
     Ellipsis,
-    FileJson,
     Loader2,
     MessageSquarePlus,
     PanelLeftOpen,
@@ -14,7 +13,6 @@
     Trash2,
   } from '@lucide/svelte';
   import { api, isTauri } from '../api';
-  import { importScreenIntoTask } from '../commands';
   import { tasks } from '../stores/tasks.svelte';
   import { toasts } from '../stores/toasts.svelte';
   import { ui } from '../stores/ui.svelte';
@@ -235,7 +233,6 @@
             disabled: running,
             onselect: () => tasks.resetConversation(),
           },
-          { label: 'Thêm màn Figma (.json)', icon: FileJson, onselect: importScreenIntoTask },
           { label: 'Tạo Feature mới', icon: Plus, onselect: () => tasks.create() },
           { label: 'Xóa Feature này', icon: Trash2, danger: true, onselect: () => tasks.deleteSelected() },
           { label: 'Xóa toàn bộ Feature', icon: Trash2, danger: true, onselect: () => tasks.deleteAll() },

@@ -40,6 +40,8 @@
         mermaid.initialize({
           startOnLoad: false,
           securityLevel: 'strict',
+          htmlLabels: false,
+          flowchart: { htmlLabels: false },
           theme: 'base',
           fontFamily: 'Source Sans 3, system-ui, sans-serif',
           themeVariables: isDark

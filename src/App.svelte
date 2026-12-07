@@ -1,8 +1,7 @@
 <script lang="ts">
-  import { AlertTriangle, FileJson, FolderOpen, Plus, RefreshCw } from '@lucide/svelte';
+  import { AlertTriangle, FolderOpen, Plus, RefreshCw } from '@lucide/svelte';
   import { onMount, type Component } from 'svelte';
   import { api, getAppInfo, isTauri, subscribeStudioEvents } from './lib/api';
-  import { importNewBundle } from './lib/commands';
   import AntigravityDrawer from './lib/components/AntigravityDrawer.svelte';
   import CommandPalette from './lib/components/CommandPalette.svelte';
   import Header from './lib/components/Header.svelte';
@@ -58,8 +57,21 @@
     try {
       const info = await getAppInfo();
       ui.appInfo = info;
-      if (isTauri) ui.bridge = info.bridgeOnline ? 'online' : 'offline';
-      else if (!info.bridgeOnline) ui.bridge = 'offline';
+      if (isTauri) {
+        const nextBridge = info.bridgeOnline ? 'online' : 'offline';
+        const changedToOffline = ui.bridge !== 'offline' && nextBridge === 'offline';
+        ui.bridge = nextBridge;
+        if (changedToOffline && info.bridgeError) {
+          notifications.push({
+            title: 'Figma Bridge (:4789)',
+            message: info.bridgeError,
+            category: 'figma',
+            tone: 'danger',
+          });
+        }
+      } else if (!info.bridgeOnline) {
+        ui.bridge = 'offline';
+      }
     } catch {
       ui.bridge = 'offline';
     }
@@ -259,7 +271,6 @@
 
               <div class="flex flex-wrap items-center justify-center gap-2">
                 <Button variant="primary" icon={Plus} onclick={() => tasks.create()}>Tạo Feature mới</Button>
-                <Button variant="outline" icon={FileJson} onclick={importNewBundle}>Import Figma (.json)</Button>
                 {#if !ui.appInfo.defaultRepoPath}
                   <Button variant="outline" icon={FolderOpen} onclick={() => (ui.settingsOpen = true)}>
                     Chọn Repo mặc định

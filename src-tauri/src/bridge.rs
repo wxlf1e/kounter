@@ -22,18 +22,30 @@ use tower_http::cors::{AllowOrigin, Any, CorsLayer};
 
 use crate::state::AppState;
 
-fn is_allowed_bridge_origin(origin: &HeaderValue) -> bool {
-    let Ok(s) = origin.to_str() else {
-        return false;
-    };
-    let low = s.trim().to_ascii_lowercase();
-    low == "null"
-        || low.starts_with("http://localhost")
+fn is_trusted_local_origin(origin: &str) -> bool {
+    let low = origin.trim().to_ascii_lowercase();
+    low.starts_with("http://localhost")
         || low.starts_with("http://127.0.0.1")
         || low.starts_with("http://[::1]")
         || low.starts_with("tauri://")
         || low.starts_with("https://tauri.localhost")
-        || low.starts_with("https://www.figma.com")
+}
+
+fn is_figma_or_null_origin(origin: &str) -> bool {
+    let low = origin.trim().to_ascii_lowercase();
+    low == "null" || low.starts_with("https://www.figma.com")
+}
+
+fn is_allowed_bridge_origin(origin: &HeaderValue) -> bool {
+    let Ok(s) = origin.to_str() else {
+        return false;
+    };
+    is_trusted_local_origin(s) || is_figma_or_null_origin(s)
+}
+
+fn is_figma_origin_allowed_route(method: &Method, path: &str) -> bool {
+    (*method == Method::GET && (path == "/api/health" || path == "/api/tasks" || path == "/api/events"))
+        || (*method == Method::POST && path == "/api/figma-bundle")
 }
 
 pub async fn start(state: Arc<AppState>) {
@@ -89,6 +101,9 @@ pub async fn start(state: Arc<AppState>) {
     }
 
     if !v4_ok {
+        for h in handles {
+            h.abort();
+        }
         state.bridge_online.store(false, Ordering::Relaxed);
         state.set_bridge_error(bind_err.clone());
         state.broadcast("bridge-status", json!({ "online": false, "port": port, "error": bind_err }));
@@ -130,12 +145,30 @@ async fn api_handler(
     method: Method,
     uri: Uri,
     Query(query): Query<HashMap<String, String>>,
-    _headers: HeaderMap,
+    headers: HeaderMap,
     body: Bytes,
 ) -> Response {
     let path = urlencoding::decode(uri.path())
         .map(|c| c.into_owned())
         .unwrap_or_else(|_| uri.path().to_string());
+    if let Some(origin_hdr) = headers.get(header::ORIGIN) {
+        let Ok(origin_str) = origin_hdr.to_str() else {
+            return json_response(403, json!({ "ok": false, "error": "Invalid Origin header" }));
+        };
+        if is_figma_or_null_origin(origin_str) {
+            if !is_figma_origin_allowed_route(&method, &path) {
+                return json_response(
+                    403,
+                    json!({ "ok": false, "error": "Origin not permitted for this endpoint" }),
+                );
+            }
+        } else if !is_trusted_local_origin(origin_str) {
+            return json_response(
+                403,
+                json!({ "ok": false, "error": "Origin not permitted" }),
+            );
+        }
+    }
     let body_json: Value = if method == Method::GET || body.is_empty() {
         json!({})
     } else {

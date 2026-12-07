@@ -38,8 +38,10 @@ class AgentStore {
   acpTier = $state<Record<string, string>>({});
   /** Latest live ACP configOptions per task. */
   acpConfigOptions = $state<Record<string, AcpConfigOption[]>>({});
-  /** Active interactive permission request awaiting user approval in Kounter UI. */
+  /** Active interactive permission request awaiting user approval in Kounter UI (head of FIFO queue). */
   pendingPermissions = $state<Record<string, AcpPermissionRequest>>({});
+  /** FIFO queue of concurrent permission requests per task so second requests aren't overwritten. */
+  private permissionQueues: Record<string, AcpPermissionRequest[]> = {};
 
   /** Cached global unmodified `agy` CLI capabilities (`agy --version`, `agy models`, `agy usage`). */
   capabilities = $state<AgyCapabilitiesResponse | null>(null);
@@ -74,6 +76,7 @@ class AgentStore {
     this.acpTools[taskId] = [];
     this.acpPlan[taskId] = [];
     delete this.pendingPermissions[taskId];
+    delete this.permissionQueues[taskId];
   }
 
   clear(taskId: string): void {
@@ -85,6 +88,7 @@ class AgentStore {
     delete this.acpTools[taskId];
     delete this.acpPlan[taskId];
     delete this.pendingPermissions[taskId];
+    delete this.permissionQueues[taskId];
   }
 
   clearSessionMeta(taskId: string): void {
@@ -94,14 +98,32 @@ class AgentStore {
   }
 
   setPermission(req: AcpPermissionRequest): void {
-    this.pendingPermissions[req.taskId] = req;
+    const queue = this.permissionQueues[req.taskId] ?? [];
+    if (!queue.some((q) => q.requestId === req.requestId)) {
+      queue.push(req);
+    }
+    this.permissionQueues[req.taskId] = queue;
+    this.pendingPermissions[req.taskId] = queue[0];
   }
 
   clearPermission(taskId: string, requestId?: string): void {
-    const cur = this.pendingPermissions[taskId];
-    if (!cur) return;
-    if (!requestId || cur.requestId === requestId) {
+    const queue = this.permissionQueues[taskId];
+    if (!queue || queue.length === 0) {
       delete this.pendingPermissions[taskId];
+      return;
+    }
+    if (!requestId) {
+      delete this.permissionQueues[taskId];
+      delete this.pendingPermissions[taskId];
+      return;
+    }
+    const nextQueue = queue.filter((q) => q.requestId !== requestId);
+    if (nextQueue.length === 0) {
+      delete this.permissionQueues[taskId];
+      delete this.pendingPermissions[taskId];
+    } else {
+      this.permissionQueues[taskId] = nextQueue;
+      this.pendingPermissions[taskId] = nextQueue[0];
     }
   }
 
@@ -110,11 +132,12 @@ class AgentStore {
     requestId: string,
     optionId?: string,
     cancelled = false,
+    enableAutoApprove = false,
   ): Promise<boolean> {
     try {
       await api(`/api/tasks/${taskId}/acp-permission`, {
         method: 'POST',
-        body: { requestId, optionId: optionId ?? '', cancelled },
+        body: { requestId, optionId: optionId ?? '', cancelled, enableAutoApprove },
       });
       this.clearPermission(taskId, requestId);
       return true;

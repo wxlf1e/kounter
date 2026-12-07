@@ -30,6 +30,10 @@ pub struct RunOptions {
     /// Auxiliary runs (`audit-tlnv`, `git-review`, `tlgp-run`) set this to `false` so they do
     /// not clobber the main feature coding conversation.
     pub persist_conversation: bool,
+    /// Dedicated override session ID (used by Bugfix warm session so it stays isolated from `task.conversationId`).
+    pub override_conversation_id: Option<String>,
+    /// Keep the ACP session warm in memory across turns even when `persist_conversation` is `false`.
+    pub keep_session_warm: bool,
     /// When `true` and `followup_prompt` is non-empty on a fresh session, send a concise
     /// direct-chat prompt instead of compiling the full Figma-to-Code + TLNV mega-prompt.
     pub direct_chat: bool,
@@ -51,6 +55,8 @@ impl Default for RunOptions {
             auto_approve: None,
             reset_conversation: false,
             persist_conversation: true,
+            override_conversation_id: None,
+            keep_session_warm: false,
             direct_chat: false,
             custom_prompt: None,
             followup_prompt: String::new(),
@@ -107,6 +113,12 @@ impl RunOptions {
             auto_approve: v.get("autoApprove").cloned(),
             reset_conversation: js::truthy(v.get("resetConversation")),
             persist_conversation,
+            override_conversation_id: v
+                .get("overrideConversationId")
+                .and_then(Value::as_str)
+                .map(|s| s.trim().to_string())
+                .filter(|s| !s.is_empty()),
+            keep_session_warm: js::truthy(v.get("keepSessionWarm")),
             direct_chat: js::truthy(v.get("directChat")),
             custom_prompt: if js::truthy(custom) { custom.map(js::to_string) } else { None },
             followup_prompt: js::or_str(v.get("followupPrompt"), ""),
@@ -1070,6 +1082,9 @@ pub fn start_agy_run(state: &Arc<AppState>, task: &mut Value, opts: RunOptions) 
     if !Path::new(&repo_path).is_dir() {
         bail!("Thu muc Repo dich khong ton tai: {repo_path}");
     }
+    if let Some(other_id) = state.has_active_run_on_repo(&repo_path) {
+        bail!("Repo này đang có phiên Antigravity khác đang chạy ({other_id}). Hãy dừng Agent đó trước.");
+    }
 
     let tasks_dir = state.tasks_dir.clone();
 
@@ -1088,7 +1103,26 @@ pub fn start_agy_run(state: &Arc<AppState>, task: &mut Value, opts: RunOptions) 
         task.get("autoApprove").cloned()
     };
     let reset = opts.reset_conversation;
-    let conversation_id: Option<Value> = if reset { Some(Value::Null) } else { task.get("conversationId").cloned() };
+    let conversation_id: Option<Value> = if reset {
+        Some(Value::Null)
+    } else if let Some(ref cid) = opts.override_conversation_id {
+        let trimmed = cid.trim();
+        if trimmed.is_empty() {
+            Some(Value::Null)
+        } else {
+            Some(json!(trimmed))
+        }
+    } else {
+        task.get("conversationId").cloned()
+    };
+
+    let mode_s = js::to_string(&mode);
+    let effective_auto_approve = js::truthy(auto_approve.as_ref()) || mode_s.eq_ignore_ascii_case("auto");
+    let effective_auto_val = if effective_auto_approve {
+        Some(json!(true))
+    } else {
+        auto_approve.clone()
+    };
 
     if opts.persist_conversation {
         obj_mut(task).insert("mode".into(), mode.clone());
@@ -1123,9 +1157,22 @@ pub fn start_agy_run(state: &Arc<AppState>, task: &mut Value, opts: RunOptions) 
     };
     let tdir = util::path_str(&task_dir(&tasks_dir, &task_id)?);
     let extra_dirs = collect_linked_doc_dirs(task, &repo_path, &tdir, &opts.extra_add_dirs);
-    let mode_s = js::to_string(&mode);
 
     let settings = state.current_settings();
+    let eff_model = if js::truthy(model.as_ref()) {
+        model.clone()
+    } else if !settings.default_model.trim().is_empty() {
+        Some(json!(settings.default_model.trim()))
+    } else {
+        None
+    };
+    let eff_effort = if js::truthy(effort.as_ref()) {
+        effort.clone()
+    } else if !settings.default_effort.trim().is_empty() {
+        Some(json!(settings.default_effort.trim()))
+    } else {
+        None
+    };
     let (provider, agent_bin) = util::resolve_active_agent(&settings.agent_provider, &settings.agy_bin)
         .map(|(p, b)| (p, util::path_str(&b)))
         .unwrap_or_else(|| {
@@ -1152,10 +1199,10 @@ pub fn start_agy_run(state: &Arc<AppState>, task: &mut Value, opts: RunOptions) 
             &tdir,
             &extra_dirs,
             &mode_s,
-            model.as_ref(),
-            effort.as_ref(),
+            eff_model.as_ref(),
+            eff_effort.as_ref(),
             conversation_id.as_ref(),
-            auto_approve.as_ref(),
+            effective_auto_val.as_ref(),
             &settings.custom_agent_args,
             &prompt,
         )
@@ -1234,8 +1281,8 @@ pub fn start_agy_run(state: &Arc<AppState>, task: &mut Value, opts: RunOptions) 
             .as_ref()
             .filter(|v| js::truthy(Some(v)))
             .map(js::to_string);
-        let model_opt = model.as_ref().filter(|v| js::truthy(Some(v))).map(js::to_string);
-        let effort_opt = effort.as_ref().filter(|v| js::truthy(Some(v))).map(js::to_string);
+        let model_opt = eff_model.as_ref().filter(|v| js::truthy(Some(v))).map(js::to_string);
+        let effort_opt = eff_effort.as_ref().filter(|v| js::truthy(Some(v))).map(js::to_string);
         let acp_req = crate::acp::AcpTurnRequest {
             state: state.clone(),
             task_id: task_id.clone(),
@@ -1244,9 +1291,11 @@ pub fn start_agy_run(state: &Arc<AppState>, task: &mut Value, opts: RunOptions) 
             mode: mode_s,
             model: model_opt,
             effort: effort_opt,
+            auto_approve: effective_auto_approve,
             reset_conversation: reset,
             saved_conversation_id: saved_cid,
             persist_conversation: opts.persist_conversation,
+            keep_session_warm: opts.keep_session_warm,
             prompt,
             images: opts.images,
             run_record,
@@ -1256,7 +1305,7 @@ pub fn start_agy_run(state: &Arc<AppState>, task: &mut Value, opts: RunOptions) 
         state.acp_manager.dispatch_turn(
             &agent_bin,
             add_dirs,
-            js::truthy(auto_approve.as_ref()),
+            effective_auto_approve,
             settings.agy_sandbox,
             settings.agy_agent.clone(),
             acp_req,
@@ -1406,21 +1455,24 @@ pub fn start_agy_run(state: &Arc<AppState>, task: &mut Value, opts: RunOptions) 
 
 /// Stop (SIGTERM) the active run of a task, if any. Returns whether a run was active.
 pub fn stop_run(state: &AppState, task_id: &str) -> bool {
-    let handle = state.active_runs.lock().ok().and_then(|mut r| r.remove(task_id));
-    match handle {
-        Some(mut h) => {
-            match h.kill_tx.take() {
-                Some(tx) => {
-                    if tx.send(()).is_err() {
-                        kill_term(h.pid);
-                    }
-                }
-                None => kill_term(h.pid),
-            }
-            true
+    let mut guard = match state.active_runs.lock() {
+        Ok(g) => g,
+        Err(_) => return false,
+    };
+    let Some(h) = guard.get_mut(task_id) else {
+        return false;
+    };
+    if let Some(tx) = h.kill_tx.take() {
+        if tx.send(()).is_ok() {
+            // Keep `active_runs` occupied until finalize/cleanup finishes; a second Stop click force-kills.
+            return true;
         }
-        None => false,
     }
+    let pid = h.pid;
+    guard.remove(task_id);
+    drop(guard);
+    kill_term(pid);
+    true
 }
 
 #[cfg(test)]

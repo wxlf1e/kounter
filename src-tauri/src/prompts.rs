@@ -151,17 +151,135 @@ print("\n".join(out))
     Ok(String::from_utf8_lossy(&out.stdout).into_owned())
 }
 
-/// Reads a TLNV source file (`.md` / `.txt` / `.markdown` / `.docx`) as raw Markdown text.
-/// Returns `None` for unsupported extensions or unreadable files.
-pub fn read_tlnv_source(p: &Path) -> Option<String> {
+/// Result of reading a TLNV or API document source file.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum DocReadResult {
+    Text(String),
+    ScannedEmpty,
+    Unreadable,
+}
+
+/// Extracts readable UTF-8 text from a PDF file using macOS built-in PDFKit (capped at 200 pages),
+/// or `pdftotext` on non-macOS platforms.
+pub fn extract_pdf_as_text(path: &Path) -> Result<String> {
+    if !path.is_file() {
+        bail!("Khong tim thay file PDF: {}", path.display());
+    }
+    #[cfg(target_os = "macos")]
+    {
+        const PDF_EXTRACT_JXA: &str = r#"
+ObjC.import("Foundation");
+ObjC.import("PDFKit");
+ObjC.import("stdlib");
+
+function run(argv) {
+  if (!argv || argv.length === 0) { $.exit(1); }
+  const url = $.NSURL.fileURLWithPath($(argv[0]));
+  const doc = $.PDFDocument.alloc.initWithURL(url);
+  if (!doc || doc.isNil()) { $.exit(1); }
+  const count = Math.min(Number(doc.pageCount), 200);
+  const parts = [];
+  for (let i = 0; i < count; i++) {
+    const page = doc.pageAtIndex(i);
+    if (!page || page.isNil()) continue;
+    const raw = page.string;
+    if (!raw || raw.isNil()) continue;
+    const txt = String(ObjC.unwrap(raw) || "").trim();
+    if (txt) {
+      parts.push("--- Trang " + (i + 1) + " ---\n" + txt);
+    }
+  }
+  const out = parts.join("\n\n");
+  if (out.length > 0) {
+    const nsOut = $(out).dataUsingEncoding($.NSUTF8StringEncoding);
+    $.NSFileHandle.fileHandleWithStandardOutput.writeData(nsOut);
+  }
+}
+"#;
+        let mut cmd = std::process::Command::new("osascript");
+        crate::util::no_window(&mut cmd);
+        let out = cmd
+            .args(["-l", "JavaScript", "-e", PDF_EXTRACT_JXA, &path_str(path)])
+            .output()
+            .map_err(|e| anyhow!("Khong chay duoc osascript/PDFKit de doc file .pdf: {e}"))?;
+        if !out.status.success() {
+            bail!(
+                "Khong trich xuat duoc noi dung .pdf ({}): {}",
+                path.display(),
+                String::from_utf8_lossy(&out.stderr).trim()
+            );
+        }
+        return Ok(String::from_utf8_lossy(&out.stdout).into_owned());
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        let mut cmd = std::process::Command::new("pdftotext");
+        crate::util::no_window(&mut cmd);
+        let out = cmd
+            .args([&path_str(path), "-"])
+            .output()
+            .map_err(|e| anyhow!("Khong chay duoc pdftotext de doc file .pdf: {e}"))?;
+        if !out.status.success() {
+            bail!(
+                "Khong trich xuat duoc noi dung .pdf ({}): {}",
+                path.display(),
+                String::from_utf8_lossy(&out.stderr).trim()
+            );
+        }
+        return Ok(String::from_utf8_lossy(&out.stdout).into_owned());
+    }
+}
+
+/// Reads a TLNV or API document source file (`.md` / `.markdown` / `.txt` / `.docx` / `.pdf`,
+/// plus `.json` / `.yaml` / `.yml` when `allow_structured_api` is true).
+/// Distinguishes readable text from scanned/empty documents (`ScannedEmpty`) and errors (`Unreadable`).
+pub fn read_doc_source(p: &Path, allow_structured_api: bool) -> DocReadResult {
+    if !p.is_file() {
+        return DocReadResult::Unreadable;
+    }
     let ext = p
         .extension()
         .map(|e| e.to_string_lossy().to_lowercase())
         .unwrap_or_default();
     match ext.as_str() {
-        "md" | "txt" | "markdown" => std::fs::read(p).ok().map(|b| decode_text_bytes(&b)),
-        "docx" => extract_docx_as_markdown(p).ok(),
-        _ => None,
+        "md" | "txt" | "markdown" => match std::fs::read(p) {
+            Ok(bytes) => DocReadResult::Text(decode_text_bytes(&bytes)),
+            Err(_) => DocReadResult::Unreadable,
+        },
+        "json" | "yaml" | "yml" if allow_structured_api => match std::fs::read(p) {
+            Ok(bytes) => DocReadResult::Text(decode_text_bytes(&bytes)),
+            Err(_) => DocReadResult::Unreadable,
+        },
+        "docx" => match extract_docx_as_markdown(p) {
+            Ok(text) => {
+                if text.trim().is_empty() {
+                    DocReadResult::ScannedEmpty
+                } else {
+                    DocReadResult::Text(text)
+                }
+            }
+            Err(_) => DocReadResult::Unreadable,
+        },
+        "pdf" => match extract_pdf_as_text(p) {
+            Ok(text) => {
+                if text.trim().is_empty() {
+                    DocReadResult::ScannedEmpty
+                } else {
+                    DocReadResult::Text(text)
+                }
+            }
+            Err(_) => DocReadResult::Unreadable,
+        },
+        _ => DocReadResult::Unreadable,
+    }
+}
+
+/// Reads a TLNV source file (`.md` / `.txt` / `.markdown` / `.docx` / `.pdf`) as raw text.
+/// Returns `None` for unsupported, unreadable, or scanned/empty files.
+pub fn read_tlnv_source(p: &Path) -> Option<String> {
+    match read_doc_source(p, false) {
+        DocReadResult::Text(text) => Some(text),
+        DocReadResult::ScannedEmpty | DocReadResult::Unreadable => None,
     }
 }
 
@@ -228,24 +346,24 @@ pub fn compile_tlnv_digest(tasks_dir: &Path, task: &Value) -> Result<PathBuf> {
             ));
             continue;
         }
-        let ext = p
-            .extension()
-            .map(|e| format!(".{}", e.to_string_lossy().to_lowercase()))
-            .unwrap_or_default();
-        let raw_text_opt = if [".md", ".txt", ".markdown"].contains(&ext.as_str()) {
-            let raw_bytes = std::fs::read(p)?;
-            Some(decode_text_bytes(&raw_bytes))
-        } else if ext == ".docx" {
-            extract_docx_as_markdown(p).ok()
-        } else {
-            None
-        };
-        let Some(raw) = raw_text_opt else {
-            sections.push((
-                format!("## File TLNV (non-markdown): {name}\n- Path: {abs}\n"),
-                Vec::new(),
-            ));
-            continue;
+        let raw = match read_doc_source(p, false) {
+            DocReadResult::Text(text) => text,
+            DocReadResult::ScannedEmpty => {
+                sections.push((
+                    format!(
+                        "## File TLNV dang anh/scan (chua co lop text): {name}\n- Path: {abs}\n- Hay doc truc tiep file PDF nay neu can chi tiet.\n"
+                    ),
+                    Vec::new(),
+                ));
+                continue;
+            }
+            DocReadResult::Unreadable => {
+                sections.push((
+                    format!("## File TLNV (non-markdown): {name}\n- Path: {abs}\n"),
+                    Vec::new(),
+                ));
+                continue;
+            }
         };
         let clean = clean_tlnv_markdown(&raw);
         let header = format!("## Nguon TLNV: {name}\n- File goc: {abs}\n\n");
@@ -951,6 +1069,27 @@ fn ensure_repo_context_md(tasks_dir: &Path, task: &Value) -> Option<PathBuf> {
         .filter(|p| p.is_file())
 }
 
+/// Looks up shared screen-level business notes persisted on `task.screenGroupNotes`.
+pub fn lookup_screen_group_note(task: &Value, screen_name: &str) -> String {
+    let trimmed = screen_name.trim();
+    if trimmed.is_empty() {
+        return String::new();
+    }
+    let Some(map) = task.get("screenGroupNotes").and_then(Value::as_object) else {
+        return String::new();
+    };
+    let lower = trimmed.to_lowercase();
+    if let Some(v) = map.get(&lower).or_else(|| map.get(trimmed)) {
+        return js::trim_str(Some(v));
+    }
+    for (k, v) in map {
+        if k.trim().to_lowercase() == lower {
+            return js::trim_str(Some(v));
+        }
+    }
+    String::new()
+}
+
 /// Builds the structured English XML agent prompt while preserving all Vietnamese domain data verbatim.
 pub fn build_agent_prompt(
     tasks_dir: &Path,
@@ -1288,6 +1427,12 @@ pub fn build_agent_prompt(
         )];
         if js::truthy(s.get("routeHint")) {
             lines.push(format!("- route: `{}`", js::tpl(s.get("routeHint"))));
+        }
+        let group_note = lookup_screen_group_note(task, &screen_heading_name);
+        if !group_note.is_empty() {
+            lines.push(format!(
+                "- screen_notes (shared across all frames of this screen): {group_note}"
+            ));
         }
         if js::truthy(s.get("notes")) {
             lines.push(format!("- notes: {}", js::tpl(s.get("notes"))));
@@ -2691,5 +2836,107 @@ mod tests {
         // 5. Data-Driven Component / Modal Variations rule emitted
         assert!(p.contains("Data-Driven Component / Modal Variations:"), "{p}");
         assert!(p.contains("NEVER duplicate the parent screen behind it"), "{p}");
+    }
+
+    #[test]
+    fn read_doc_source_handles_markdown_structured_api_and_corrupt_pdf() {
+        let tmp = tempfile::tempdir().unwrap();
+        let md_path = tmp.path().join("spec.md");
+        std::fs::write(&md_path, "# Nghiep vu\nNoi dung TLNV").unwrap();
+
+        let json_path = tmp.path().join("openapi.json");
+        std::fs::write(&json_path, r#"{"openapi":"3.0.0"}"#).unwrap();
+
+        let bad_pdf_path = tmp.path().join("broken.pdf");
+        std::fs::write(&bad_pdf_path, b"not a valid pdf").unwrap();
+
+        assert_eq!(
+            read_doc_source(&md_path, false),
+            DocReadResult::Text("# Nghiep vu\nNoi dung TLNV".into())
+        );
+        assert_eq!(read_doc_source(&json_path, false), DocReadResult::Unreadable);
+        assert_eq!(
+            read_doc_source(&json_path, true),
+            DocReadResult::Text(r#"{"openapi":"3.0.0"}"#.into())
+        );
+        assert_eq!(read_doc_source(&bad_pdf_path, true), DocReadResult::Unreadable);
+        assert_eq!(
+            read_doc_source(&tmp.path().join("missing.pdf"), true),
+            DocReadResult::Unreadable
+        );
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn extract_pdf_as_text_reads_text_and_detects_blank_pdf() {
+        let tmp = tempfile::tempdir().unwrap();
+        let text_pdf = tmp.path().join("api-spec.pdf");
+        let blank_pdf = tmp.path().join("scanned-empty.pdf");
+
+        let create_pdf = |dest: &Path, text: &str| {
+            let script = r#"
+ObjC.import("Foundation");
+ObjC.import("AppKit");
+function run(argv) {
+  const tv = $.NSTextView.alloc.initWithFrame($.NSMakeRect(0, 0, 400, 200));
+  tv.setString($(argv[1] || ""));
+  const data = tv.dataWithPDFInsideRect($.NSMakeRect(0, 0, 400, 200));
+  data.writeToFileAtomically($(argv[0]), true);
+}
+"#;
+            let out = std::process::Command::new("osascript")
+                .args(["-l", "JavaScript", "-e", script, &path_str(dest), text])
+                .output()
+                .expect("osascript should create test pdf");
+            assert!(
+                out.status.success(),
+                "osascript failed: {}",
+                String::from_utf8_lossy(&out.stderr)
+            );
+        };
+
+        create_pdf(&text_pdf, "GET /v1/packages Danh sach goi cuoc");
+        create_pdf(&blank_pdf, "   ");
+
+        let extracted = extract_pdf_as_text(&text_pdf).expect("should extract PDF text");
+        assert!(extracted.contains("--- Trang 1 ---"), "{extracted}");
+        assert!(extracted.contains("GET /v1/packages"), "{extracted}");
+        assert_eq!(read_doc_source(&blank_pdf, true), DocReadResult::ScannedEmpty);
+    }
+
+    #[test]
+    fn build_agent_prompt_includes_shared_screen_group_notes() {
+        let tmp = tempfile::tempdir().unwrap();
+        let dir = tmp.path();
+        let task_id = "feat-group-note";
+        std::fs::create_dir_all(dir.join(task_id).join("screens").join("scr-main")).unwrap();
+
+        let task = json!({
+            "id": task_id,
+            "title": "Quản lý gói",
+            "repoPath": "/repo",
+            "tlnvFiles": [],
+            "apiFiles": [],
+            "screenGroupNotes": {
+                "quản lý gói": "Chỉ OWNER và ADMIN được xem lịch sử thanh toán"
+            },
+            "screens": [
+                {
+                    "id": "scr-main",
+                    "name": "Màn hình: Quản lý gói",
+                    "screenName": "Quản lý gói",
+                    "frameRole": "screen",
+                    "routeHint": "/oa/packages",
+                    "included": true,
+                    "meta": { "width": 1440, "height": 900 }
+                }
+            ]
+        });
+
+        let p = build_agent_prompt(dir, &task, "", None).unwrap();
+        assert!(
+            p.contains("- screen_notes (shared across all frames of this screen): Chỉ OWNER và ADMIN được xem lịch sử thanh toán"),
+            "{p}"
+        );
     }
 }

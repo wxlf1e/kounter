@@ -326,4 +326,37 @@ describe('handbookToMarkdown', () => {
     assert.ok(md.includes('[Đã chốt]'));
     assert.ok(md.includes('BA chốt timeout 30s và hiện nút Thử lại.'));
   });
+
+  it('happy: searches, flattens, and exports 3-source API/Figma fields, uiDisplayRules, and responseBehaviors', () => {
+    const hb = makeSampleHandbook();
+    hb.apiSources = [{ name: 'payment-api.pdf', absPath: '/docs/payment-api.pdf' }];
+    hb.figmaScreens = ['Frame Thanh Toán V2'];
+    hb.screens[0].figmaScreenNames = ['Frame Thanh Toán V2'];
+    hb.screens[0].uiDisplayRules = ['Ẩn nút Xuất hóa đơn nếu totalAmt === 0'];
+    hb.screens[0].actions[0].phase = 'on_load';
+    hb.screens[0].actions[0].apis[0].fields[0].uiTarget = 'Ô Tổng thanh toán góc phải';
+    hb.screens[0].actions[0].apis[0].responseBehaviors = [
+      {
+        condition: 'BE trả ERR_BALANCE_LOW',
+        uiHandling: 'Hiện banner cảnh báo nạp thêm số dư',
+        status: 'spec_only',
+      },
+    ];
+
+    assert.equal(filterHandbook(hb, 'goc phai').matchedActionIds.has('act-confirm'), true);
+    assert.equal(filterHandbook(hb, 'ERR_BALANCE_LOW').matchedActionIds.has('act-confirm'), true);
+    assert.equal(filterHandbook(hb, 'Xuat hoa don').matchedScreenIds.has('scr-checkout'), true);
+
+    const rows = flattenHandbookApis(hb);
+    assert.equal(rows[0].phase, 'on_load');
+    assert.equal(rows[0].responseBehaviors?.length, 1);
+
+    const md = handbookToMarkdown(hb);
+    assert.ok(md.includes('payment-api.pdf'));
+    assert.ok(md.includes('Frame Thanh Toán V2'));
+    assert.ok(md.includes('Ẩn nút Xuất hóa đơn'));
+    assert.ok(md.includes('[Vào màn]'));
+    assert.ok(md.includes('Ô Tổng thanh toán góc phải'));
+    assert.ok(md.includes('ERR_BALANCE_LOW'));
+  });
 });

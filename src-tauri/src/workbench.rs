@@ -197,6 +197,11 @@ pub fn read_repo_file_with_base(
     let bytes = std::fs::read(&full)?;
     let is_git_repo = repo_root.join(".git").exists();
     let git_status = git_map.get(&norm_rel).cloned();
+    let mtime_ms: Option<u64> = meta
+        .modified()
+        .ok()
+        .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
+        .map(|d| d.as_millis() as u64);
 
     // Reject binary files cleanly (null byte in first 4KB)
     let probe_len = bytes.len().min(4096);
@@ -206,6 +211,7 @@ pub fn read_repo_file_with_base(
             "relPath": norm_rel,
             "binary": true,
             "sizeBytes": bytes.len(),
+            "mtimeMs": mtime_ms,
             "content": "",
             "headContent": Value::Null,
             "gitStatus": git_status,
@@ -231,7 +237,7 @@ pub fn read_repo_file_with_base(
                 let mut cmd = Command::new("git");
                 util::no_window(&mut cmd);
                 match cmd
-                    .args(["show", &spec])
+                    .args(["-c", "core.quotepath=false", "--literal-pathspecs", "show", &spec])
                     .current_dir(repo_root)
                     .env("PATH", util::augmented_path_env())
                     .output()
@@ -248,6 +254,7 @@ pub fn read_repo_file_with_base(
         "relPath": norm_rel,
         "binary": false,
         "sizeBytes": bytes.len(),
+        "mtimeMs": mtime_ms,
         "content": content,
         "headContent": head_content,
         "gitStatus": git_status,
@@ -258,20 +265,45 @@ pub fn read_repo_file_with_base(
 }
 
 pub fn write_repo_file(repo_root: &Path, rel: &str, content: &str) -> Result<Value> {
+    write_repo_file_checked(repo_root, rel, content, None, true)
+}
+
+pub fn write_repo_file_checked(
+    repo_root: &Path,
+    rel: &str,
+    content: &str,
+    expected_mtime_ms: Option<u64>,
+    force: bool,
+) -> Result<Value> {
     let (full, norm_rel) = resolve_repo_rel_path(repo_root, rel)?;
+    if !force {
+        if let Some(exp_ms) = expected_mtime_ms {
+            if let Ok(meta) = std::fs::metadata(&full) {
+                if let Ok(Ok(dur)) = meta.modified().map(|t| t.duration_since(std::time::UNIX_EPOCH)) {
+                    let cur_ms = dur.as_millis() as u64;
+                    if cur_ms != exp_ms {
+                        bail!(
+                            "CONFLICT: File `{norm_rel}` đã bị thay đổi bên ngoài (Agent/IDE). Hãy tải lại hoặc xác nhận Ghi đè."
+                        );
+                    }
+                }
+            }
+        }
+    }
     if let Some(parent) = full.parent() {
         std::fs::create_dir_all(parent)?;
     }
-    let tmp = full.with_file_name(format!(
-        ".{}.kounter.tmp",
-        full.file_name().map(|s| s.to_string_lossy()).unwrap_or_default()
-    ));
-    std::fs::write(&tmp, content.as_bytes())?;
-    std::fs::rename(&tmp, &full)?;
+    util::atomic_write_bytes(&full, content.as_bytes())?;
+    let next_mtime_ms: Option<u64> = std::fs::metadata(&full)
+        .ok()
+        .and_then(|m| m.modified().ok())
+        .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
+        .map(|d| d.as_millis() as u64);
     Ok(json!({
         "ok": true,
         "relPath": norm_rel,
         "sizeBytes": content.len(),
+        "mtimeMs": next_mtime_ms,
         "lineCount": content.lines().count().max(1),
     }))
 }
@@ -283,7 +315,7 @@ pub fn revert_repo_file(repo_root: &Path, rel: &str) -> Result<Value> {
     let mut check_cmd = Command::new("git");
     util::no_window(&mut check_cmd);
     let tracked = check_cmd
-        .args(["ls-files", "--error-unmatch", "--", &norm_rel])
+        .args(["-c", "core.quotepath=false", "--literal-pathspecs", "ls-files", "--error-unmatch", "--", &norm_rel])
         .current_dir(repo_root)
         .env("PATH", util::augmented_path_env())
         .output()
@@ -294,7 +326,7 @@ pub fn revert_repo_file(repo_root: &Path, rel: &str) -> Result<Value> {
         let mut unstage = Command::new("git");
         util::no_window(&mut unstage);
         let _ = unstage
-            .args(["reset", "HEAD", "--", &norm_rel])
+            .args(["-c", "core.quotepath=false", "--literal-pathspecs", "reset", "HEAD", "--", &norm_rel])
             .current_dir(repo_root)
             .env("PATH", util::augmented_path_env())
             .output();
@@ -302,7 +334,7 @@ pub fn revert_repo_file(repo_root: &Path, rel: &str) -> Result<Value> {
         let mut checkout = Command::new("git");
         util::no_window(&mut checkout);
         let out = checkout
-            .args(["checkout", "HEAD", "--", &norm_rel])
+            .args(["-c", "core.quotepath=false", "--literal-pathspecs", "checkout", "HEAD", "--", &norm_rel])
             .current_dir(repo_root)
             .env("PATH", util::augmented_path_env())
             .output()?;
@@ -347,7 +379,7 @@ pub fn git_quick_commit(repo_root: &Path, paths: &[String], message: &str) -> Re
     let mut add_cmd = Command::new("git");
     util::no_window(&mut add_cmd);
     let add_out = add_cmd
-        .args(["add", "-A", "--"])
+        .args(["-c", "core.quotepath=false", "--literal-pathspecs", "add", "-A", "--"])
         .args(&clean_paths)
         .current_dir(repo_root)
         .env("PATH", util::augmented_path_env())
@@ -363,7 +395,7 @@ pub fn git_quick_commit(repo_root: &Path, paths: &[String], message: &str) -> Re
     let mut commit_cmd = Command::new("git");
     util::no_window(&mut commit_cmd);
     let commit_out = commit_cmd
-        .args(["commit", "--only", "-m", msg, "--"])
+        .args(["-c", "core.quotepath=false", "--literal-pathspecs", "commit", "--only", "-m", msg, "--"])
         .args(&clean_paths)
         .current_dir(repo_root)
         .env("PATH", util::augmented_path_env())
@@ -636,6 +668,9 @@ impl TerminalManager {
         if let Some(s) = removed {
             s.alive.store(false, std::sync::atomic::Ordering::Relaxed);
             if let Ok(mut c) = s.child.lock() {
+                if let Some(pid) = c.process_id() {
+                    terminate_pty_process_group(pid);
+                }
                 let _ = c.kill();
             }
             return true;
@@ -648,10 +683,28 @@ impl TerminalManager {
             for (_, s) in map.drain() {
                 s.alive.store(false, std::sync::atomic::Ordering::Relaxed);
                 if let Ok(mut c) = s.child.lock() {
+                    if let Some(pid) = c.process_id() {
+                        terminate_pty_process_group(pid);
+                    }
                     let _ = c.kill();
                 }
             }
         }
+    }
+}
+
+fn terminate_pty_process_group(pid: u32) {
+    #[cfg(unix)]
+    {
+        let pgid = format!("-{pid}");
+        let _ = std::process::Command::new("kill").args(["-TERM", &pgid]).status();
+        let _ = std::process::Command::new("kill").args(["-TERM", &pid.to_string()]).status();
+    }
+    #[cfg(windows)]
+    {
+        let mut cmd = std::process::Command::new("taskkill");
+        util::no_window(&mut cmd);
+        let _ = cmd.args(["/PID", &pid.to_string(), "/T", "/F"]).status();
     }
 }
 

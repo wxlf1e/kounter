@@ -205,11 +205,8 @@ fn read_manifest(tdir: &Path) -> TlgpManifest {
 
 fn write_manifest(tdir: &Path, manifest: &TlgpManifest) -> Result<()> {
     let p = manifest_path(tdir);
-    if let Some(parent) = p.parent() {
-        std::fs::create_dir_all(parent)?;
-    }
-    std::fs::write(&p, serde_json::to_string_pretty(manifest)?)?;
-    Ok(())
+    let body = serde_json::to_string_pretty(manifest)?;
+    crate::util::atomic_write_bytes(&p, body.as_bytes())
 }
 
 #[derive(Debug, Clone)]
@@ -912,7 +909,8 @@ pub fn save_workspace_only(
 ) -> Result<Value> {
     let src = resolve_screen_and_image(tasks_dir, task, screen_id_opt, custom_image_opt)?;
     let ws_path = src.export_dir.join("workspace.json");
-    std::fs::write(&ws_path, serde_json::to_string_pretty(workspace)?)?;
+    let body = serde_json::to_string_pretty(workspace)?;
+    crate::util::atomic_write_bytes(&ws_path, body.as_bytes())?;
     let items = list_media_items(tasks_dir, task)?;
     Ok(json!({
         "ok": true,
@@ -1360,7 +1358,7 @@ fn workspace_newer_than_spec(export_dir: &Path) -> bool {
     let Ok(sm) = std::fs::metadata(&sp).and_then(|m| m.modified()) else {
         return true;
     };
-    wm > sm
+    wm >= sm
 }
 
 /// Automatically populates initial bounding boxes from Figma `design-ir.json`
@@ -1408,7 +1406,15 @@ pub fn prepare_specs_for_export(
     } else {
         let all_items = list_media_items(tasks_dir, task)?;
         let annotated: Vec<ResolvedSource> = if has_auto && capture_mode != "figma" {
-            all_items.into_iter().filter(|it| it.kind == "auto" && it.root_box_count > 0).collect()
+            all_items
+                .into_iter()
+                .filter(|it| (it.kind == "auto" || it.kind == "custom") && it.root_box_count > 0)
+                .collect()
+        } else if capture_mode == "figma" {
+            all_items
+                .into_iter()
+                .filter(|it| it.kind != "auto" && it.root_box_count > 0)
+                .collect()
         } else {
             all_items.into_iter().filter(|it| it.root_box_count > 0).collect()
         };
@@ -1429,15 +1435,31 @@ pub fn prepare_specs_for_export(
     let mut active_spec = Value::Null;
     let mut last_spec = Value::Null;
     for src in &targets {
+        let opts_ref = if targets.len() == 1 { options } else { &non_ws_opts };
+        let has_ws_override = opts_ref.get("workspace").filter(|v| v.is_object()).is_some();
         let sp = src.export_dir.join("spec.json");
-        if workspace_newer_than_spec(&src.export_dir) {
-            export_single_source(src, &non_ws_opts)?;
+        if has_ws_override || !sp.exists() || src.kind != "auto" || workspace_newer_than_spec(&src.export_dir) {
+            export_single_source(src, opts_ref)?;
         }
         let spec_val = if auto_fill {
             auto_fill_spec_file(&sp, &src.screen_name, options)?
         } else {
             serde_json::from_str(&std::fs::read_to_string(&sp)?)?
         };
+        let root_has_children = spec_val
+            .get("nodes")
+            .and_then(Value::as_array)
+            .and_then(|arr| arr.iter().find(|n| n.get("id").and_then(Value::as_str) == Some("root")))
+            .and_then(|r| r.get("childrenIds"))
+            .and_then(Value::as_array)
+            .map(|a| !a.is_empty())
+            .unwrap_or(false);
+        if !root_has_children {
+            bail!(
+                "Ảnh \"{}\" chưa có khung thành phần nào. Hãy khoanh ít nhất 1 khung trước khi đẩy Google Docs.",
+                src.screen_name
+            );
+        }
         if !screen_id_opt.is_empty() && (src.item_id == screen_id_opt || src.screen_id == screen_id_opt) {
             active_spec = spec_val.clone();
         }
@@ -1486,7 +1508,15 @@ pub fn compile_docx_direct(
     } else {
         let all_items = list_media_items(tasks_dir, task)?;
         let annotated: Vec<ResolvedSource> = if has_auto && capture_mode != "figma" {
-            all_items.into_iter().filter(|it| it.kind == "auto" && it.root_box_count > 0).collect()
+            all_items
+                .into_iter()
+                .filter(|it| (it.kind == "auto" || it.kind == "custom") && it.root_box_count > 0)
+                .collect()
+        } else if capture_mode == "figma" {
+            all_items
+                .into_iter()
+                .filter(|it| it.kind != "auto" && it.root_box_count > 0)
+                .collect()
         } else {
             all_items.into_iter().filter(|it| it.root_box_count > 0).collect()
         };

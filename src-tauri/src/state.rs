@@ -9,8 +9,12 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use tokio::sync::broadcast;
 
+fn default_true() -> bool {
+    true
+}
+
 /// Persisted per-user settings stored in `~/Library/Application Support/figma-agy-studio/settings.json`.
-#[derive(Debug, Clone, Serialize, Deserialize, Default)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct AppSettings {
     #[serde(default)]
@@ -35,6 +39,33 @@ pub struct AppSettings {
     /// Optional custom agent name passed via `--agent <name>` to `agy acp` / `agy`.
     #[serde(default)]
     pub agy_agent: String,
+    /// Global default tool execution policy for new Features (`true` = Always Proceed).
+    #[serde(default = "default_true")]
+    pub default_auto_approve: bool,
+    /// Optional global default model slug/id used when a Feature does not override `task.model`.
+    #[serde(default)]
+    pub default_model: String,
+    /// Optional global default effort (`low`, `medium`, `high`, `xhigh`, `max`).
+    #[serde(default)]
+    pub default_effort: String,
+}
+
+impl Default for AppSettings {
+    fn default() -> Self {
+        Self {
+            default_repo_path: String::new(),
+            python_bin: String::new(),
+            agy_bin: String::new(),
+            agent_provider: String::new(),
+            custom_agent_args: String::new(),
+            agy_transport: String::new(),
+            agy_sandbox: false,
+            agy_agent: String::new(),
+            default_auto_approve: true,
+            default_model: String::new(),
+            default_effort: String::new(),
+        }
+    }
 }
 
 impl AppSettings {
@@ -46,13 +77,8 @@ impl AppSettings {
     }
 
     pub fn save(&self, path: &Path) -> anyhow::Result<()> {
-        if let Some(parent) = path.parent() {
-            std::fs::create_dir_all(parent)?;
-        }
-        let tmp = path.with_extension("json.tmp");
-        std::fs::write(&tmp, serde_json::to_string_pretty(self)?)?;
-        std::fs::rename(&tmp, path)?;
-        Ok(())
+        let body = serde_json::to_string_pretty(self)?;
+        crate::util::atomic_write_bytes(path, body.as_bytes())
     }
 }
 
@@ -103,6 +129,10 @@ pub struct AppState {
     pub watched_repos: Mutex<HashMap<String, String>>,
     /// Striped per-task locks so slow operations on Task A never stall Task B.
     pub task_locks: Mutex<HashMap<String, Arc<tokio::sync::Mutex<()>>>>,
+    /// Striped per-task locks for TLGP export/history serialization without blocking `task_locks`.
+    pub tlgp_locks: Mutex<HashMap<String, Arc<tokio::sync::Mutex<()>>>>,
+    /// Last known `(head_ref, head_sha)` per normalized repo path to deduplicate `branch-switched`.
+    pub last_head_refs: Mutex<HashMap<String, (String, String)>>,
     /// Global lock reserved for multi-task mutations (create/delete-all/figma-bundle).
     pub task_lock: tokio::sync::Mutex<()>,
 }
@@ -136,6 +166,8 @@ impl AppState {
             task_repo_cache: RwLock::new(HashMap::new()),
             watched_repos: Mutex::new(HashMap::new()),
             task_locks: Mutex::new(HashMap::new()),
+            tlgp_locks: Mutex::new(HashMap::new()),
+            last_head_refs: Mutex::new(HashMap::new()),
             task_lock: tokio::sync::Mutex::new(()),
         }
     }
@@ -143,6 +175,17 @@ impl AppState {
     /// Returns a per-task async mutex so operations on distinct tasks execute concurrently.
     pub fn task_lock_for(&self, task_id: &str) -> Arc<tokio::sync::Mutex<()>> {
         if let Ok(mut map) = self.task_locks.lock() {
+            return map
+                .entry(task_id.to_string())
+                .or_insert_with(|| Arc::new(tokio::sync::Mutex::new(())))
+                .clone();
+        }
+        Arc::new(tokio::sync::Mutex::new(()))
+    }
+
+    /// Returns a per-task async mutex for TLGP export/push/history writes.
+    pub fn tlgp_lock_for(&self, task_id: &str) -> Arc<tokio::sync::Mutex<()>> {
+        if let Ok(mut map) = self.tlgp_locks.lock() {
             return map
                 .entry(task_id.to_string())
                 .or_insert_with(|| Arc::new(tokio::sync::Mutex::new(())))
@@ -162,6 +205,9 @@ impl AppState {
         }
         if let Ok(mut lmap) = self.task_locks.lock() {
             lmap.remove(task_id);
+        }
+        if let Ok(mut tmap) = self.tlgp_locks.lock() {
+            tmap.remove(task_id);
         }
     }
 
@@ -208,6 +254,69 @@ impl AppState {
                     map.remove(task_id);
                 }
             }
+        }
+    }
+
+    /// Returns an active running `task_id` on the same repository (if any).
+    pub fn has_active_run_on_repo(&self, repo_path: &str) -> Option<String> {
+        let target = crate::util::path_str(&crate::util::resolve_abs(repo_path));
+        if target.is_empty() {
+            return None;
+        }
+        let running_ids: Vec<String> = self
+            .active_runs
+            .lock()
+            .map(|m| m.keys().cloned().collect())
+            .unwrap_or_default();
+        for tid in running_ids {
+            if let Ok(Some(rp)) = self.resolve_task_repo_fast(&tid) {
+                if !rp.is_empty() && crate::util::path_str(&crate::util::resolve_abs(&rp)) == target {
+                    return Some(tid);
+                }
+            }
+        }
+        None
+    }
+
+    /// Returns task IDs currently executing an Agent run.
+    pub fn active_run_task_ids(&self) -> Vec<String> {
+        self.active_runs
+            .lock()
+            .map(|m| m.keys().cloned().collect())
+            .unwrap_or_default()
+    }
+
+    /// Records the known Git branch for `repo_path` so UI branch switches don't emit duplicate `branch-switched` events.
+    pub fn set_last_head_ref(&self, repo_path: &str, branch: &str) {
+        let key = crate::util::path_str(&crate::util::resolve_abs(repo_path));
+        let clean = branch.trim();
+        if key.is_empty() || clean.is_empty() {
+            return;
+        }
+        if let Ok(mut map) = self.last_head_refs.lock() {
+            map.insert(key, (clean.to_string(), String::new()));
+        }
+    }
+
+    /// Compares `cur_branch` against recorded branch for `repo_path`, updating it and returning `Some(prev_branch)` on change.
+    pub fn check_and_update_head_ref(&self, repo_path: &str, cur_branch: &str) -> Option<String> {
+        let key = crate::util::path_str(&crate::util::resolve_abs(repo_path));
+        let clean = cur_branch.trim();
+        if key.is_empty() || clean.is_empty() {
+            return None;
+        }
+        let mut map = self.last_head_refs.lock().ok()?;
+        match map.get(&key) {
+            Some((prev, _)) if prev != clean => {
+                let prev_owned = prev.clone();
+                map.insert(key, (clean.to_string(), String::new()));
+                Some(prev_owned)
+            }
+            None => {
+                map.insert(key, (clean.to_string(), String::new()));
+                None
+            }
+            _ => None,
         }
     }
 
@@ -342,5 +451,19 @@ impl AppState {
                 }
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn legacy_settings_json_defaults_auto_approve_to_true() {
+        let legacy: AppSettings = serde_json::from_str("{}").unwrap();
+        assert!(legacy.default_auto_approve);
+        assert!(AppSettings::default().default_auto_approve);
+        assert_eq!(legacy.default_model, "");
+        assert_eq!(legacy.default_effort, "");
     }
 }

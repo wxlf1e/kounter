@@ -9,16 +9,24 @@ function normalizeText(s: string): string {
 }
 
 export type HandbookFieldDirection = 'request' | 'response' | 'both';
+export type HandbookActionPhase = 'on_load' | 'user_action' | 'background';
+export type HandbookBehaviorStatus = 'spec_only' | 'ok' | 'missing' | 'mismatch';
 export type HandbookEdgeStatus = 'tlnv_only' | 'ok' | 'missing' | 'mismatch';
 export type HandbookGapSeverity = 'high' | 'medium';
 export type HandbookGapCategory =
   | 'missing_case'
+  | 'missing_rule'
   | 'ambiguous'
   | 'conflict'
   | 'api_mismatch'
   | 'code_deviation'
   | (string & {});
-export type HandbookGapSource = 'tlnv' | 'code_diff';
+export type HandbookGapSource =
+  | 'tlnv'
+  | 'api_vs_tlnv'
+  | 'figma_vs_tlnv'
+  | 'api_vs_figma'
+  | 'code_diff';
 
 export interface HandbookSource {
   name: string;
@@ -29,7 +37,15 @@ export interface HandbookFieldMapping {
   uiLabel: string;
   apiField: string;
   direction: HandbookFieldDirection;
+  uiTarget?: string;
   note: string;
+}
+
+export interface HandbookResponseBehavior {
+  condition: string;
+  uiHandling: string;
+  status: HandbookBehaviorStatus;
+  actualInCode?: string | null;
 }
 
 export interface HandbookActionApi {
@@ -38,6 +54,7 @@ export interface HandbookActionApi {
   purpose: string;
   codeRef?: string | null;
   fields: HandbookFieldMapping[];
+  responseBehaviors?: HandbookResponseBehavior[];
 }
 
 export interface HandbookEdgeCase {
@@ -58,6 +75,7 @@ export interface HandbookDeviation {
 export interface HandbookAction {
   id: string;
   name: string;
+  phase?: HandbookActionPhase;
   trigger: string;
   codeRef?: string | null;
   rules: string[];
@@ -72,6 +90,8 @@ export interface HandbookScreen {
   summary: string;
   route?: string | null;
   componentFile?: string | null;
+  figmaScreenNames?: string[];
+  uiDisplayRules?: string[];
   actions: HandbookAction[];
 }
 
@@ -94,6 +114,8 @@ export interface BusinessHandbook {
   featureName: string;
   summary: string;
   tlnvSources: HandbookSource[];
+  apiSources?: HandbookSource[];
+  figmaScreens?: string[];
   featureScope: string;
   summarizedAt?: string | null;
   mappedAt?: string | null;
@@ -103,13 +125,34 @@ export interface BusinessHandbook {
   gaps: HandbookGap[];
 }
 
+export interface HandbookFigmaScreenInfo {
+  id: string;
+  name: string;
+  frameRole?: string;
+  parentScreenId?: string | null;
+  stateOfScreenId?: string | null;
+  stateLabel?: string;
+  included?: boolean;
+  routeHint?: string;
+  displayCondition?: string;
+  notes?: string;
+  hasReferencePng?: boolean;
+  hasDesignSummary?: boolean;
+}
+
 export interface BizflowHandbookResponse {
   ok: boolean;
   exists: boolean;
   handbook: BusinessHandbook | null;
   tlnvFiles: DocFile[];
+  apiFiles?: DocFile[];
+  apiNote?: string;
+  figmaScreens?: HandbookFigmaScreenInfo[];
   featureDirs: string[];
   defaultScope: string;
+  isStale?: boolean;
+  staleReasons?: string[];
+  lastParseError?: string;
 }
 
 export interface HandbookApiLookupRow {
@@ -117,11 +160,13 @@ export interface HandbookApiLookupRow {
   screenName: string;
   actionId: string;
   actionName: string;
+  phase?: HandbookActionPhase;
   method: string;
   endpoint: string;
   purpose: string;
   codeRef: string;
   fields: HandbookFieldMapping[];
+  responseBehaviors?: HandbookResponseBehavior[];
   errorCases: HandbookEdgeCase[];
 }
 
@@ -140,16 +185,28 @@ function matchesTokens(haystack: string, tokens: string[]): boolean {
 }
 
 function buildScreenSearchText(screen: HandbookScreen): string {
-  return [screen.name, screen.summary, screen.route ?? ''].filter(Boolean).join(' ');
+  return [
+    screen.name,
+    screen.summary,
+    screen.route ?? '',
+    ...(screen.figmaScreenNames ?? []),
+    ...(screen.uiDisplayRules ?? []),
+  ]
+    .filter(Boolean)
+    .join(' ');
 }
 
 function buildActionSearchText(action: HandbookAction): string {
-  const parts: string[] = [action.name, action.trigger, ...(action.rules ?? [])];
+  const phaseLabel = action.phase === 'on_load' ? 'vao man on_load' : '';
+  const parts: string[] = [action.name, phaseLabel, action.trigger, ...(action.rules ?? [])];
 
   for (const api of action.apis ?? []) {
     parts.push(api.method, api.endpoint, api.purpose);
     for (const field of api.fields ?? []) {
-      parts.push(field.uiLabel, field.apiField, field.note);
+      parts.push(field.uiLabel, field.apiField, field.uiTarget ?? '', field.note);
+    }
+    for (const rb of api.responseBehaviors ?? []) {
+      parts.push(rb.condition, rb.uiHandling, rb.actualInCode ?? '');
     }
   }
 
@@ -264,11 +321,13 @@ export function flattenHandbookApis(handbook: BusinessHandbook): HandbookApiLook
           screenName: screen.name,
           actionId: action.id,
           actionName: action.name,
+          phase: action.phase,
           method,
           endpoint,
           purpose: api.purpose ?? '',
           codeRef,
           fields: [...(api.fields ?? [])],
+          responseBehaviors: [...(api.responseBehaviors ?? [])],
           errorCases: [...(action.edgeCases ?? [])],
         });
       }
@@ -338,6 +397,15 @@ export function handbookToMarkdown(handbook: BusinessHandbook): string {
       metaLines.push(`- **Tài liệu TLNV:** ${sourceNames}`);
     }
   }
+  if ((handbook.apiSources ?? []).length > 0) {
+    const apiNames = (handbook.apiSources ?? []).map((s) => s.name).filter(Boolean).join(', ');
+    if (apiNames) {
+      metaLines.push(`- **Tài liệu API:** ${apiNames}`);
+    }
+  }
+  if ((handbook.figmaScreens ?? []).length > 0) {
+    metaLines.push(`- **Màn hình Figma:** ${(handbook.figmaScreens ?? []).join(', ')}`);
+  }
   if (metaLines.length > 0) {
     lines.push('', ...metaLines);
   }
@@ -353,12 +421,22 @@ export function handbookToMarkdown(handbook: BusinessHandbook): string {
       if (screen.summary?.trim()) {
         lines.push('', screen.summary.trim());
       }
+      if ((screen.figmaScreenNames ?? []).length > 0) {
+        lines.push('', `- **Frame Figma:** ${(screen.figmaScreenNames ?? []).join(', ')}`);
+      }
       if (screen.componentFile?.trim()) {
         lines.push('', `- **Component:** \`${screen.componentFile.trim()}\``);
       }
+      if ((screen.uiDisplayRules ?? []).length > 0) {
+        lines.push('', '**Logic hiển thị UI:**');
+        for (const uiRule of screen.uiDisplayRules ?? []) {
+          lines.push(`- ${uiRule}`);
+        }
+      }
 
       for (const action of screen.actions ?? []) {
-        lines.push('', `#### ${action.name || action.id}`);
+        const phaseBadge = action.phase === 'on_load' ? '[Vào màn] ' : '';
+        lines.push('', `#### ${phaseBadge}${action.name || action.id}`);
         if (action.trigger?.trim()) {
           lines.push(`- **Kích hoạt:** ${action.trigger.trim()}`);
         }
@@ -384,11 +462,25 @@ export function handbookToMarkdown(handbook: BusinessHandbook): string {
 
             if ((api.fields ?? []).length > 0) {
               lines.push('');
-              lines.push('| Nhãn UI | Trường API | Chiều | Ghi chú |');
-              lines.push('| --- | --- | --- | --- |');
+              lines.push('| Nhãn UI | Trường API | Chiều | Vùng UI | Ghi chú |');
+              lines.push('| --- | --- | --- | --- | --- |');
               for (const field of api.fields) {
                 lines.push(
-                  `| ${escapeMdCell(field.uiLabel)} | \`${escapeMdCell(field.apiField)}\` | ${escapeMdCell(field.direction)} | ${escapeMdCell(field.note)} |`,
+                  `| ${escapeMdCell(field.uiLabel)} | \`${escapeMdCell(field.apiField)}\` | ${escapeMdCell(field.direction)} | ${escapeMdCell(field.uiTarget ?? '')} | ${escapeMdCell(field.note)} |`,
+                );
+              }
+              lines.push('');
+            }
+
+            if ((api.responseBehaviors ?? []).length > 0) {
+              lines.push('', '| BE trả về | UI xử lý | Trạng thái |');
+              lines.push('| --- | --- | --- |');
+              for (const rb of api.responseBehaviors ?? []) {
+                const statusInfo = rb.actualInCode?.trim()
+                  ? `${rb.status} (${rb.actualInCode.trim()})`
+                  : rb.status;
+                lines.push(
+                  `| ${escapeMdCell(rb.condition)} | ${escapeMdCell(rb.uiHandling)} | ${escapeMdCell(statusInfo)} |`,
                 );
               }
               lines.push('');

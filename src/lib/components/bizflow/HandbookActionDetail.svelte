@@ -3,6 +3,7 @@
   import {
     parseCodeRefLocation,
     type HandbookAction,
+    type HandbookBehaviorStatus,
     type HandbookEdgeStatus,
     type HandbookFieldDirection,
     type HandbookGapSeverity,
@@ -26,6 +27,8 @@
   const apis = $derived(action.apis ?? []);
   const edgeCases = $derived(action.edgeCases ?? []);
   const codeDeviations = $derived(action.codeDeviations ?? []);
+  const figmaScreenNames = $derived(screen.figmaScreenNames ?? []);
+  const uiDisplayRules = $derived(screen.uiDisplayRules ?? []);
   const actionLocation = $derived(parseCodeRefLocation(action.codeRef));
 
   function methodBadgeClass(method: string): string {
@@ -61,6 +64,22 @@
 
   function edgeStatusTone(status: HandbookEdgeStatus | string): Tone {
     if (status === 'tlnv_only') return 'info';
+    if (status === 'ok') return 'success';
+    if (status === 'missing') return 'warning';
+    if (status === 'mismatch') return 'danger';
+    return 'neutral';
+  }
+
+  function behaviorStatusLabel(status: HandbookBehaviorStatus | string): string {
+    if (status === 'spec_only') return 'Theo Spec';
+    if (status === 'ok') return 'Khớp Code';
+    if (status === 'missing') return 'Chưa thấy xử lý';
+    if (status === 'mismatch') return 'Lệch Code';
+    return status || 'Khác';
+  }
+
+  function behaviorStatusTone(status: HandbookBehaviorStatus | string): Tone {
+    if (status === 'spec_only') return 'info';
     if (status === 'ok') return 'success';
     if (status === 'missing') return 'warning';
     if (status === 'mismatch') return 'danger';
@@ -124,6 +143,11 @@
           <span class="font-medium text-fg">{screen.name}</span>
           <span aria-hidden="true">·</span>
           <span class="font-semibold text-fg-strong">{action.name}</span>
+          {#if action.phase === 'on_load'}
+            <Badge tone="accent">Vào màn</Badge>
+          {:else if action.phase === 'background'}
+            <Badge tone="neutral">Chạy nền</Badge>
+          {/if}
         </div>
 
         {#if action.trigger?.trim()}
@@ -161,6 +185,29 @@
     {/if}
   </div>
 
+  <!-- Figma & Logic hiển thị UI của màn hình (nếu có) -->
+  {#if figmaScreenNames.length > 0 || uiDisplayRules.length > 0}
+    <section class="flex flex-col gap-2 rounded-[6px] border border-line bg-surface p-3">
+      <div class="flex flex-wrap items-center justify-between gap-2">
+        <h3 class="text-[12px] font-semibold text-fg-strong">Figma &amp; Logic hiển thị UI</h3>
+        {#if figmaScreenNames.length > 0}
+          <div class="flex flex-wrap items-center gap-1">
+            {#each figmaScreenNames as frameName, fIdx (`figma-${fIdx}-${frameName}`)}
+              <Badge tone="info">{frameName}</Badge>
+            {/each}
+          </div>
+        {/if}
+      </div>
+      {#if uiDisplayRules.length > 0}
+        <ul class="list-disc space-y-1 pl-4 text-[11.5px] leading-relaxed text-fg">
+          {#each uiDisplayRules as uiRule, uIdx (`uirule-${uIdx}`)}
+            <li>{uiRule}</li>
+          {/each}
+        </ul>
+      {/if}
+    </section>
+  {/if}
+
   <!-- 1. Nghiệp vụ & Điều kiện -->
   <section class="flex flex-col gap-2 rounded-[6px] border border-line bg-surface p-3">
     <h3 class="text-[12px] font-semibold text-fg-strong">1. Nghiệp vụ &amp; Điều kiện</h3>
@@ -185,7 +232,7 @@
         <Info size={13} class="mt-0.5 shrink-0 text-muted" aria-hidden="true" />
         <span>
           {#if !hasCodeMap}
-            Chạy <strong class="font-medium text-fg-strong">Ghép Code &amp; API</strong> để đối chiếu API &amp; trường thật từ code FE.
+            Gắn thêm tài liệu API (`.md`/`.pdf`) rồi bấm <strong class="font-medium text-fg-strong">Tổng hợp TLNV + API</strong>, hoặc chạy <strong class="font-medium text-fg-strong">Ghép Code &amp; API</strong> để đối chiếu trường thật từ code FE.
           {:else}
             Thao tác này không gọi API (xử lý trực tiếp trên giao diện hoặc điều hướng tại chỗ).
           {/if}
@@ -196,6 +243,8 @@
         {#each apis as api, apiIdx (`api-${apiIdx}-${api.method}-${api.endpoint}`)}
           {@const apiLoc = parseCodeRefLocation(api.codeRef)}
           {@const fields = api.fields ?? []}
+          {@const behaviors = api.responseBehaviors ?? []}
+          {@const hasUiTarget = fields.some((f) => Boolean(f.uiTarget?.trim()))}
           <div class="flex flex-col gap-2 rounded-[5px] border border-line bg-bg p-2.5">
             <div class="flex flex-wrap items-center justify-between gap-2">
               <div class="flex min-w-0 flex-wrap items-center gap-2">
@@ -240,6 +289,9 @@
                       <th class="border-b border-line px-2.5 py-1.5">Trên UI</th>
                       <th class="border-b border-line px-2.5 py-1.5">Trường API</th>
                       <th class="border-b border-line px-2.5 py-1.5 whitespace-nowrap">Chiều</th>
+                      {#if hasUiTarget}
+                        <th class="border-b border-line px-2.5 py-1.5">Vùng UI / Hiển thị</th>
+                      {/if}
                       <th class="border-b border-line px-2.5 py-1.5">Ghi chú</th>
                     </tr>
                   </thead>
@@ -253,7 +305,43 @@
                             {directionLabel(field.direction)}
                           </Badge>
                         </td>
+                        {#if hasUiTarget}
+                          <td class="px-2.5 py-1.5 text-fg">{field.uiTarget?.trim() || '—'}</td>
+                        {/if}
                         <td class="px-2.5 py-1.5 text-muted">{field.note?.trim() || '—'}</td>
+                      </tr>
+                    {/each}
+                  </tbody>
+                </table>
+              </div>
+            {/if}
+
+            {#if behaviors.length > 0}
+              <div class="overflow-x-auto rounded-[5px] border border-line">
+                <div class="border-b border-line bg-surface px-2.5 py-1 text-[10.5px] font-medium text-fg-strong">
+                  Xử lý theo phản hồi BE ({behaviors.length})
+                </div>
+                <table class="w-full border-collapse text-left text-[11px]">
+                  <thead class="bg-surface/60 text-[10px] font-medium text-muted">
+                    <tr>
+                      <th class="border-b border-line px-2.5 py-1">BE trả về</th>
+                      <th class="border-b border-line px-2.5 py-1">UI xử lý</th>
+                      <th class="border-b border-line px-2.5 py-1 whitespace-nowrap">Đối chiếu</th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {#each behaviors as rb, bIdx (`rb-${bIdx}`)}
+                      <tr class="border-t border-line/70 align-top first:border-t-0">
+                        <td class="px-2.5 py-1.5 font-medium text-fg-strong">{rb.condition || '—'}</td>
+                        <td class="px-2.5 py-1.5 text-fg">
+                          <span>{rb.uiHandling || '—'}</span>
+                          {#if rb.actualInCode?.trim()}
+                            <p class="mt-0.5 text-[10.5px] text-muted">Code: {rb.actualInCode.trim()}</p>
+                          {/if}
+                        </td>
+                        <td class="px-2.5 py-1.5 whitespace-nowrap">
+                          <Badge tone={behaviorStatusTone(rb.status)}>{behaviorStatusLabel(rb.status)}</Badge>
+                        </td>
                       </tr>
                     {/each}
                   </tbody>

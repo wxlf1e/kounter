@@ -143,5 +143,3 @@ export function chooseBrowserFiles(accept = '', multiple = true): Promise<File[]
     input.click();
   });
 }
-
-export const JSON_ACCEPT = '.json,application/json';

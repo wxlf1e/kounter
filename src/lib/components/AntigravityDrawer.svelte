@@ -397,10 +397,24 @@
 
   function resizeComposer(): void {
     if (!textareaEl) return;
+    const minH = 38;
+    const maxH = 192;
     textareaEl.style.height = 'auto';
-    const nextH = Math.min(192, Math.max(40, textareaEl.scrollHeight));
+    const sh = textareaEl.scrollHeight;
+    const nextH = Math.min(maxH, Math.max(minH, sh));
     textareaEl.style.height = `${nextH}px`;
+    textareaEl.style.overflowY = sh > maxH ? 'auto' : 'hidden';
   }
+
+  $effect(() => {
+    const el = textareaEl;
+    if (!el) return;
+    resizeComposer();
+    if (typeof ResizeObserver === 'undefined') return;
+    const ro = new ResizeObserver(() => resizeComposer());
+    ro.observe(el);
+    return () => ro.disconnect();
+  });
 
   function insertSlashCommand(name: string): void {
     const trimmed = followup.trimStart();
@@ -827,7 +841,18 @@
     const imgs = files.filter((f) => f.type.startsWith('image/'));
     if (imgs.length === 0) return;
     const room = Math.max(0, 6 - attachedImages.length);
+    if (room === 0) {
+      toasts.error('Tối đa 6 ảnh đính kèm cho mỗi lượt gửi.');
+      return;
+    }
+    const maxBytes = 5 * 1024 * 1024;
+    let skippedOversize = 0;
+    let failedRead = 0;
     for (const file of imgs.slice(0, room)) {
+      if (file.size > maxBytes) {
+        skippedOversize += 1;
+        continue;
+      }
       try {
         const base64 = await readFileAsBase64(file);
         const mimeType = file.type || 'image/png';
@@ -841,8 +866,15 @@
           },
         ];
       } catch {
-        // ignore unreadable image
+        failedRead += 1;
       }
+    }
+    if (imgs.length > room) {
+      toasts.error(`Chỉ đính kèm tối đa 6 ảnh (đã bỏ qua ${imgs.length - room} ảnh thừa).`);
+    } else if (skippedOversize > 0) {
+      toasts.error(`Đã bỏ qua ${skippedOversize} ảnh vượt quá giới hạn 5MB.`);
+    } else if (failedRead > 0) {
+      toasts.error(`Không đọc được ${failedRead} tệp ảnh.`);
     }
   }
 
@@ -874,11 +906,26 @@
     }
   }
 
-  async function answerPermission(opt?: AcpPermissionOption, cancelled = false): Promise<void> {
+  async function answerPermission(
+    opt?: AcpPermissionOption,
+    cancelled = false,
+    forceAutoApprove = false,
+  ): Promise<void> {
     if (!task || !pendingPerm || answeringPerm) return;
+    const shouldPersistAuto = !cancelled && (forceAutoApprove || opt?.kind === 'allow_always');
     answeringPerm = true;
     try {
-      await agent.respondPermission(task.id, pendingPerm.requestId, opt?.optionId, cancelled);
+      const ok = await agent.respondPermission(
+        task.id,
+        pendingPerm.requestId,
+        opt?.optionId,
+        cancelled,
+        shouldPersistAuto,
+      );
+      if (ok && shouldPersistAuto && !task.autoApprove) {
+        await tasks.savePatch({ autoApprove: true });
+        toasts.success('Đã bật Tự động duyệt quyền cho Feature này.', { category: 'antigravity' });
+      }
     } finally {
       answeringPerm = false;
     }
@@ -888,6 +935,7 @@
     if (!task) return;
     // LearnHarness enterAction grammar: busy + empty = stop; busy + text = queue next turn!
     if (running && !canSend) {
+      queuedPrompts = [];
       await tasks.stop();
       return;
     }
@@ -958,6 +1006,38 @@
   async function enableAutoApprove(): Promise<void> {
     await tasks.savePatch({ autoApprove: true });
     toasts.success('Đã bật Auto-approve — bạn có thể chạy lại ngay.', { category: 'antigravity' });
+  }
+
+  async function toggleAutoApprove(): Promise<void> {
+    if (!task) return;
+    const next = !task.autoApprove;
+    if (next && composerMode === 'default') {
+      composerMode = 'auto';
+      await tasks.savePatch({ autoApprove: true, mode: 'auto' });
+    } else if (!next && composerMode === 'auto') {
+      composerMode = 'default';
+      await tasks.savePatch({ autoApprove: false, mode: 'default' });
+    } else {
+      await tasks.savePatch({ autoApprove: next });
+    }
+    toasts.show(
+      next ? 'Đã bật Auto duyệt quyền cho Feature này.' : 'Đã chuyển về chế độ Hỏi quyền thủ công.',
+      'neutral',
+      2600,
+      { category: 'antigravity' },
+    );
+  }
+
+  async function selectComposerMode(nextMode: RunMode): Promise<void> {
+    composerMode = nextMode;
+    if (!task) return;
+    if (nextMode === 'auto') {
+      await tasks.savePatch({ mode: 'auto', autoApprove: true });
+    } else if (nextMode === 'default') {
+      await tasks.savePatch({ mode: 'default', autoApprove: false });
+    } else {
+      await tasks.savePatch({ mode: nextMode });
+    }
   }
 
   function onComposerKey(e: KeyboardEvent): void {
@@ -1147,6 +1227,25 @@
           </Button>
 
           {#if task}
+            <button
+              type="button"
+              onclick={() => void toggleAutoApprove()}
+              title={task.autoApprove
+                ? 'Đang bật Tự động duyệt quyền — bấm để chuyển sang Hỏi quyền'
+                : 'Đang ở chế độ Hỏi quyền — bấm để bật Tự động duyệt quyền'}
+              class={cx(
+                'inline-flex h-7 items-center gap-1 rounded-md border px-2 text-[11px] font-medium transition-colors',
+                task.autoApprove
+                  ? 'border-success/40 bg-success-soft/65 text-success hover:bg-success-soft'
+                  : 'border-warning/40 bg-warning-soft/65 text-warning hover:bg-warning-soft',
+              )}
+            >
+              <ShieldCheck size={11.5} aria-hidden="true" />
+              <span>{task.autoApprove ? 'Auto' : 'Hỏi quyền'}</span>
+            </button>
+          {/if}
+
+          {#if task}
             <IconButton
               icon={History}
               label="Lịch sử phiên Antigravity (Resume / Compact / Dọn phiên)"
@@ -1249,7 +1348,7 @@
         >
           {#if runs.length === 0 && !running}
             <!-- Minimal LearnHarness Empty State -->
-            <div class="mx-auto flex h-full max-w-[44rem] flex-col items-center justify-center gap-5 px-6 pb-36 text-center">
+            <div class="mx-auto flex h-full max-w-[44rem] flex-col items-center justify-center gap-5 px-3 pb-36 text-center @min-[480px]:px-6">
               <div class="flex flex-col items-center gap-2">
                 <h4 class="font-title text-[24px] leading-tight text-fg-strong">
                   Antigravity
@@ -1307,7 +1406,7 @@
             </div>
           {:else}
             <!-- LearnHarness Document-Style Transcript Column (NO chat bubbles, NO outer prose box) -->
-            <div class="mx-auto flex w-full max-w-[48rem] flex-col gap-6 px-6 pt-5 pb-44">
+            <div class="mx-auto flex w-full max-w-[48rem] flex-col gap-6 px-3 pt-5 pb-44 @min-[480px]:px-6">
               {#if hiddenHistoryCount > 0}
                 <div class="flex items-center justify-center">
                   <button
@@ -1517,16 +1616,32 @@
                             size="xs"
                             variant={permOptionVariant(opt)}
                             disabled={answeringPerm}
-                            onclick={() => void answerPermission(opt, false)}
+                            onclick={() => void answerPermission(opt, false, false)}
                           >
                             {permOptionLabel(opt)}
                           </Button>
                         {/each}
+                        {#if !pendingPerm.options.some((o) => o.kind === 'allow_always')}
+                          {@const allowOnceOpt =
+                            pendingPerm.options.find((o) => o.kind === 'allow_once') ??
+                            pendingPerm.options.find((o) => !String(o.kind || '').startsWith('reject'))}
+                          {#if allowOnceOpt}
+                            <Button
+                              size="xs"
+                              variant="secondary"
+                              icon={ShieldCheck}
+                              disabled={answeringPerm}
+                              onclick={() => void answerPermission(allowOnceOpt, false, true)}
+                            >
+                              Luôn tự duyệt (Bật Auto)
+                            </Button>
+                          {/if}
+                        {/if}
                         <Button
                           size="xs"
                           variant="ghost"
                           disabled={answeringPerm}
-                          onclick={() => void answerPermission(undefined, true)}
+                          onclick={() => void answerPermission(undefined, true, false)}
                         >
                           Hủy
                         </Button>
@@ -1599,11 +1714,11 @@
             <!-- Smooth gradient fade matching LearnHarness h-16 band -->
             <div class="h-14 bg-gradient-to-t from-bg via-bg/85 to-transparent"></div>
 
-            <div class="relative bg-bg pb-4">
-              <div class="relative mx-auto w-full max-w-[46rem] px-4">
+            <div class="relative bg-bg pb-3 @min-[480px]:pb-4">
+              <div class="relative mx-auto w-full max-w-[46rem] px-2.5 @min-[480px]:px-4">
                 <!-- Floating Scroll-to-Bottom Disc anchored right above dock -->
                 {#if !stick && (runs.length > 0 || rawText)}
-                  <div class="pointer-events-none absolute right-4 bottom-full mb-2 flex justify-end">
+                  <div class="pointer-events-none absolute right-2.5 bottom-full mb-2 flex justify-end @min-[480px]:right-4">
                     <button
                       type="button"
                       onclick={scrollToBottom}
@@ -1740,10 +1855,10 @@
                   </div>
                 {/if}
 
-                <!-- THE LEARNHARNESS COMPOSER SHELL: rounded-2xl border bg-surface shadow-lg, p-1.5 concentric 10px submit square -->
+                <!-- THE LEARNHARNESS COMPOSER SHELL: rounded-2xl border bg-surface shadow-lg, responsive stack below @min-[540px] -->
                 <div class="pointer-events-auto overflow-hidden rounded-2xl border border-line bg-surface shadow-lg focus-within:border-line-strong">
                   <form
-                    class="flex items-end gap-1.5 p-1.5"
+                    class="flex flex-col gap-1 p-1.5 @min-[540px]:flex-row @min-[540px]:items-end @min-[540px]:gap-1.5"
                     onsubmit={(e) => {
                       e.preventDefault();
                       void submitOrStop();
@@ -1760,75 +1875,79 @@
                       spellcheck="false"
                       aria-label="Nhắn cho Antigravity"
                       placeholder={running
-                        ? 'Gõ để xếp hàng tin nhắn kế tiếp, hoặc bấm ■ để dừng…'
-                        : 'Nhắn cho Antigravity, gõ / cho lệnh hoặc ⌘V dán ảnh…'}
-                      class="lh-input max-h-48 min-h-10 flex-1 resize-none bg-transparent px-2.5 py-2 text-fg-strong placeholder:text-muted"
+                        ? 'Gõ để xếp hàng tin kế tiếp, hoặc bấm ■ để dừng…'
+                        : 'Nhắn cho Antigravity (/ lệnh, @ file, ⌘V ảnh)…'}
+                      class="lh-input max-h-48 min-h-9 w-full min-w-0 resize-none overflow-y-hidden bg-transparent px-2.5 py-2 text-fg-strong placeholder:text-muted @min-[540px]:min-h-10 @min-[540px]:flex-1"
                     ></textarea>
 
-                    <!-- Quiet inline @file, attach & slash affordances -->
-                    <button
-                      type="button"
-                      onclick={triggerMentionButton}
-                      title="Gắn file trong repo (@file)"
-                      aria-label="Gắn file trong repo"
-                      class={cx(
-                        'flex size-9 shrink-0 items-center justify-center rounded-[10px] transition-colors',
-                        mentionOpen
-                          ? 'bg-surface-2 text-fg-strong'
-                          : 'text-muted hover:bg-surface-2 hover:text-fg-strong',
-                      )}
-                    >
-                      <AtSign size={15} />
-                    </button>
+                    <!-- Quiet inline @file, attach, slash & submit controls -->
+                    <div class="flex items-center justify-between gap-1 @min-[540px]:shrink-0 @min-[540px]:justify-end">
+                      <div class="flex items-center gap-0.5 @min-[540px]:gap-1">
+                        <button
+                          type="button"
+                          onclick={triggerMentionButton}
+                          title="Gắn file trong repo (@file)"
+                          aria-label="Gắn file trong repo"
+                          class={cx(
+                            'flex size-8 shrink-0 items-center justify-center rounded-[10px] transition-colors @min-[540px]:size-9',
+                            mentionOpen
+                              ? 'bg-surface-2 text-fg-strong'
+                              : 'text-muted hover:bg-surface-2 hover:text-fg-strong',
+                          )}
+                        >
+                          <AtSign size={15} />
+                        </button>
 
-                    <button
-                      type="button"
-                      onclick={pickImages}
-                      title="Đính kèm ảnh (ACP multimodal)"
-                      aria-label="Đính kèm ảnh"
-                      class="flex size-9 shrink-0 items-center justify-center rounded-[10px] text-muted transition-colors hover:bg-surface-2 hover:text-fg-strong"
-                    >
-                      <ImagePlus size={16} />
-                    </button>
+                        <button
+                          type="button"
+                          onclick={pickImages}
+                          title="Đính kèm ảnh (ACP multimodal)"
+                          aria-label="Đính kèm ảnh"
+                          class="flex size-8 shrink-0 items-center justify-center rounded-[10px] text-muted transition-colors hover:bg-surface-2 hover:text-fg-strong @min-[540px]:size-9"
+                        >
+                          <ImagePlus size={16} />
+                        </button>
 
-                    <button
-                      type="button"
-                      onclick={() => (slashMenuOpen = !slashMenuOpen)}
-                      title="Chèn Slash Command"
-                      aria-label="Chèn Slash Command"
-                      class={cx(
-                        'flex size-9 shrink-0 items-center justify-center rounded-[10px] font-mono text-[14px] font-medium transition-colors',
-                        slashMenuOpen
-                          ? 'bg-surface-2 text-fg-strong'
-                          : 'text-muted hover:bg-surface-2 hover:text-fg-strong',
-                      )}
-                    >
-                      /
-                    </button>
+                        <button
+                          type="button"
+                          onclick={() => (slashMenuOpen = !slashMenuOpen)}
+                          title="Chèn Slash Command"
+                          aria-label="Chèn Slash Command"
+                          class={cx(
+                            'flex size-8 shrink-0 items-center justify-center rounded-[10px] font-mono text-[14px] font-medium transition-colors @min-[540px]:size-9',
+                            slashMenuOpen
+                              ? 'bg-surface-2 text-fg-strong'
+                              : 'text-muted hover:bg-surface-2 hover:text-fg-strong',
+                          )}
+                        >
+                          /
+                        </button>
+                      </div>
 
-                    <!-- LearnHarness Concentric 40x40 rounded-[10px] Send (↵) / Stop (■) Button -->
-                    <button
-                      type="submit"
-                      aria-label={running && !canSend ? 'Dừng' : 'Gửi'}
-                      disabled={!running && !canSend}
-                      class={cx(
-                        'flex size-10 shrink-0 items-center justify-center rounded-[10px] transition-colors',
-                        running && !canSend
-                          ? 'bg-surface-2 text-fg-strong hover:bg-surface-3'
-                          : 'bg-fg-strong text-bg hover:opacity-90 disabled:opacity-35',
-                      )}
-                    >
-                      {#if running && !canSend}
-                        <Square size={15} />
-                      {:else}
-                        <CornerDownLeft size={18} />
-                      {/if}
-                    </button>
+                      <!-- LearnHarness Concentric rounded-[10px] Send (↵) / Stop (■) Button -->
+                      <button
+                        type="submit"
+                        aria-label={running && !canSend ? 'Dừng' : 'Gửi'}
+                        disabled={!running && !canSend}
+                        class={cx(
+                          'flex size-8 shrink-0 items-center justify-center rounded-[10px] transition-colors @min-[540px]:size-10',
+                          running && !canSend
+                            ? 'bg-surface-2 text-fg-strong hover:bg-surface-3'
+                            : 'bg-fg-strong text-bg hover:opacity-90 disabled:opacity-35',
+                        )}
+                      >
+                        {#if running && !canSend}
+                          <Square size={14} />
+                        {:else}
+                          <CornerDownLeft size={16} />
+                        {/if}
+                      </button>
+                    </div>
                   </form>
                 </div>
 
                 <!-- LearnHarness Below-Composer Quiet StatsBar (Left: Context & Quota Popover · Right: Mode + Model + Effort) -->
-                <div class="pointer-events-auto relative flex flex-wrap items-center justify-between gap-2 px-3 pt-2 font-mono text-[11px] text-muted">
+                <div class="pointer-events-auto relative flex flex-wrap items-center justify-between gap-x-2 gap-y-1.5 px-1.5 pt-1.5 font-mono text-[11px] text-muted @min-[480px]:px-3 @min-[480px]:pt-2">
                   <!-- Left: Clickable Session Stats & Quota Trigger -->
                   <div class="relative">
                     <button
@@ -1849,7 +1968,7 @@
                     </button>
 
                     {#if statsOpen}
-                      <div class="absolute bottom-full left-0 z-30 mb-2 w-76 rounded-xl border border-line bg-surface p-3.5 text-[11px] shadow-xl">
+                      <div class="absolute bottom-full left-0 z-30 mb-2 w-72 max-w-[calc(100cqi-1.5rem)] rounded-xl border border-line bg-surface p-3.5 text-[11px] shadow-xl">
                         <div class="mb-2 flex items-center justify-between font-mono text-[11px] font-medium text-muted">
                           <span>Session & Quota</span>
                           <button
@@ -1915,7 +2034,7 @@
                         <button
                           type="button"
                           title={mp.title}
-                          onclick={() => (composerMode = mp.id)}
+                          onclick={() => void selectComposerMode(mp.id)}
                           class={cx(
                             'rounded-[4px] px-1.5 py-0.5 text-[11px] transition-colors',
                             composerMode === mp.id
@@ -1928,12 +2047,12 @@
                       {/each}
                     </div>
 
-                    <span class="text-line" aria-hidden="true">|</span>
+                    <span class="hidden text-line @min-[440px]:inline" aria-hidden="true">|</span>
 
                     {#if modelOptions.length > 1}
                       <Select
                         inputSize="xs"
-                        class="max-w-[160px] border-transparent bg-transparent hover:border-line"
+                        class="min-w-0 max-w-[120px] border-transparent bg-transparent hover:border-line @min-[480px]:max-w-[165px]"
                         minMenuWidth={210}
                         ariaLabel="Chọn Model Antigravity"
                         options={modelOptions}
@@ -1944,7 +2063,7 @@
 
                     <Select
                       inputSize="xs"
-                      class="w-[74px] border-transparent bg-transparent hover:border-line"
+                      class="w-[68px] border-transparent bg-transparent hover:border-line @min-[480px]:w-[74px]"
                       minMenuWidth={96}
                       ariaLabel="Chọn mức suy luận"
                       options={EFFORT_SELECT_OPTIONS}

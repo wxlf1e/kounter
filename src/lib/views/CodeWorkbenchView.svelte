@@ -46,6 +46,7 @@
     reloadSeq: number;
     binary: boolean;
     lineCount: number;
+    mtimeMs?: number;
     targetLine?: number;
     targetLineSeq: number;
     autoJumpFirstChange: boolean;
@@ -189,6 +190,7 @@
         reloadSeq: 1,
         binary: res.binary,
         lineCount: res.lineCount,
+        mtimeMs: res.mtimeMs,
         targetLine: line,
         targetLineSeq: line ? 1 : 0,
         autoJumpFirstChange: jumpToFirstDiff && !line,
@@ -220,28 +222,58 @@
     openTabs = [...openTabs];
   }
 
-  async function saveActiveFile(): Promise<void> {
+  async function reloadTabFromDisk(tab: OpenFileTab): Promise<void> {
+    try {
+      const res = await api<RepoFileResponse>(
+        `/api/tasks/${encodeURIComponent(task.id)}/repo-file?path=${encodeURIComponent(tab.relPath)}`,
+      );
+      tab.savedContent = res.content;
+      tab.initialContent = res.content;
+      tab.headContent = typeof res.headContent === 'string' ? res.headContent : null;
+      tab.isGitRepo = Boolean(res.isGitRepo);
+      tab.dirty = false;
+      tab.binary = res.binary;
+      tab.lineCount = res.lineCount;
+      tab.mtimeMs = res.mtimeMs;
+      tab.reloadSeq += 1;
+      diffSnapshotText = res.content;
+      openTabs = [...openTabs];
+      toasts.show(`Đã tải lại ${tab.relPath.split('/').pop()} từ ổ đĩa.`, 'neutral');
+    } catch (err) {
+      toasts.error(errMessage(err), { title: 'Tải lại thất bại' });
+    }
+  }
+
+  async function saveActiveFile(forceOverwrite = false): Promise<void> {
     const tab = activeTab;
-    if (!tab || tab.binary || savingFile || !tab.dirty) return;
+    if (!tab || tab.binary || savingFile || (!tab.dirty && !forceOverwrite)) return;
     const currentContent = editorRef ? editorRef.getContent() : tab.initialContent;
-    if (currentContent === tab.savedContent) {
+    if (currentContent === tab.savedContent && !forceOverwrite) {
       tab.dirty = false;
       openTabs = [...openTabs];
       return;
     }
     savingFile = true;
     try {
-      const res = await api<{ ok: boolean; lineCount: number }>(
+      const res = await api<{ ok: boolean; lineCount: number; mtimeMs?: number }>(
         `/api/tasks/${encodeURIComponent(task.id)}/repo-file`,
         {
           method: 'POST',
-          body: { path: tab.relPath, content: currentContent },
+          body: {
+            path: tab.relPath,
+            content: currentContent,
+            expectedMtimeMs: forceOverwrite ? undefined : tab.mtimeMs,
+            force: forceOverwrite,
+          },
         },
       );
       tab.savedContent = currentContent;
       tab.initialContent = currentContent;
       tab.dirty = false;
       tab.lineCount = res.lineCount;
+      if (typeof res.mtimeMs === 'number') {
+        tab.mtimeMs = res.mtimeMs;
+      }
       diffSnapshotText = currentContent;
       editorRef?.markSaved(currentContent);
       openTabs = [...openTabs];
@@ -249,7 +281,24 @@
       void loadChangedFiles(false);
       void loadDir('', true);
     } catch (err) {
-      toasts.error(errMessage(err), { title: 'Lưu file thất bại' });
+      const msg = errMessage(err);
+      if (!forceOverwrite && msg.includes('CONFLICT:')) {
+        const overwrite = await ui.confirm({
+          title: `File "${tab.relPath.split('/').pop()}" đã thay đổi bên ngoài`,
+          message:
+            'File trên ổ đĩa đã được Agent hoặc IDE chỉnh sửa sau khi bạn mở. Bấm "Ghi đè lên đĩa" để giữ bản trong Kounter, hoặc "Hủy" để tải lại bản mới trên đĩa.',
+          confirmLabel: 'Ghi đè lên đĩa',
+          danger: true,
+        });
+        savingFile = false;
+        if (overwrite) {
+          await saveActiveFile(true);
+        } else {
+          await reloadTabFromDisk(tab);
+        }
+        return;
+      }
+      toasts.error(msg, { title: 'Lưu file thất bại' });
     } finally {
       savingFile = false;
     }
@@ -928,7 +977,7 @@
             icon={Save}
             loading={savingFile}
             disabled={!activeDirty || activeTab.binary}
-            onclick={saveActiveFile}
+            onclick={() => void saveActiveFile()}
           >
             Lưu (⌘S)
           </Button>

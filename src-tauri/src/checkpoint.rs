@@ -359,6 +359,15 @@ pub fn revert_workspace_to_tree(
             }
             let _ = run_git_env(repo_root, &args, &[]);
         }
+        if has_head_commit(repo_root) {
+            for chunk in to_delete.chunks(80) {
+                let mut args: Vec<&str> = vec!["reset", "-q", "HEAD", "--"];
+                for p in chunk {
+                    args.push(p.as_str());
+                }
+                let _ = run_git_env(repo_root, &args, &[]);
+            }
+        }
     }
 
     // 2. Restore modified / recreated files from `valid_target` tree

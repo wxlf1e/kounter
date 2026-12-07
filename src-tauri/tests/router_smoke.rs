@@ -565,6 +565,40 @@ async fn bugfix_trace_patch_and_be_issue_routes() {
     assert_eq!(st, 500, "{data}");
     let ws_after = figma_agy_studio_lib::bugfix::load_workspace(&tasks_dir, &task_id).unwrap();
     assert_eq!(ws_after.bugs[0].status, "be_issue");
+
+    // Seed warm session state, then verify POST /bugfix/session/reset clears it cleanly
+    figma_agy_studio_lib::bugfix::record_warm_session_turn(&tasks_dir, &task_id, "conv-warm-1", true).unwrap();
+    let (st, data) = call(
+        &state,
+        "POST",
+        &format!("/api/tasks/{task_id}/bugfix/session/reset"),
+        json!({}),
+    )
+    .await;
+    assert_eq!(st, 200, "{data}");
+    assert_eq!(data["ok"], true);
+    assert!(data["workspace"]["warmConversationId"].is_null());
+    assert_eq!(data["workspace"]["warmSessionTurns"], 0);
+
+    // Seed invariant and verify DELETE /bugfix/invariants/:invId removes it cleanly
+    let (st, data) = call(
+        &state,
+        "POST",
+        &format!("/api/tasks/{task_id}/bugfix/invariants"),
+        json!({ "bugId": bug_id, "rule": "Khong reset pageIndex khi dong modal" }),
+    )
+    .await;
+    assert_eq!(st, 200, "{data}");
+    let inv_id = data["workspace"]["invariants"][0]["id"].as_str().unwrap().to_string();
+    let (st, data) = call(
+        &state,
+        "DELETE",
+        &format!("/api/tasks/{task_id}/bugfix/invariants/{inv_id}"),
+        json!({}),
+    )
+    .await;
+    assert_eq!(st, 200, "{data}");
+    assert_eq!(data["workspace"]["invariants"].as_array().unwrap().len(), 0);
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -796,4 +830,102 @@ async fn vdi_per_branch_checkpoint_isolated_between_branches() {
     let (st, g_a2) = call(&state, "GET", &format!("/api/tasks/{task_id}/vdi-git-graph"), json!({})).await;
     assert_eq!(st, 200, "{g_a2}");
     assert_eq!(g_a2["lastPackedSha"], sha_a);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn ide_checkpoint_and_bugfix_record_fix_flow() {
+    let tmp = tempfile::tempdir().unwrap();
+    let tasks_dir = tmp.path().join("tasks");
+    let repo = tmp.path().join("repo");
+    std::fs::create_dir_all(repo.join("src")).unwrap();
+    git(&repo, &["init", "-q", "-b", "master"]);
+    git(&repo, &["config", "user.email", "t@kounter.local"]);
+    git(&repo, &["config", "user.name", "Tester"]);
+    std::fs::write(repo.join("src/app.ts"), "export const x = 1;\n").unwrap();
+    git(&repo, &["add", "-A"]);
+    git(&repo, &["commit", "-q", "-m", "init"]);
+
+    let state = Arc::new(AppState::new(tasks_dir, repo.clone(), 0));
+    let (st, created) = call(&state, "POST", "/api/tasks", json!({ "title": "IDE Merge Test" })).await;
+    assert_eq!(st, 201, "{created}");
+    let task_id = created["task"]["id"].as_str().unwrap().to_string();
+
+    // Create BUG-01
+    let (st, bug_res) = call(
+        &state,
+        "POST",
+        &format!("/api/tasks/{task_id}/bugfix/bugs"),
+        json!({ "title": "Fix export value", "ht": "x = 1", "mm": "x = 2", "category": "logic" }),
+    )
+    .await;
+    assert_eq!(st, 200, "{bug_res}");
+    let bug_id = bug_res["addedIds"][0].as_str().unwrap().to_string();
+
+    // 1. Capture pre-edit checkpoint from IDE
+    let (st, cap) = call(
+        &state,
+        "POST",
+        &format!("/api/tasks/{task_id}/checkpoints/capture"),
+        json!({ "label": "Fix BUG-01 from IDE", "mode": "fix" }),
+    )
+    .await;
+    assert_eq!(st, 200, "{cap}");
+    let run_id = cap["runId"].as_str().unwrap().to_string();
+    let pre_tree = cap["checkpoint"]["preTree"].as_str().unwrap().to_string();
+    assert!(run_id.starts_with("ide-"), "unexpected runId: {run_id}");
+    assert!(pre_tree.len() >= 40, "unexpected preTree: {pre_tree}");
+
+    // Verify task runs recorded it
+    let (st, fetched) = call(&state, "GET", &format!("/api/tasks/{task_id}"), json!({})).await;
+    assert_eq!(st, 200, "{fetched}");
+    let runs = fetched["task"]["runs"].as_array().unwrap();
+    assert!(runs.iter().any(|r| r["runId"] == run_id.as_str()));
+
+    // 2. Edit repo file and call record-fix
+    std::fs::write(repo.join("src/app.ts"), "export const x = 2;\n").unwrap();
+    let (st, rec) = call(
+        &state,
+        "POST",
+        &format!("/api/tasks/{task_id}/bugfix/bugs/{bug_id}/record-fix"),
+        json!({
+            "runId": run_id,
+            "rootCause": "Constant x was hardcoded to 1",
+            "whatChanged": ["Updated src/app.ts x from 1 to 2"],
+            "localTestSteps": ["Verify exported x equals 2"],
+            "testerReply": "Đã sửa x = 2, nhờ tester kiểm tra lại.",
+            "runTypeCheck": false
+        }),
+    )
+    .await;
+    assert_eq!(st, 200, "{rec}");
+    assert_eq!(rec["ok"], true);
+    assert_eq!(rec["bug"]["status"], "ready_to_test");
+    assert_eq!(rec["changedFiles"], json!(["src/app.ts"]));
+    assert_eq!(rec["bug"]["fixBrief"]["whatChanged"], json!(["Updated src/app.ts x from 1 to 2"]));
+    assert_eq!(rec["bug"]["attempts"].as_array().unwrap().len(), 1);
+    assert!(rec["checkpoint"]["postTree"].as_str().unwrap_or("").len() >= 40);
+
+    // 3. Test standalone capture + finalize checkpoint flow
+    let (st, cap2) = call(
+        &state,
+        "POST",
+        &format!("/api/tasks/{task_id}/checkpoints/capture"),
+        json!({ "label": "Second IDE edit" }),
+    )
+    .await;
+    assert_eq!(st, 200, "{cap2}");
+    let run_id2 = cap2["runId"].as_str().unwrap().to_string();
+    std::fs::write(repo.join("src/app.ts"), "export const x = 3;\n").unwrap();
+
+    let (st, fin2) = call(
+        &state,
+        "POST",
+        &format!("/api/tasks/{task_id}/checkpoints/finalize"),
+        json!({ "runId": run_id2, "summary": "Bumped x to 3" }),
+    )
+    .await;
+    assert_eq!(st, 200, "{fin2}");
+    assert_eq!(fin2["ok"], true);
+    assert!(fin2["checkpoint"]["postTree"].as_str().unwrap_or("").len() >= 40);
+    assert_eq!(fin2["checkpoint"]["changedFiles"], json!(["src/app.ts"]));
 }

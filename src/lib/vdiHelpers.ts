@@ -29,7 +29,7 @@ export interface SmartSelectionResult {
   shas: string[];
   includeWt: boolean;
   mode: VdiAutoFollowMode;
-  reason: 'incremental' | 'up-to-date' | 'first-pack';
+  reason: 'incremental' | 'up-to-date' | 'first-pack' | 'checkpoint-out-of-window';
 }
 
 export interface SelectionAssetSummary {
@@ -154,7 +154,7 @@ export function computeSmartInitialSelection(graph: GitGraphResponse): SmartSele
   const lastPackedIdx = commits.findIndex((c) => c.isLastPacked);
 
   if (lastPackedIdx >= 0) {
-    const newer = commits.slice(0, lastPackedIdx).map((c) => c.sha);
+    const newer = commits.slice(0, lastPackedIdx).filter((c) => !c.isPacked).map((c) => c.sha);
     if (newer.length > 0 || wtDirty) {
       return {
         shas: newer,
@@ -171,7 +171,17 @@ export function computeSmartInitialSelection(graph: GitGraphResponse): SmartSele
     };
   }
 
-  const branchShas = commits.filter((c) => c.inBranch).map((c) => c.sha);
+  if (graph.lastPackedSha && commits.length > 0) {
+    const unpackedWindowShas = commits.filter((c) => c.inBranch && !c.isPacked).map((c) => c.sha);
+    return {
+      shas: unpackedWindowShas,
+      includeWt: wtDirty,
+      mode: 'since-last-pack',
+      reason: 'checkpoint-out-of-window',
+    };
+  }
+
+  const branchShas = commits.filter((c) => c.inBranch && !c.isPacked).map((c) => c.sha);
   if (branchShas.length > 0 || wtDirty) {
     return {
       shas: branchShas,
@@ -182,7 +192,7 @@ export function computeSmartInitialSelection(graph: GitGraphResponse): SmartSele
   }
 
   return {
-    shas: commits[0] ? [commits[0].sha] : [],
+    shas: commits[0] && !commits[0].isPacked ? [commits[0].sha] : [],
     includeWt: false,
     mode: 'head',
     reason: 'first-pack',

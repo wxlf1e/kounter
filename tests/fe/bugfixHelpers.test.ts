@@ -5,6 +5,7 @@ import {
   chooseBugfixEffort,
   formatBugDescription,
   parseBugDescriptionPatch,
+  parseTscErrorLocation,
   shouldResetConversationForFix,
   shouldShowFixBriefCard,
   summarizeNetworkSnippet,
@@ -67,6 +68,21 @@ describe('shouldResetConversationForFix', () => {
   it('edge: empty array resets cleanly and blank failNote resets', () => {
     assert.equal(shouldResetConversationForFix([]), true);
     assert.equal(shouldResetConversationForFix([{ status: 'open', latestFailNote: '   ' }]), true);
+  });
+
+  it('happy: warmSession keeps context alive across bugs until maxWarmTurns is reached', () => {
+    assert.equal(
+      shouldResetConversationForFix([{ status: 'open' }], { warmSession: true, warmTurns: 0, maxWarmTurns: 6 }),
+      false,
+    );
+    assert.equal(
+      shouldResetConversationForFix([{ status: 'open' }], { warmSession: true, warmTurns: 5, maxWarmTurns: 6 }),
+      false,
+    );
+    assert.equal(
+      shouldResetConversationForFix([{ status: 'open' }], { warmSession: true, warmTurns: 6, maxWarmTurns: 6 }),
+      true,
+    );
   });
 });
 
@@ -291,5 +307,36 @@ describe('buildFallbackFixBrief', () => {
       }),
       null,
     );
+  });
+});
+
+describe('parseTscErrorLocation', () => {
+  it('happy: parses tsc parenthesis and colon diagnostics', () => {
+    assert.deepEqual(
+      parseTscErrorLocation(
+        "src/app/orders/order-list.component.ts(88,12): error TS2339: Property 'status' does not exist.",
+      ),
+      { file: 'src/app/orders/order-list.component.ts', line: 88, col: 12 },
+    );
+    assert.deepEqual(
+      parseTscErrorLocation(
+        './src\\app\\orders\\order.service.ts:14:5 - error TS2322: Type string is not assignable.',
+      ),
+      { file: 'src/app/orders/order.service.ts', line: 14, col: 5 },
+    );
+  });
+
+  it('happy: parses Angular ngc NG8001/NG8002 template diagnostics', () => {
+    assert.deepEqual(
+      parseTscErrorLocation(
+        'src/app/orders/order-detail.component.html:66:33 - error NG8002: Unknown property ngModel.',
+      ),
+      { file: 'src/app/orders/order-detail.component.html', line: 66, col: 33 },
+    );
+  });
+
+  it('edge: returns null for blank or non-diagnostic lines', () => {
+    assert.equal(parseTscErrorLocation(''), null);
+    assert.equal(parseTscErrorLocation('Build failed with 2 errors'), null);
   });
 });

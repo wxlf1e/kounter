@@ -1973,6 +1973,141 @@ pub fn localize_bug_on_graph(
     }
 }
 
+/// Extends `localize_bug_on_graph` with a scoped fallback scan over `shared/` and `core/`
+/// when in-scope localization has fewer than 2 non-i18n candidates or top score `< 24`.
+pub fn localize_bug_with_shared_fallback(
+    repo_root: &Path,
+    graph: &FeatureCodeGraph,
+    ht: &str,
+    mm: &str,
+    extra_context: &str,
+    route_hint: &str,
+) -> BugLocalization {
+    let mut loc = localize_bug_on_graph(graph, ht, mm, extra_context, route_hint);
+    let top_score = loc.candidates.first().map(|c| c.score).unwrap_or(0);
+    let non_i18n_count = loc
+        .candidates
+        .iter()
+        .filter(|c| !c.rel_path.to_ascii_lowercase().ends_with(".json"))
+        .count();
+    let is_weak = loc.candidates.is_empty() || top_score < 24 || non_i18n_count < 2;
+    if !is_weak || !repo_root.is_dir() {
+        return loc;
+    }
+
+    let combined = format!("{ht}\n{mm}\n{extra_context}\n{route_hint}");
+    let (_, all_tokens) = extract_query_phrases(&combined);
+    let query_tokens: Vec<String> = all_tokens.into_iter().filter(|t| t.len() >= 4).take(12).collect();
+    if loc.matched_i18n_keys.is_empty() && query_tokens.is_empty() {
+        return loc;
+    }
+
+    let mut shared_files: Vec<String> = Vec::new();
+    for sub in ["src/app/shared", "src/app/core", "src/shared", "src/core"] {
+        let dir = repo_root.join(sub);
+        if dir.is_dir() {
+            collect_source_files(repo_root, &dir, &mut shared_files, 400);
+        }
+    }
+    if shared_files.is_empty() {
+        return loc;
+    }
+
+    let existing: HashSet<String> = loc.candidates.iter().map(|c| c.rel_path.clone()).collect();
+    let mut extras: Vec<BugCandidateFile> = Vec::new();
+
+    for rel in shared_files {
+        if existing.contains(&rel) {
+            continue;
+        }
+        let low = rel.to_ascii_lowercase();
+        if low.ends_with(".spec.ts") || !(low.ends_with(".ts") || low.ends_with(".html") || low.ends_with(".scss")) {
+            continue;
+        }
+        let abs = repo_root.join(&rel);
+        let Ok(meta) = std::fs::metadata(&abs) else {
+            continue;
+        };
+        if meta.len() > 160_000 {
+            continue;
+        }
+        let Ok(content) = std::fs::read_to_string(&abs) else {
+            continue;
+        };
+
+        let mut score = 0i32;
+        let mut hit_reasons: Vec<String> = Vec::new();
+        let mut hit_lines: Vec<usize> = Vec::new();
+        let mut hit_keys: HashSet<String> = HashSet::new();
+        let mut hit_tokens: HashSet<String> = HashSet::new();
+
+        let norm_path = normalize_vi(&rel);
+        for tok in &query_tokens {
+            if norm_path.contains(tok.as_str()) && hit_tokens.insert(tok.clone()) {
+                score += 14;
+                if hit_reasons.len() < 3 {
+                    hit_reasons.push(format!("Khớp ngoài scope (shared/core): `{tok}`"));
+                }
+            }
+        }
+
+        for (idx, line) in content.lines().enumerate() {
+            let line_no = idx + 1;
+            let mut line_matched = false;
+
+            for key in &loc.matched_i18n_keys {
+                if line.contains(key.as_str()) {
+                    line_matched = true;
+                    if hit_keys.insert(key.clone()) {
+                        score += 36;
+                        if hit_reasons.len() < 3 {
+                            hit_reasons.push(format!("Khớp ngoài scope (shared/core): `{key}`"));
+                        }
+                    }
+                }
+            }
+
+            let norm_line = normalize_vi(line);
+            for tok in &query_tokens {
+                if norm_line.contains(tok.as_str()) {
+                    line_matched = true;
+                    if hit_tokens.insert(tok.clone()) {
+                        score += 8;
+                        if hit_reasons.len() < 3 {
+                            hit_reasons.push(format!("Khớp ngoài scope (shared/core): {tok}"));
+                        }
+                    }
+                }
+            }
+
+            if line_matched && hit_lines.len() < 4 {
+                hit_lines.push(line_no);
+            }
+        }
+
+        if score >= 16 {
+            extras.push(BugCandidateFile {
+                rel_path: rel,
+                node_id: None,
+                score,
+                reasons: hit_reasons,
+                matched_lines: hit_lines,
+                matched_symbols: hit_keys.into_iter().take(4).collect(),
+                pinned: false,
+                excluded: false,
+            });
+        }
+    }
+
+    extras.sort_by(|a, b| b.score.cmp(&a.score).then_with(|| a.rel_path.cmp(&b.rel_path)));
+    for c in extras.into_iter().take(3) {
+        loc.candidates.push(c);
+    }
+    loc.candidates.sort_by(|a, b| b.score.cmp(&a.score));
+    loc.candidates.truncate(8);
+    loc
+}
+
 /// Detects overlapping files/stores across bugs and groups them into conflict-safe execution waves.
 pub fn analyze_bug_conflicts(bugs: &[Value]) -> BatchConflictReport {
     let mut bug_files: HashMap<String, HashSet<String>> = HashMap::new();
@@ -2684,5 +2819,43 @@ export class PaymentStatusComponent {
             .expect("must find symbol hit");
         assert!(sym_hit["file"].as_str().unwrap().ends_with("cart.store.ts"));
         assert_eq!(sym_hit["line"], 3);
+    }
+
+    #[test]
+    fn fallback_localizes_shared_component_outside_feature_scope() {
+        let tmp = tempfile::tempdir().unwrap();
+        let repo = tmp.path().join("repo");
+        let vault = tmp.path().join("vault");
+        let feat = repo.join("src/app/features/orders");
+        let shared = repo.join("src/app/shared/components/confirm-modal");
+        std::fs::create_dir_all(&feat).unwrap();
+        std::fs::create_dir_all(&shared).unwrap();
+        std::fs::write(
+            feat.join("orders.component.ts"),
+            "export class OrdersComponent {}\n",
+        )
+        .unwrap();
+        std::fs::write(
+            shared.join("confirm-modal.component.ts"),
+            "export class ConfirmModalComponent {\n  handleConfirmSubmit(): void {}\n}\n",
+        )
+        .unwrap();
+
+        let graph = build_feature_code_graph(&repo, &vault, "src/app/features/orders", &[], &[]).unwrap();
+        let loc = localize_bug_with_shared_fallback(
+            &repo,
+            &graph,
+            "Bấm ConfirmModalComponent handleConfirmSubmit bị kẹt",
+            "Đóng modal xác nhận",
+            "",
+            "",
+        );
+        let hit = loc
+            .candidates
+            .iter()
+            .find(|c| c.rel_path == "src/app/shared/components/confirm-modal/confirm-modal.component.ts")
+            .expect("should localize shared component outside feature scope");
+        assert!(!hit.matched_lines.is_empty());
+        assert!(hit.reasons.iter().any(|r| r.contains("shared/core")));
     }
 }

@@ -345,7 +345,14 @@ pub fn ingest_figma_bundle(tasks_dir: &Path, task: &mut Value, bundle: &Value) -
     let s_dir = screen_dir(tasks_dir, &id, &scr_id)?;
     std::fs::create_dir_all(&s_dir)?;
     let assets_dir = s_dir.join("assets");
-    let assets_tmp = s_dir.join("assets.tmp");
+    let mut s_dir_stale_cleared = false;
+    if s_dir.join("design-ir.json").is_file() {
+        let _ = std::fs::remove_file(s_dir.join("live-audit-report.json"));
+        let _ = std::fs::remove_file(s_dir.join("live-dom-audit.json"));
+        s_dir_stale_cleared = true;
+    }
+    let _ = s_dir_stale_cleared;
+    let assets_tmp = s_dir.join(format!("assets.{}.tmp", uuid::Uuid::new_v4().simple()));
     let _ = std::fs::remove_dir_all(&assets_tmp);
     std::fs::create_dir_all(&assets_tmp)?;
 
@@ -588,6 +595,28 @@ pub fn ingest_figma_bundle(tasks_dir: &Path, task: &mut Value, bundle: &Value) -
             if !v.is_null() {
                 screen_obj.insert(extra_key.into(), v.clone());
             }
+        }
+    }
+    if let Some(prev_exports) = existing
+        .as_ref()
+        .and_then(|e| e.get("exportedAssets"))
+        .and_then(Value::as_array)
+    {
+        let current_names: HashSet<String> = asset_meta
+            .iter()
+            .filter_map(|a| a.get("fileName").and_then(Value::as_str).map(str::to_string))
+            .collect();
+        let kept: Vec<Value> = prev_exports
+            .iter()
+            .filter(|rec| {
+                rec.get("sourceFileName")
+                    .and_then(Value::as_str)
+                    .is_some_and(|sf| current_names.contains(sf))
+            })
+            .cloned()
+            .collect();
+        if !kept.is_empty() {
+            screen_obj.insert("exportedAssets".into(), Value::Array(kept));
         }
     }
     screen_obj.insert(

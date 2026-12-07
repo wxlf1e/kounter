@@ -529,6 +529,12 @@ def cmd_scaffold(argv: list[str]) -> int:
     screen_name = str((raw_ws.get("screen") or {}).get("name") or "Màn hình").strip() or "Màn hình"
     nodes: list[dict[str, Any]] = []
 
+    def _is_generic_label(val: Any) -> bool:
+        s = str(val or "").strip()
+        if not s or "TODO" in s:
+            return True
+        return bool(re.match(r"^(?:Thành phần|Khối|Component|Màn hình|Screen)\s*\d*$", s, flags=re.IGNORECASE))
+
     def merge_prev(nid: str, base_node: dict[str, Any]) -> dict[str, Any]:
         prev = prev_nodes_by_id.get(nid)
         if not prev:
@@ -553,6 +559,8 @@ def cmd_scaffold(argv: list[str]) -> int:
             if isinstance(pv, str) and ("TODO" in pv or not pv.strip()):
                 continue
             if isinstance(pv, list) and len(pv) == 0:
+                continue
+            if k == "label" and not _is_generic_label(base_node.get("label")):
                 continue
             base_node[k] = pv
         return base_node

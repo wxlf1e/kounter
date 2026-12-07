@@ -215,7 +215,10 @@ def run_gdocs(
     backoffs = (5.0, 12.0, 25.0, 35.0)
     attempt = 0
     while True:
-        proc = subprocess.run(cmd, capture_output=True, text=True, check=False)
+        try:
+            proc = subprocess.run(cmd, capture_output=True, text=True, check=False, timeout=120)
+        except subprocess.TimeoutExpired as exc:
+            raise RuntimeError("Lệnh `gdocs` quá thời gian (120s). Kiểm tra kết nối mạng và thử lại.") from exc
         stdout = (proc.stdout or "").strip()
         stderr = (proc.stderr or "").strip()
         if proc.returncode == 0:
@@ -1731,6 +1734,7 @@ def acquire_doc_lock(
     deadline = time.monotonic() + max(15.0, wait_timeout)
     waited_cycles = 0
     in_flight_polls = 0
+    expired_cleanup_attempts = 0
 
     while True:
         raw_body = run_gdocs(
@@ -1767,14 +1771,22 @@ def acquire_doc_lock(
             )
 
         if expired_locks:
+            expired_cleanup_attempts += 1
+            if expired_cleanup_attempts > 3 or time.monotonic() >= deadline:
+                raise RuntimeError(
+                    "Không thể tự dọn khóa hết hạn [[TLGP_LOCK:...]] ở cuối Google Docs. "
+                    "Hãy mở tài liệu Google Docs và xóa thủ công dòng [[TLGP_LOCK:...]] cuối tài liệu rồi thử đẩy lại."
+                )
             _delete_paragraphs_by_markers(
                 gdocs_bin,
                 doc_id,
                 tab_flags,
                 [lk["raw"] for lk in expired_locks],
                 tmp_dir,
-                f"clean_expired_locks_{waited_cycles}.json",
+                f"clean_expired_locks_{waited_cycles}_{expired_cleanup_attempts}.json",
             )
+            waited_cycles += 1
+            time.sleep(min(4.0, 1.2 * expired_cleanup_attempts))
             continue
 
         max_end = max((int(el.get("endIndex", 2) or 2) for el in content), default=2)

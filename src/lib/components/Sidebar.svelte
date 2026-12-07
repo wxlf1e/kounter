@@ -2,7 +2,6 @@
   import {
     AlertTriangle,
     ChevronRight,
-    FileJson,
     FolderGit2,
     GitBranch,
     PanelLeftClose,
@@ -14,7 +13,6 @@
     X,
   } from '@lucide/svelte';
   import { isTauri } from '../api';
-  import { importNewBundle } from '../commands';
   import { filterTasksByBranch } from '../gitBranchSync';
   import { gitStore } from '../stores/git.svelte';
   import { tasks } from '../stores/tasks.svelte';
@@ -330,16 +328,6 @@
                   {/if}
                 </button>
               {/each}
-
-              <button
-                type="button"
-                onclick={importNewBundle}
-                title="Import màn hình Figma (.json)"
-                class="flex w-full items-center gap-2 rounded-md px-2 py-1 text-left text-[11px] text-muted transition-colors hover:bg-surface-2 hover:text-fg-strong"
-              >
-                <FileJson size={12} class="shrink-0 opacity-80" />
-                <span class="flex-1 truncate">Import Figma (.json)</span>
-              </button>
             </div>
           {/if}
         </div>
@@ -506,7 +494,7 @@
 
         <button
           type="button"
-          onclick={() => ui.openSettings('appearance')}
+          onclick={() => ui.openSettings('agent')}
           title={envMissing > 0 ? `Có ${envMissing} mục môi trường cần kiểm tra` : `Cài đặt (${modKey},)`}
           class="flex w-full items-center gap-2 rounded-md px-2 py-1.5 text-left text-[12px] text-muted transition-colors hover:bg-surface-2 hover:text-fg-strong"
         >

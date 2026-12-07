@@ -116,12 +116,9 @@ pub fn read_task(tasks_dir: &Path, task_id: &str) -> Result<Option<Value>> {
 /// Port of `writeTask`: bumps `updatedAt` and writes pretty JSON (2 spaces, like JS).
 pub fn write_task(tasks_dir: &Path, task: &mut Value) -> Result<()> {
     let dir = task_dir(tasks_dir, &task_id_of(task))?;
-    std::fs::create_dir_all(&dir)?;
     obj_mut(task).insert("updatedAt".into(), json!(util::now_iso()));
     let body = serde_json::to_string_pretty(task)?;
-    let tmp = dir.join(".task.json.tmp");
-    std::fs::write(&tmp, body.as_bytes())?;
-    std::fs::rename(&tmp, dir.join("task.json"))?;
+    util::atomic_write_bytes(&dir.join("task.json"), body.as_bytes())?;
     Ok(())
 }
 
@@ -141,7 +138,7 @@ pub fn create_empty_task(tasks_dir: &Path, default_repo: &Path, title: Value) ->
         "mode": "plan",
         "model": "",
         "effort": "high",
-        "autoApprove": false,
+        "autoApprove": true,
         "conversationId": null,
         "status": "idle",
         "screens": [],
@@ -286,15 +283,35 @@ pub fn add_docs(tasks_dir: &Path, task: &mut Value, body: &Value) -> Result<()> 
 pub fn remove_docs(tasks_dir: &Path, task: &mut Value, body: &Value) -> Result<()> {
     let is_api = body.get("category").and_then(Value::as_str) == Some("api");
     let list_key = if is_api { "apiFiles" } else { "tlnvFiles" };
-    let target = body.get("absPath");
+    let target = body.get("absPath").and_then(Value::as_str).unwrap_or("");
+    let tid = task_id_of(task);
+    let docs_sub = task_dir(tasks_dir, &tid)?
+        .join("docs")
+        .join(if is_api { "api" } else { "tlnv" });
+
+    let mut removed_linked = false;
     let list: Vec<Value> = task
         .get(list_key)
         .and_then(Value::as_array)
         .cloned()
         .unwrap_or_default()
         .into_iter()
-        .filter(|f| f.get("absPath") != target)
+        .filter(|f| {
+            let abs = f.get("absPath").and_then(Value::as_str).unwrap_or("");
+            if abs == target {
+                removed_linked = f.get("linked").and_then(Value::as_bool).unwrap_or(false);
+                false
+            } else {
+                true
+            }
+        })
         .collect();
+    if !target.is_empty() && !removed_linked {
+        let p = Path::new(target);
+        if p.starts_with(&docs_sub) && p.is_file() {
+            let _ = std::fs::remove_file(p);
+        }
+    }
     obj_mut(task).insert(list_key.into(), Value::Array(list));
     if !is_api {
         crate::prompts::compile_tlnv_digest(tasks_dir, task)?;
