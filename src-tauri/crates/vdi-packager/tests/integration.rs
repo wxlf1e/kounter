@@ -1115,3 +1115,73 @@ export class LayoutCmp {\r
         "skipped hunk #1 must not false-match inside newly inserted method"
     );
 }
+
+#[test]
+fn dry_run_apply_on_ref_verifies_pass1_pass2_and_detects_conflicts_cleanly() {
+    let repo = tempfile::tempdir().unwrap();
+    git(repo.path(), &["init", "-b", "master"]);
+    git(repo.path(), &["config", "user.email", "t@viettel.local"]);
+    git(repo.path(), &["config", "user.name", "Test"]);
+    write(
+        repo.path(),
+        "src/app/shared/helper.ts",
+        b"export function a() { return 1; }\nexport function b() { return 2; }\nexport function c() { return 3; }\n",
+    );
+    commit_all(repo.path(), "base");
+
+    // Divergent colleague target branch `features`
+    git(repo.path(), &["checkout", "-b", "features"]);
+    write(
+        repo.path(),
+        "src/app/shared/helper.ts",
+        b"export function a() { return 1; }\nexport function b() { return 2; }\nexport function c() { return 3; }\nexport function colleagueFn() { return 99; }\n",
+    );
+    commit_all(repo.path(), "colleague");
+
+    // Divergent conflicting branch `features-conflict`
+    git(repo.path(), &["checkout", "master"]);
+    git(repo.path(), &["checkout", "-b", "features-conflict"]);
+    write(
+        repo.path(),
+        "src/app/shared/helper.ts",
+        b"export function totallyRewritten() { return 42; }\n",
+    );
+    commit_all(repo.path(), "rewrite");
+
+    // Our feature branch off master
+    git(repo.path(), &["checkout", "master"]);
+    git(repo.path(), &["checkout", "-b", "feat/my-change"]);
+    write(
+        repo.path(),
+        "src/app/shared/helper.ts",
+        b"export function a() { return 10; }\nexport function b() { return 2; }\nexport function c() { return 3; }\n",
+    );
+    write(repo.path(), "src/app/features/new.ts", b"export const X = 1;\n");
+    commit_all(repo.path(), "my change");
+
+    let pack_res = pack_vdi_scripts(
+        repo.path(),
+        &VdiOptions {
+            scope: "branch".into(),
+            base_ref: "master".into(),
+            ..Default::default()
+        },
+    )
+    .expect("pack");
+    assert_eq!(pack_res["ok"], serde_json::json!(true));
+
+    // 1. Dry-run against `features` (colleague appended function) -> Pass 1 + Pass 2 idempotent!
+    let ok_res = vdi_packager::dry_run_apply_on_ref(repo.path(), "features", &[]).expect("dry-run features");
+    assert_eq!(ok_res["pass1Ok"], serde_json::json!(true));
+    assert_eq!(ok_res["pass2Idempotent"], serde_json::json!(true));
+    assert_eq!(ok_res["changedCount"], serde_json::json!(2));
+
+    // 2. Dry-run against `features-conflict` -> cleanly reports pass1Ok=false without mutating repo!
+    let conflict_res =
+        vdi_packager::dry_run_apply_on_ref(repo.path(), "features-conflict", &[]).expect("dry-run conflict");
+    assert_eq!(conflict_res["pass1Ok"], serde_json::json!(false));
+    assert!(conflict_res["error"].as_str().unwrap_or("").contains("SAFETY ABORT"));
+
+    // Real working tree remains untouched (still on feat/my-change with clean tracked files)
+    assert!(read(repo.path(), "src/app/shared/helper.ts").contains("return 10"));
+}

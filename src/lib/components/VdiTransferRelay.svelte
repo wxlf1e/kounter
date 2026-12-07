@@ -1,10 +1,13 @@
 <script lang="ts">
   import {
+    AlertTriangle,
     Check,
+    CheckCircle2,
     ChevronDown,
     ChevronRight,
     Copy,
     Eye,
+    FlaskConical,
     FolderSearch,
     Image as ImageIcon,
     PackageOpen,
@@ -12,7 +15,7 @@
     Terminal,
     Trash2,
   } from '@lucide/svelte';
-  import type { VdiPackResult } from '../types';
+  import type { VdiDryRunResult, VdiPackResult } from '../types';
   import { formatKb } from '../utils';
   import type { VdiRelayStep } from '../vdiHelpers';
   import VdiResult from './VdiResult.svelte';
@@ -36,6 +39,12 @@
     preview: { fileName: string; content: string; sizeBytes: number };
     previewMeta: string;
     showScriptCode: boolean;
+    dryRunTargetRef?: string;
+    dryRunRunning?: boolean;
+    dryRunResult?: VdiDryRunResult | null;
+    dryRunError?: string | null;
+    onDryRunTargetChange?: (nextRef: string) => void;
+    onRunDryRun?: () => void | Promise<void>;
     onCopyStep: (fileName: string) => void | Promise<void>;
     onCopyCmd: () => void | Promise<void>;
     onCopyPreview: () => Promise<void>;
@@ -60,6 +69,12 @@
     preview,
     previewMeta,
     showScriptCode,
+    dryRunTargetRef = '',
+    dryRunRunning = false,
+    dryRunResult = null,
+    dryRunError = null,
+    onDryRunTargetChange,
+    onRunDryRun,
     onCopyStep,
     onCopyCmd,
     onCopyPreview,
@@ -291,6 +306,73 @@
             Chạy tại thư mục gốc repo trên VDI — tự áp dụng đủ {steps.length} mảnh theo thứ tự, kiểm tra SHA-256 và tự xóa file .ps1 khi xong.
           </p>
         </div>
+
+        <!-- Pre-flight Target-Branch Dry-Run Card -->
+        {#if onRunDryRun}
+          <div class="mt-1 flex flex-col gap-2 rounded-[8px] border border-line bg-surface/45 p-2.5">
+            <div class="flex flex-wrap items-center justify-between gap-2">
+              <div class="flex items-center gap-1.5 text-[11px] font-medium text-fg-strong">
+                <FlaskConical size={12} class="shrink-0 text-muted" aria-hidden="true" />
+                <span>Chạy thử an toàn trên nhánh đích (Dry-run Pass 1 &amp; 2)</span>
+              </div>
+              <div class="flex items-center gap-1.5">
+                <input
+                  type="text"
+                  value={dryRunTargetRef}
+                  oninput={(e) => onDryRunTargetChange?.((e.currentTarget as HTMLInputElement).value)}
+                  placeholder="origin/features"
+                  aria-label="Nhánh đích chạy thử VDI"
+                  class="h-6 w-36 rounded-[4px] border border-line bg-bg px-2 font-mono text-[10.5px] text-fg placeholder:text-subtle focus:border-line-strong focus:outline-none"
+                />
+                <Button
+                  size="xs"
+                  variant="secondary"
+                  icon={FlaskConical}
+                  loading={dryRunRunning}
+                  onclick={() => void onRunDryRun()}
+                >
+                  {dryRunRunning ? 'Đang test…' : 'Chạy thử'}
+                </Button>
+              </div>
+            </div>
+
+            {#if dryRunError}
+              <div class="flex items-start gap-1.5 rounded-[6px] border border-danger/40 bg-danger-soft/50 px-2.5 py-1.5 text-[11px] text-danger">
+                <AlertTriangle size={12} class="mt-0.5 shrink-0" />
+                <span class="min-w-0 break-words">{dryRunError}</span>
+              </div>
+            {:else if dryRunResult}
+              {#if dryRunResult.pass1Ok && dryRunResult.pass2Idempotent}
+                <div class="flex flex-col gap-1 rounded-[6px] border border-success/35 bg-success-soft/45 px-2.5 py-1.5 text-[11px] text-success">
+                  <div class="flex flex-wrap items-center justify-between gap-1.5">
+                    <span class="inline-flex items-center gap-1.5 font-medium">
+                      <CheckCircle2 size={12} class="shrink-0" />
+                      Đạt 100% trên <code class="font-mono">{dryRunResult.targetRef}@{dryRunResult.targetSha}</code> (Pass 1 + Pass 2 idempotent)
+                    </span>
+                    <span class="font-mono text-[10px] opacity-80 tabular-nums">
+                      {dryRunResult.changedCount} file · {dryRunResult.durationMs}ms
+                    </span>
+                  </div>
+                </div>
+              {:else}
+                <div class="flex flex-col gap-1 rounded-[6px] border border-danger/40 bg-danger-soft/50 px-2.5 py-1.5 text-[11px] text-danger">
+                  <div class="flex items-center justify-between gap-1.5 font-medium">
+                    <span class="inline-flex items-center gap-1.5">
+                      <AlertTriangle size={12} class="shrink-0" />
+                      {dryRunResult.pass1Ok
+                        ? `Pass 2 không idempotent trên ${dryRunResult.targetRef}`
+                        : `Xung đột hunk trên ${dryRunResult.targetRef}@${dryRunResult.targetSha}`}
+                    </span>
+                    <span class="font-mono text-[10px] opacity-80 tabular-nums">{dryRunResult.durationMs}ms</span>
+                  </div>
+                  {#if dryRunResult.error}
+                    <pre class="max-h-24 overflow-auto rounded bg-bg/70 px-2 py-1 font-mono text-[10px] whitespace-pre-wrap text-fg">{dryRunResult.error}</pre>
+                  {/if}
+                </div>
+              {/if}
+            {/if}
+          </div>
+        {/if}
       </div>
     {/if}
   </div>

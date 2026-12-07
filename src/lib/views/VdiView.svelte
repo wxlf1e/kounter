@@ -26,6 +26,7 @@
     GitGraphResponse,
     Task,
     VdiContentResponse,
+    VdiDryRunResult,
     VdiFile,
     VdiHistoryEntry,
     VdiPackResult,
@@ -82,6 +83,42 @@
   // Clipboard relay tracking
   let copiedFiles = $state<Set<string>>(new Set());
   let cmdCopied = $state(false);
+
+  // Target-branch Dry-Run state
+  let dryRunTargetRef = $state('');
+  let dryRunRunning = $state(false);
+  let dryRunResult = $state<VdiDryRunResult | null>(null);
+  let dryRunError = $state<string | null>(null);
+
+  async function runDryRunOnTarget(): Promise<void> {
+    if (dryRunRunning) return;
+    dryRunRunning = true;
+    dryRunError = null;
+    try {
+      const fileNames = relaySteps.map((s) => s.fileName);
+      const data = await api<VdiDryRunResult>(`/api/tasks/${taskId}/vdi-dry-run`, {
+        method: 'POST',
+        body: {
+          targetRef: dryRunTargetRef.trim(),
+          fileNames,
+        },
+      });
+      dryRunResult = data;
+      if (data.pass1Ok && data.pass2Idempotent) {
+        toasts.success(
+          `Dry-run đạt 100% trên ${data.targetRef}@${data.targetSha} (${data.changedCount} file, ${data.durationMs}ms)!`,
+        );
+      } else {
+        toasts.error(data.error || `Dry-run phát hiện xung đột trên ${data.targetRef}`);
+      }
+    } catch (err) {
+      dryRunError = errMessage(err);
+      dryRunResult = null;
+      toasts.error(dryRunError);
+    } finally {
+      dryRunRunning = false;
+    }
+  }
 
   const previewMeta = $derived(
     preview.content
@@ -390,6 +427,8 @@
     }
     packing = true;
     packError = null;
+    dryRunResult = null;
+    dryRunError = null;
     copiedFiles = new Set();
     cmdCopied = false;
     const t0 = performance.now();
@@ -487,6 +526,8 @@
     untrack(() => {
       result = null;
       packError = null;
+      dryRunResult = null;
+      dryRunError = null;
       copiedFiles = new Set();
       cmdCopied = false;
       graphInitialized = false;
@@ -718,6 +759,12 @@
       {preview}
       {previewMeta}
       {showScriptCode}
+      {dryRunTargetRef}
+      {dryRunRunning}
+      {dryRunResult}
+      {dryRunError}
+      onDryRunTargetChange={(nextRef) => (dryRunTargetRef = nextRef)}
+      onRunDryRun={runDryRunOnTarget}
       onCopyStep={async (fileName) => {
         await copyFileByName(fileName);
       }}

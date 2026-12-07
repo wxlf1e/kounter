@@ -2180,6 +2180,226 @@ pub fn decode_ps1_manifest(ps_text: &str) -> Result<String> {
     Ok(s)
 }
 
+struct WorktreeGuard {
+    repo: PathBuf,
+    wt_dir: PathBuf,
+}
+
+impl Drop for WorktreeGuard {
+    fn drop(&mut self) {
+        let _ = std::process::Command::new("git")
+            .arg("-C")
+            .arg(&self.repo)
+            .args(["worktree", "remove", "--force"])
+            .arg(&self.wt_dir)
+            .output();
+        let _ = fs::remove_dir_all(&self.wt_dir);
+    }
+}
+
+fn run_git_capture(dir: &Path, args: &[&str]) -> Result<(bool, String, String)> {
+    let out = std::process::Command::new("git")
+        .arg("-C")
+        .arg(dir)
+        .args(args)
+        .output()
+        .with_context(|| format!("git {} failed to start", args.join(" ")))?;
+    Ok((
+        out.status.success(),
+        String::from_utf8_lossy(&out.stdout).into_owned(),
+        String::from_utf8_lossy(&out.stderr).into_owned(),
+    ))
+}
+
+fn resolve_dry_run_target(repo: &Path, explicit_ref: &str) -> Result<(String, String)> {
+    let trimmed = explicit_ref.trim();
+    if !trimmed.is_empty() {
+        if trimmed.starts_with('-')
+            || trimmed.chars().any(|c| c.is_whitespace() || c.is_control())
+        {
+            bail!("Tên nhánh đích không hợp lệ: {trimmed}");
+        }
+        let spec = format!("{trimmed}^{{commit}}");
+        let (ok, sha, err) = run_git_capture(repo, &["rev-parse", "--verify", &spec])?;
+        if !ok || sha.trim().is_empty() {
+            bail!(
+                "Không tìm thấy nhánh/commit đích '{trimmed}' trong repo: {}",
+                err.trim()
+            );
+        }
+        return Ok((trimmed.to_string(), sha.trim().to_string()));
+    }
+    for cand in ["origin/features", "features", "origin/master", "master", "HEAD"] {
+        let spec = format!("{cand}^{{commit}}");
+        if let Ok((true, sha, _)) = run_git_capture(repo, &["rev-parse", "--verify", &spec]) {
+            let s = sha.trim();
+            if !s.is_empty() {
+                return Ok((cand.to_string(), s.to_string()));
+            }
+        }
+    }
+    bail!("Không tìm thấy nhánh đích nào để chạy thử (origin/features, features, master, HEAD).")
+}
+
+/// Simulate applying generated `vdi-apply*.ps1` scripts onto a clean temporary detached worktree
+/// checked out at `target_ref` (default `origin/features`), verifying BOTH Pass 1 (clean apply)
+/// and Pass 2 (byte-for-byte idempotency) without ever modifying the real repository.
+pub fn dry_run_apply_on_ref(
+    repo: &Path,
+    target_ref: &str,
+    file_names: &[String],
+) -> Result<Value> {
+    let t0 = std::time::Instant::now();
+    let (resolved_ref, target_sha) = resolve_dry_run_target(repo, target_ref)?;
+    let target_short: String = target_sha.chars().take(8).collect();
+
+    let mut chosen_names: Vec<String> = if file_names.is_empty() {
+        list_vdi_files(repo)
+            .into_iter()
+            .filter_map(|v| v.get("name").and_then(Value::as_str).map(str::to_string))
+            .collect()
+    } else {
+        file_names
+            .iter()
+            .map(|s| s.trim().to_string())
+            .filter(|s| !s.is_empty())
+            .collect()
+    };
+
+    if chosen_names.is_empty() {
+        bail!("Chưa có file vdi-apply*.ps1 nào trong repo để chạy thử.");
+    }
+    // Enforce safe relay order: vdi-apply.ps1 first, then parts, then assets
+    let vdi_name_re = re(r"(?i)^vdi-apply[a-z0-9._-]*\.ps1$");
+    for name in &chosen_names {
+        if !vdi_name_re.is_match(name) || name.contains("..") || name.contains('/') || name.contains('\\') {
+            bail!("Tên file VDI không hợp lệ: {name}");
+        }
+    }
+    chosen_names.sort_by(|a, b| {
+        let rank = |s: &str| -> u8 {
+            if s.eq_ignore_ascii_case("vdi-apply.ps1") {
+                0
+            } else if s.to_ascii_lowercase().contains("-part") {
+                1
+            } else {
+                2
+            }
+        };
+        rank(a).cmp(&rank(b)).then_with(|| locale_compare(a, b))
+    });
+
+    let mut scripts: Vec<(String, String)> = Vec::with_capacity(chosen_names.len());
+    for name in &chosen_names {
+        let full = repo.join(name);
+        if !full.is_file() {
+            bail!("Không tìm thấy file {name} trong repo.");
+        }
+        scripts.push((name.clone(), fs::read_to_string(&full)?));
+    }
+
+    // Create a clean detached temporary worktree (always removed by Drop guard)
+    let tmp_holder = node::TempDir::new("vdi-dryrun-")?;
+    let wt_dir = tmp_holder.path().join("wt");
+    let wt_str = wt_dir.to_string_lossy().to_string();
+    let (wt_ok, _, wt_err) = run_git_capture(
+        repo,
+        &["worktree", "add", "--detach", &wt_str, &target_sha],
+    )?;
+    if !wt_ok {
+        bail!(
+            "Không tạo được worktree tạm tại {resolved_ref}: {}",
+            wt_err.trim()
+        );
+    }
+    let _guard = WorktreeGuard {
+        repo: repo.to_path_buf(),
+        wt_dir: wt_dir.clone(),
+    };
+
+    let mut logs: Vec<String> = Vec::new();
+    // Pass 1: strict clean apply
+    for (name, content) in &scripts {
+        match run_engine_in_sandbox(content, &wt_dir) {
+            Ok(out) => logs.push(format!("[Pass 1 · {name}]\n{}", out.trim())),
+            Err(err) => {
+                let msg = err.to_string();
+                logs.push(format!("[Pass 1 · {name} FAILED]\n{msg}"));
+                return Ok(json!({
+                    "ok": true,
+                    "targetRef": resolved_ref,
+                    "targetSha": target_short,
+                    "pass1Ok": false,
+                    "pass2Idempotent": false,
+                    "scriptsTested": chosen_names,
+                    "changedFiles": [],
+                    "changedCount": 0,
+                    "durationMs": t0.elapsed().as_millis() as u64,
+                    "error": msg,
+                    "logs": logs,
+                }));
+            }
+        }
+    }
+
+    let (_, diff_pass1, _) = run_git_capture(&wt_dir, &["diff"])?;
+    let (_, status_pass1, _) =
+        run_git_capture(&wt_dir, &["-c", "core.quotepath=false", "status", "--porcelain"])?;
+    let changed_files: Vec<String> = status_pass1
+        .lines()
+        .map(str::trim)
+        .filter(|l| !l.is_empty())
+        .map(str::to_string)
+        .collect();
+
+    // Pass 2: idempotency check (re-running all scripts must produce byte-identical result)
+    let mut pass2_ok = true;
+    let mut pass2_err: Option<String> = None;
+    for (name, content) in &scripts {
+        match run_engine_in_sandbox(content, &wt_dir) {
+            Ok(out) => logs.push(format!("[Pass 2 · {name}]\n{}", out.trim())),
+            Err(err) => {
+                pass2_ok = false;
+                let msg = format!("Pass 2 ({name}) lỗi: {err}");
+                logs.push(msg.clone());
+                pass2_err = Some(msg);
+                break;
+            }
+        }
+    }
+
+    let pass2_idempotent = if pass2_ok {
+        let (_, diff_pass2, _) = run_git_capture(&wt_dir, &["diff"])?;
+        let (_, status_pass2, _) =
+            run_git_capture(&wt_dir, &["-c", "core.quotepath=false", "status", "--porcelain"])?;
+        if diff_pass1 == diff_pass2 && status_pass1 == status_pass2 {
+            true
+        } else {
+            pass2_err = Some(
+                "Pass 2 làm thay đổi thêm file so với Pass 1 (không idempotent tuyệt đối)."
+                    .to_string(),
+            );
+            false
+        }
+    } else {
+        false
+    };
+
+    Ok(json!({
+        "ok": true,
+        "targetRef": resolved_ref,
+        "targetSha": target_short,
+        "pass1Ok": true,
+        "pass2Idempotent": pass2_idempotent,
+        "scriptsTested": chosen_names,
+        "changedFiles": changed_files,
+        "changedCount": changed_files.len(),
+        "durationMs": t0.elapsed().as_millis() as u64,
+        "error": pass2_err,
+        "logs": logs,
+    }))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

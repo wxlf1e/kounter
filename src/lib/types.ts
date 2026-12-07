@@ -878,6 +878,20 @@ export interface TlgpHistoryEntry {
   screenCount?: number;
 }
 
+export interface VdiDryRunResult {
+  ok: boolean;
+  targetRef: string;
+  targetSha: string;
+  pass1Ok: boolean;
+  pass2Idempotent: boolean;
+  scriptsTested: string[];
+  changedFiles: string[];
+  changedCount: number;
+  durationMs: number;
+  error?: string | null;
+  logs?: string[];
+}
+
 export interface VdiPackResult {
   ok: boolean;
   scope?: { label?: string; [key: string]: unknown };

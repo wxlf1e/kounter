@@ -323,6 +323,27 @@ pub(crate) async fn handle_locked(ctx: &mut TaskRouteCtx<'_>) -> Result<Option<A
             Ok(Some(ApiResponse::ok(json!({ "ok": true, "files": list_vdi_files(&repo_path) }))))
         }
 
+        ("POST", "/vdi-dry-run") => {
+            ctx.release_lock();
+            let target_ref = js::trim_str(body.get("targetRef"));
+            let file_names: Vec<String> = body
+                .get("fileNames")
+                .and_then(Value::as_array)
+                .map(|arr| {
+                    arr.iter()
+                        .filter_map(Value::as_str)
+                        .map(|s| s.trim().to_string())
+                        .filter(|s| !s.is_empty())
+                        .collect()
+                })
+                .unwrap_or_default();
+            let data = blocking(move || {
+                crate::vdi::dry_run_apply_on_ref(Path::new(&repo_path), &target_ref, &file_names)
+            })
+            .await?;
+            Ok(Some(ApiResponse::ok(data)))
+        }
+
         ("POST", "/vdi-pack") | ("POST", "/vdi-run") => {
             ctx.release_lock();
             state.watch_repo(&task_id, &repo_path);
