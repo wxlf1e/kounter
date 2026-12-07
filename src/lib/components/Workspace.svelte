@@ -38,15 +38,15 @@
   };
 
   let loadedViews = $state<Partial<Record<TabId, TaskViewComponent>>>({});
-  let loadingTab = $state<TabId | null>(null);
+  let loadingTabs = $state<Partial<Record<TabId, boolean>>>({});
   let loadTabError = $state<Partial<Record<TabId, string>>>({});
   const ActiveComp = $derived(loadedViews[ui.activeTab] ?? null);
   const activeTabError = $derived(loadTabError[ui.activeTab] ?? '');
 
   function loadTab(tab: TabId): void {
-    if (loadedViews[tab]) return;
+    if (loadedViews[tab] || loadingTabs[tab]) return;
     loadTabError = { ...loadTabError, [tab]: '' };
-    loadingTab = tab;
+    loadingTabs = { ...loadingTabs, [tab]: true };
     void loaders[tab]()
       .then((mod) => {
         loadedViews = { ...loadedViews, [tab]: mod.default };
@@ -58,14 +58,14 @@
         };
       })
       .finally(() => {
-        if (loadingTab === tab) loadingTab = null;
+        loadingTabs = { ...loadingTabs, [tab]: false };
       });
   }
 
   // Lazy-load every workspace tab on first visit so initial startup bundle & RAM stay ultra-lean.
   $effect(() => {
     const tab = ui.activeTab;
-    if (loadedViews[tab] || loadingTab === tab || loadTabError[tab]) return;
+    if (loadedViews[tab] || loadingTabs[tab] || loadTabError[tab]) return;
     loadTab(tab);
   });
 </script>

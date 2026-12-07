@@ -68,8 +68,10 @@
   let savingGapId = $state<string | null>(null);
   let copiedMarkdown = $state(false);
   let copyTimer: ReturnType<typeof setTimeout> | null = null;
+  let destroyed = false;
 
   onDestroy(() => {
+    destroyed = true;
     if (copyTimer) clearTimeout(copyTimer);
   });
 
@@ -406,6 +408,7 @@
 
   async function exportHandbookToTlgp(): Promise<void> {
     if (!handbook || busy) return;
+    const reqTaskId = task.id;
     busy = 'export-tlgp';
     try {
       const res = await api<{
@@ -415,10 +418,11 @@
         actionCount: number;
         apiCount: number;
         markdown: string;
-      }>(`/api/tasks/${encodeURIComponent(task.id)}/bizflow/export-tlgp`, {
+      }>(`/api/tasks/${encodeURIComponent(reqTaskId)}/bizflow/export-tlgp`, {
         method: 'POST',
         body: {},
       });
+      if (destroyed || reqTaskId !== task.id) return;
       if (res.markdown) {
         try {
           await copyText(res.markdown);
@@ -431,9 +435,12 @@
       );
       ui.setTab('tlgp');
     } catch (err) {
+      if (destroyed || reqTaskId !== task.id) return;
       toasts.error(errMessage(err), { title: 'Đẩy sang TLGP' });
     } finally {
-      busy = '';
+      if (!destroyed && reqTaskId === task.id) {
+        busy = '';
+      }
     }
   }
 
@@ -1041,7 +1048,9 @@
                             {@const isSelected = selectedScreen?.id === screen.id && selectedAction?.id === action.id}
                             {@const metaLabel = actionSummaryCountLabel(action)}
                             {@const devCount = (action.codeDeviations ?? []).length}
-                            {@const isActionStale = staleActionIds.has(action.id)}
+                            {@const isActionStale =
+                              staleActionIds.has(`${screen.id}::${action.id}`) ||
+                              (!screen.id && staleActionIds.has(action.id))}
                             <button
                               type="button"
                               onclick={() => selectAction(screen.id, action.id)}

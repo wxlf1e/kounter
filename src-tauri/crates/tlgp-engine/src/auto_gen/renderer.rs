@@ -800,17 +800,30 @@ pub fn build_verify_contact_sheet(
     let rendered_tiles: Vec<RgbImage> = if entries.len() <= 1 {
         entries.iter().map(render_tile).collect::<Result<Vec<_>>>()?
     } else {
+        let max_workers = std::thread::available_parallelism()
+            .map(|n| n.get())
+            .unwrap_or(4)
+            .min(entries.len())
+            .max(1);
+        let chunk_size = (entries.len() + max_workers - 1) / max_workers;
         std::thread::scope(|s| -> Result<Vec<RgbImage>> {
-            let handles: Vec<_> = entries
-                .iter()
-                .map(|ent| s.spawn(move || render_tile(ent)))
-                .collect();
-            let mut out = Vec::with_capacity(handles.len());
+            let mut handles = Vec::new();
+            for chunk in entries.chunks(chunk_size) {
+                let render_ref = &render_tile;
+                handles.push(s.spawn(move || -> Result<Vec<RgbImage>> {
+                    let mut local = Vec::with_capacity(chunk.len());
+                    for ent in chunk {
+                        local.push(render_ref(ent)?);
+                    }
+                    Ok(local)
+                }));
+            }
+            let mut out = Vec::with_capacity(entries.len());
             for h in handles {
-                out.push(
-                    h.join()
-                        .map_err(|_| anyhow::anyhow!("Contact sheet tile worker panicked"))??,
-                );
+                let batch = h
+                    .join()
+                    .map_err(|_| anyhow::anyhow!("Contact sheet tile worker panicked"))??;
+                out.extend(batch);
             }
             Ok(out)
         })?

@@ -444,7 +444,13 @@ pub fn scaffold_workspace(opts: &ScaffoldOptions) -> Result<(Value, Value)> {
     }
 
     let mut sub_jobs: Vec<SubCompJob> = Vec::new();
-    for (cid, c) in &comps {
+    let mut used_fnames: HashSet<String> = HashSet::new();
+    let mut sorted_cids: Vec<&String> = comps.keys().collect();
+    sorted_cids.sort();
+    for cid in sorted_cids {
+        let Some(c) = comps.get(cid) else {
+            continue;
+        };
         let kids: Vec<Value> = c
             .get("childrenIds")
             .and_then(Value::as_array)
@@ -476,7 +482,13 @@ pub fn scaffold_workspace(opts: &ScaffoldOptions) -> Result<(Value, Value)> {
         } else {
             cleaned_id.chars().take(6).collect()
         };
-        let fname = format!("comp_{slug}_{short_id}.png");
+        let base_fname = format!("comp_{slug}_{short_id}");
+        let mut fname = format!("{base_fname}.png");
+        let mut suffix = 2usize;
+        while !used_fnames.insert(fname.clone()) {
+            fname = format!("{base_fname}_{suffix}.png");
+            suffix += 1;
+        }
         comp_raw_map.insert(cid.clone(), format!("raw/{fname}"));
         comp_ann_map.insert(cid.clone(), vec![format!("annotated/{fname}")]);
         sub_jobs.push(SubCompJob {

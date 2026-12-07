@@ -2194,6 +2194,11 @@ impl Drop for WorktreeGuard {
             .arg(&self.wt_dir)
             .output();
         let _ = fs::remove_dir_all(&self.wt_dir);
+        let _ = std::process::Command::new("git")
+            .arg("-C")
+            .arg(&self.repo)
+            .args(["worktree", "prune"])
+            .output();
     }
 }
 
@@ -2277,16 +2282,35 @@ pub fn dry_run_apply_on_ref(
         }
     }
     chosen_names.sort_by(|a, b| {
-        let rank = |s: &str| -> u8 {
-            if s.eq_ignore_ascii_case("vdi-apply.ps1") {
-                0
-            } else if s.to_ascii_lowercase().contains("-part") {
-                1
-            } else {
-                2
+        let sort_key = |s: &str| -> (u8, u32) {
+            let lower = s.to_ascii_lowercase();
+            if lower == "vdi-apply.ps1" {
+                return (0, 0);
             }
+            if let Some(rest) = lower.split("-part-").nth(1) {
+                let num = rest
+                    .split('.')
+                    .next()
+                    .and_then(|d| d.parse::<u32>().ok())
+                    .unwrap_or(u32::MAX);
+                return (1, num);
+            }
+            if let Some(rest) = lower.split("-assets-").nth(1) {
+                let num = rest
+                    .split('.')
+                    .next()
+                    .and_then(|d| d.parse::<u32>().ok())
+                    .unwrap_or(u32::MAX);
+                return (2, num);
+            }
+            if lower.contains("-part") {
+                return (1, u32::MAX);
+            }
+            (3, u32::MAX)
         };
-        rank(a).cmp(&rank(b)).then_with(|| locale_compare(a, b))
+        sort_key(a)
+            .cmp(&sort_key(b))
+            .then_with(|| locale_compare(a, b))
     });
 
     let mut scripts: Vec<(String, String)> = Vec::with_capacity(chosen_names.len());
@@ -2298,9 +2322,13 @@ pub fn dry_run_apply_on_ref(
         scripts.push((name.clone(), fs::read_to_string(&full)?));
     }
 
-    // Create a clean detached temporary worktree (always removed by Drop guard)
+    // Create a clean detached temporary worktree (guard armed BEFORE add so partial failures prune cleanly)
     let tmp_holder = node::TempDir::new("vdi-dryrun-")?;
     let wt_dir = tmp_holder.path().join("wt");
+    let _guard = WorktreeGuard {
+        repo: repo.to_path_buf(),
+        wt_dir: wt_dir.clone(),
+    };
     let wt_str = wt_dir.to_string_lossy().to_string();
     let (wt_ok, _, wt_err) = run_git_capture(
         repo,
@@ -2312,10 +2340,6 @@ pub fn dry_run_apply_on_ref(
             wt_err.trim()
         );
     }
-    let _guard = WorktreeGuard {
-        repo: repo.to_path_buf(),
-        wt_dir: wt_dir.clone(),
-    };
 
     let mut logs: Vec<String> = Vec::new();
     // Pass 1: strict clean apply
@@ -2342,9 +2366,23 @@ pub fn dry_run_apply_on_ref(
         }
     }
 
-    let (_, diff_pass1, _) = run_git_capture(&wt_dir, &["diff"])?;
-    let (_, status_pass1, _) =
-        run_git_capture(&wt_dir, &["-c", "core.quotepath=false", "status", "--porcelain"])?;
+    // Mark newly created untracked files intent-to-add (`git add -N`) so `git diff` tracks
+    // their exact bytes between Pass 1 and Pass 2 as well!
+    let (add_ok, _, add_err) = run_git_capture(&wt_dir, &["add", "-N", "."])?;
+    if !add_ok {
+        bail!("Không đánh dấu file mới sau Pass 1: {}", add_err.trim());
+    }
+    let (s1_ok, status_pass1, s1_err) = run_git_capture(
+        &wt_dir,
+        &["-c", "core.quotepath=false", "status", "--porcelain", "-uall"],
+    )?;
+    if !s1_ok {
+        bail!("Không đọc được git status sau Pass 1: {}", s1_err.trim());
+    }
+    let (d1_ok, diff_pass1, d1_err) = run_git_capture(&wt_dir, &["diff", "--binary"])?;
+    if !d1_ok {
+        bail!("Không đọc được git diff sau Pass 1: {}", d1_err.trim());
+    }
     let changed_files: Vec<String> = status_pass1
         .lines()
         .map(str::trim)
@@ -2352,12 +2390,21 @@ pub fn dry_run_apply_on_ref(
         .map(str::to_string)
         .collect();
 
-    // Pass 2: idempotency check (re-running all scripts must produce byte-identical result)
+    // Pass 2: idempotency check (re-running all scripts must report zero changes and byte-identical tree)
     let mut pass2_ok = true;
     let mut pass2_err: Option<String> = None;
     for (name, content) in &scripts {
         match run_engine_in_sandbox(content, &wt_dir) {
-            Ok(out) => logs.push(format!("[Pass 2 · {name}]\n{}", out.trim())),
+            Ok(out) => {
+                logs.push(format!("[Pass 2 · {name}]\n{}", out.trim()));
+                if !is_zero_change(&out) {
+                    pass2_ok = false;
+                    pass2_err = Some(format!(
+                        "Pass 2 ({name}) vẫn ghi thêm thay đổi (không đạt zero-change idempotent)."
+                    ));
+                    break;
+                }
+            }
             Err(err) => {
                 pass2_ok = false;
                 let msg = format!("Pass 2 ({name}) lỗi: {err}");
@@ -2369,9 +2416,20 @@ pub fn dry_run_apply_on_ref(
     }
 
     let pass2_idempotent = if pass2_ok {
-        let (_, diff_pass2, _) = run_git_capture(&wt_dir, &["diff"])?;
-        let (_, status_pass2, _) =
-            run_git_capture(&wt_dir, &["-c", "core.quotepath=false", "status", "--porcelain"])?;
+        let (add2_ok, _, add2_err) = run_git_capture(&wt_dir, &["add", "-N", "."])?;
+        let (d2_ok, diff_pass2, d2_err) = run_git_capture(&wt_dir, &["diff", "--binary"])?;
+        let (s2_ok, status_pass2, s2_err) = run_git_capture(
+            &wt_dir,
+            &["-c", "core.quotepath=false", "status", "--porcelain", "-uall"],
+        )?;
+        if !add2_ok || !d2_ok || !s2_ok {
+            bail!(
+                "Không đối chiếu được trạng thái sau Pass 2: {} {} {}",
+                add2_err.trim(),
+                d2_err.trim(),
+                s2_err.trim()
+            );
+        }
         if diff_pass1 == diff_pass2 && status_pass1 == status_pass2 {
             true
         } else {

@@ -18,7 +18,23 @@ function fileBasename(path: string): string {
 }
 
 function isFixableBug(bug: BugItem): boolean {
-  return bug.status !== 'committed' && bug.status !== 'fixing' && bug.status !== 'tracing';
+  return (
+    bug.status !== 'committed' &&
+    bug.status !== 'fixing' &&
+    bug.status !== 'tracing' &&
+    bug.status !== 'be_issue' &&
+    bug.status !== 'done'
+  );
+}
+
+function formatClusterLabel(sharedFiles: string[], memberCount: number): string {
+  if (sharedFiles.length === 1) {
+    return fileBasename(sharedFiles[0]);
+  }
+  if (sharedFiles.length > 1) {
+    return `${fileBasename(sharedFiles[0])} (+${sharedFiles.length - 1})`;
+  }
+  return `${memberCount} bug chung luồng`;
 }
 
 function collectBugFiles(bug: BugItem): string[] {
@@ -137,12 +153,7 @@ export function clusterBugsByRootCause(
       .sort((a, b) => b[1] - a[1] || a[0].localeCompare(b[0]))
       .map(([f]) => f);
 
-    const primaryLabel =
-      sharedFiles.length > 0
-        ? sharedFiles.length === 1
-          ? fileBasename(sharedFiles[0])
-          : `${fileBasename(sharedFiles[0])} (+${sharedFiles.length - 1})`
-        : `${members.length} bug chung luồng`;
+    const primaryLabel = formatClusterLabel(sharedFiles, members.length);
 
     clusters.push({
       id: members.map((m) => m.id).join('+'),
@@ -156,13 +167,24 @@ export function clusterBugsByRootCause(
   return clusters.sort((a, b) => b.bugs.length - a.bugs.length || a.id.localeCompare(b.id));
 }
 
+const RE_SPREADSHEET_FORMULA = /^[=+\-@]/;
+
 function sanitizeTsvCell(raw: string | null | undefined): string {
-  return (raw ?? '')
+  let clean = (raw ?? '')
     .replace(/\r\n/g, '\n')
     .replace(/\r/g, '\n')
     .replace(/\t/g, ' ')
     .replace(/\n+/g, ' | ')
     .trim();
+  // Prevent RFC-4180 quote parsing in Excel/Sheets from eating subsequent tab-delimited columns
+  if (clean.startsWith('"')) {
+    clean = `'${clean}`;
+  }
+  // Neutralize spreadsheet formula injection (=, +, -, @) when pasting into Excel/Google Sheets
+  if (RE_SPREADSHEET_FORMULA.test(clean)) {
+    clean = `'${clean}`;
+  }
+  return clean;
 }
 
 function statusLabelVi(status: string): string {

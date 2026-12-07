@@ -9,7 +9,7 @@
     PackageOpen,
     RotateCcw,
   } from '@lucide/svelte';
-  import { onMount, untrack } from 'svelte';
+  import { onDestroy, onMount, untrack } from 'svelte';
   import { api } from '../api';
   import VdiGitGraph, { type AutoFollowMode } from '../components/VdiGitGraph.svelte';
   import VdiTransferRelay from '../components/VdiTransferRelay.svelte';
@@ -89,20 +89,37 @@
   let dryRunRunning = $state(false);
   let dryRunResult = $state<VdiDryRunResult | null>(null);
   let dryRunError = $state<string | null>(null);
+  let dryRunSeq = 0;
+  let disposed = false;
+
+  onDestroy(() => {
+    disposed = true;
+    dryRunSeq += 1;
+  });
+
+  function invalidateDryRun(): void {
+    dryRunSeq += 1;
+    dryRunRunning = false;
+    dryRunResult = null;
+    dryRunError = null;
+  }
 
   async function runDryRunOnTarget(): Promise<void> {
     if (dryRunRunning) return;
+    const seq = ++dryRunSeq;
+    const reqTaskId = taskId;
     dryRunRunning = true;
     dryRunError = null;
     try {
       const fileNames = relaySteps.map((s) => s.fileName);
-      const data = await api<VdiDryRunResult>(`/api/tasks/${taskId}/vdi-dry-run`, {
+      const data = await api<VdiDryRunResult>(`/api/tasks/${reqTaskId}/vdi-dry-run`, {
         method: 'POST',
         body: {
           targetRef: dryRunTargetRef.trim(),
           fileNames,
         },
       });
+      if (disposed || seq !== dryRunSeq || reqTaskId !== taskId) return;
       dryRunResult = data;
       if (data.pass1Ok && data.pass2Idempotent) {
         toasts.success(
@@ -112,11 +129,14 @@
         toasts.error(data.error || `Dry-run phát hiện xung đột trên ${data.targetRef}`);
       }
     } catch (err) {
+      if (disposed || seq !== dryRunSeq || reqTaskId !== taskId) return;
       dryRunError = errMessage(err);
       dryRunResult = null;
       toasts.error(dryRunError);
     } finally {
-      dryRunRunning = false;
+      if (!disposed && seq === dryRunSeq) {
+        dryRunRunning = false;
+      }
     }
   }
 
@@ -412,6 +432,7 @@
     if (!ok) return;
     await tasks.guard(async () => {
       await api(`/api/tasks/${taskId}/vdi-file`, { method: 'DELETE', body: { fileName } });
+      invalidateDryRun();
       const nextCopied = new Set(copiedFiles);
       nextCopied.delete(fileName);
       copiedFiles = nextCopied;
@@ -427,8 +448,7 @@
     }
     packing = true;
     packError = null;
-    dryRunResult = null;
-    dryRunError = null;
+    invalidateDryRun();
     copiedFiles = new Set();
     cmdCopied = false;
     const t0 = performance.now();
@@ -526,8 +546,7 @@
     untrack(() => {
       result = null;
       packError = null;
-      dryRunResult = null;
-      dryRunError = null;
+      invalidateDryRun();
       copiedFiles = new Set();
       cmdCopied = false;
       graphInitialized = false;

@@ -302,7 +302,9 @@
     if (prevReport && prevReport.available && report.available) {
       const prevIssues = (prevReport.checks ?? []).filter((c) => c.status !== 'ok').length;
       const prevStamp = key !== CLUSTER_KEY ? auditStampByScreen[key] ?? '' : '';
-      if (!stamp || !prevStamp || stamp !== prevStamp || prevIssues !== issues.length) {
+      const hasNewStamp = Boolean(stamp && prevStamp && stamp !== prevStamp);
+      const countChanged = prevIssues !== issues.length;
+      if (countChanged || hasNewStamp) {
         deltaByKey = {
           ...deltaByKey,
           [key]: computeAuditDelta(
@@ -418,6 +420,9 @@
       lastTaskId = task.id;
       auditByKey = {};
       auditStampByScreen = {};
+      deltaByKey = {};
+      tolerancePx = 0;
+      groupByCluster = false;
       checkedByKey = {};
       activeTabKey = '';
       selectedCheckId = '';
@@ -1532,6 +1537,7 @@
               {#each [{ v: 0 as AuditTolerancePx, label: '0px' }, { v: 1 as AuditTolerancePx, label: '±1px' }, { v: 2 as AuditTolerancePx, label: '±2px' }] as tol (tol.v)}
                 <button
                   type="button"
+                  aria-pressed={tolerancePx === tol.v}
                   onclick={() => (tolerancePx = tol.v)}
                   title={tol.v === 0 ? 'Khắt khe 0px' : `Ẩn lệch subpixel ≤ ${tol.v}px`}
                   class={cx(
@@ -1546,9 +1552,10 @@
             {#if suppressedMinorCount > 0}
               <span class="font-mono text-[10px] text-muted">ẩn {suppressedMinorCount} lệch nhỏ</span>
             {/if}
-            {#if filteredIssueChecks.length > 1 && clusteredIssues.length < filteredIssueChecks.length}
+            {#if groupByCluster || (filteredIssueChecks.length > 1 && clusteredIssues.length < filteredIssueChecks.length)}
               <button
                 type="button"
+                aria-pressed={groupByCluster}
                 onclick={() => (groupByCluster = !groupByCluster)}
                 class={cx(
                   'inline-flex items-center gap-1 rounded-[4px] border px-2 py-0.5 text-[10.5px] transition-colors',
@@ -1606,8 +1613,12 @@
                   <button
                     type="button"
                     onclick={async () => {
-                      await copyText(cl.combinedCssFix);
-                      toasts.success(`Đã copy CSS sửa cho cụm ×${cl.items.length}!`);
+                      try {
+                        await copyText(cl.combinedCssFix);
+                        toasts.success(`Đã copy CSS sửa cho cụm ×${cl.items.length}!`);
+                      } catch (err) {
+                        toasts.error(errMessage(err), { title: 'Copy CSS' });
+                      }
                     }}
                     class="inline-flex h-6 items-center gap-1 rounded-[4px] border border-line bg-bg px-2 text-[10.5px] text-fg hover:border-line-strong"
                   >
@@ -1636,8 +1647,13 @@
         <div class="flex items-center gap-2.5 border-b border-line bg-success-soft/20 px-4 py-3.5 text-success">
           <CheckCircle2 size={16} aria-hidden="true" class="shrink-0" />
           <div class="text-[12px]">
-            <span class="font-medium">Chuẩn 100% Figma Spec</span>
-            <span class="ml-1.5 text-muted">— không có sai lệch Font, Size, Padding, Màu, Border, Radius hay Shadow.</span>
+            {#if suppressedMinorCount > 0}
+              <span class="font-medium">0 lỗi vượt ngưỡng ±{tolerancePx}px</span>
+              <span class="ml-1.5 text-muted">— đã ẩn {suppressedMinorCount} lệch subpixel nhỏ (chọn 0px để xem toàn bộ).</span>
+            {:else}
+              <span class="font-medium">Chuẩn 100% Figma Spec</span>
+              <span class="ml-1.5 text-muted">— không có sai lệch Font, Size, Padding, Màu, Border, Radius hay Shadow.</span>
+            {/if}
           </div>
         </div>
       {:else if filteredIssueChecks.length === 0}

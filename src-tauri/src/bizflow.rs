@@ -355,7 +355,7 @@ fn clip_utf8_bytes(s: &str, max_bytes: usize) -> &str {
     &s[..end]
 }
 
-fn run_git_quick(repo_root: &Path, args: &[&str]) -> String {
+fn run_git_raw(repo_root: &Path, args: &[&str]) -> String {
     let mut cmd = std::process::Command::new("git");
     util::no_window(&mut cmd);
     cmd.current_dir(repo_root)
@@ -364,9 +364,15 @@ fn run_git_quick(repo_root: &Path, args: &[&str]) -> String {
         .stdout(std::process::Stdio::piped())
         .stderr(std::process::Stdio::null());
     match cmd.output() {
-        Ok(o) if o.status.success() => String::from_utf8_lossy(&o.stdout).trim().to_string(),
+        Ok(o) if o.status.success() => String::from_utf8_lossy(&o.stdout)
+            .trim_end_matches(['\r', '\n'])
+            .to_string(),
         _ => String::new(),
     }
+}
+
+fn run_git_quick(repo_root: &Path, args: &[&str]) -> String {
+    run_git_raw(repo_root, args).trim().to_string()
 }
 
 fn collect_git_touched_lite(repo_root: &Path) -> HashSet<String> {
@@ -983,8 +989,15 @@ fn normalize_code_ref_path(raw: &str) -> Option<String> {
     if let Some((before_hash, _)) = s.split_once('#') {
         s = before_hash;
     }
-    if let Some((before_colon, _)) = s.split_once(':') {
-        s = before_colon;
+    // Strip trailing `:line` or `:line-line` / `:line:col` without breaking Windows drive letters (`C:\...`).
+    while let Some((head, tail)) = s.rsplit_once(':') {
+        let is_line_suffix = !tail.is_empty()
+            && tail.chars().all(|c| c.is_ascii_digit() || c == '-');
+        if is_line_suffix && head.len() > 1 {
+            s = head;
+        } else {
+            break;
+        }
     }
     let clean = s.trim().replace('\\', "/").trim_start_matches("./").to_string();
     if clean.is_empty() || !clean.contains('.') {
@@ -1014,8 +1027,16 @@ pub fn compute_handbook_file_drift(repo_root: &Path, hb: &BusinessHandbook) -> H
     let mut changed_set: HashSet<String> = HashSet::new();
     let mut working_tree_dirty = false;
 
-    if let Some(prev_head) = hb.repo_head.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
-        let out = run_git_quick(repo_root, &["diff", "--name-only", prev_head]);
+    if let Some(prev_head) = hb
+        .repo_head
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty() && !s.starts_with('-') && !s.chars().any(|c| c.is_whitespace() || c.is_control()))
+    {
+        let out = run_git_raw(
+            repo_root,
+            &["-c", "core.quotepath=false", "diff", "--name-only", prev_head, "--"],
+        );
         for line in out.lines() {
             let clean = line.trim().replace('\\', "/").trim_start_matches("./").to_string();
             if !clean.is_empty() {
@@ -1024,13 +1045,20 @@ pub fn compute_handbook_file_drift(repo_root: &Path, hb: &BusinessHandbook) -> H
         }
     }
 
-    let status_out = run_git_quick(repo_root, &["status", "--porcelain"]);
+    let status_out = run_git_raw(
+        repo_root,
+        &["-c", "core.quotepath=false", "status", "--porcelain", "-uall"],
+    );
     for line in status_out.lines() {
-        if line.len() < 4 {
+        if line.len() < 4 || !line.is_char_boundary(3) {
+            continue;
+        }
+        let prefix = &line[..3];
+        if !prefix.is_ascii() || !prefix.ends_with(' ') {
             continue;
         }
         working_tree_dirty = true;
-        let raw_path = line[3..].trim();
+        let raw_path = line.get(3..).unwrap_or("").trim();
         let effective = raw_path
             .rsplit_once(" -> ")
             .map(|(_, dst)| dst)
@@ -1082,8 +1110,15 @@ pub fn compute_handbook_file_drift(repo_root: &Path, hb: &BusinessHandbook) -> H
             }
             if action_stale {
                 screen_stale = true;
-                if !action.id.is_empty() && !stale_action_ids.contains(&action.id) {
-                    stale_action_ids.push(action.id.clone());
+                if !action.id.is_empty() {
+                    let scoped_id = if screen.id.is_empty() {
+                        action.id.clone()
+                    } else {
+                        format!("{}::{}", screen.id, action.id)
+                    };
+                    if !stale_action_ids.contains(&scoped_id) {
+                        stale_action_ids.push(scoped_id);
+                    }
                 }
             }
         }
@@ -3351,7 +3386,30 @@ mod tests {
         assert!(report.working_tree_dirty);
         assert_eq!(report.affected_files, vec!["src/cart/cart.component.ts"]);
         assert_eq!(report.stale_screen_ids, vec!["scr-cart"]);
-        assert_eq!(report.stale_action_ids, vec!["act-pay"]);
+        assert_eq!(report.stale_action_ids, vec!["scr-cart::act-pay"]);
+
+        // Verify unstaged Vietnamese UTF-8 filename + missing repo_head does not panic or drop first char
+        std::fs::write(repo.join("đơn.ts"), "export const a = 1;\n").unwrap();
+        let hb_no_head = BusinessHandbook {
+            repo_head: Some("--output=/tmp/pwn".into()), // must be ignored (flag injection guard)
+            screens: vec![HandbookScreen {
+                id: "scr-vi".into(),
+                name: "Đơn hàng".into(),
+                component_file: Some(r"C:\repo\đơn.ts:42".into()),
+                actions: vec![HandbookAction {
+                    id: "act-1".into(),
+                    code_ref: Some("src/cart/cart.component.ts:10-20".into()),
+                    ..Default::default()
+                }],
+                ..Default::default()
+            }],
+            ..Default::default()
+        };
+        let report2 = compute_handbook_file_drift(repo, &hb_no_head);
+        assert!(report2.changed_files.iter().any(|p| p == "src/cart/cart.component.ts"));
+        assert!(report2.changed_files.iter().any(|p| p == "đơn.ts"));
+        assert_eq!(report2.stale_screen_ids, vec!["scr-vi"]);
+        assert_eq!(report2.stale_action_ids, vec!["scr-vi::act-1"]);
     }
 
     #[test]

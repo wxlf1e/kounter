@@ -101,12 +101,12 @@ function buildClusterSignature(check: LiveAuditCheck): { key: string; signature:
     return { key: fallback, signature: check.detail || check.label, primaryProp: check.category };
   }
   const parts = failed
-    .map((p) => `${p.prop.trim()}: ${p.live.trim()} → ${p.figma.trim()}`)
+    .map((p) => `${(p.prop ?? '').trim()}: ${(p.live ?? '').trim()} → ${(p.figma ?? '').trim()}`)
     .sort();
   return {
     key: `${check.category}|${parts.join(' ; ')}`,
     signature: parts.join(' · '),
-    primaryProp: failed[0].prop.trim(),
+    primaryProp: (failed[0].prop ?? '').trim(),
   };
 }
 

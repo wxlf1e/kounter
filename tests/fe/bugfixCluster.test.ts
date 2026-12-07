@@ -41,9 +41,11 @@ test('clusterBugsByRootCause groups bugs sharing localized or changed files via 
     ],
   });
   const b2 = mkBug('BUG-02', {
+    status: 'be_issue',
     changedFiles: ['src/app/cart/cart.component.ts', 'src/app/cart/cart.store.ts'],
   });
   const b3 = mkBug('BUG-03', {
+    status: 'done',
     candidates: [
       {
         relPath: 'src/app/cart/cart.store.ts',
@@ -76,7 +78,7 @@ test('clusterBugsByRootCause groups bugs sharing localized or changed files via 
     clusters[0].bugs.map((b) => b.id),
     ['BUG-01', 'BUG-02', 'BUG-03'],
   );
-  assert.deepEqual(clusters[0].fixableIds, ['BUG-01', 'BUG-02', 'BUG-03']);
+  assert.deepEqual(clusters[0].fixableIds, ['BUG-01']);
   assert.equal(clusters[0].sharedFiles.length, 2);
 
   assert.deepEqual(clusterBugsByRootCause([]), []);
@@ -127,6 +129,24 @@ test('formatBugRepliesAsTsv produces clean escaped TSV for Excel and Jira', () =
   const cols2 = lines[2].split('\t');
   assert.equal(cols2[1], 'Lỗi BE');
   assert.equal(cols2[5], 'Nhờ BE kiểm tra API POST /orders trả data=null.');
+
+  // Spreadsheet formula injection & leading quote safety
+  const bFormula = mkBug('BUG-03', {
+    status: 'open',
+    title: '=HYPERLINK("http://evil")',
+    rootCause: '- gạch đầu dòng',
+    fixBrief: {
+      whatChanged: ['@Component decorator'],
+      localTestSteps: [],
+      testerReply: '"quoted" reply',
+      updatedAt: '2026-12-07T02:00:00Z',
+    },
+  });
+  const fCols = formatBugRepliesAsTsv([bFormula], { includeHeader: false }).split('\t');
+  assert.equal(fCols[2], `'=HYPERLINK("http://evil")`);
+  assert.equal(fCols[3], `'- gạch đầu dòng`);
+  assert.equal(fCols[4], `'@Component decorator`);
+  assert.equal(fCols[5], `'"quoted" reply`);
 
   assert.equal(formatBugRepliesAsTsv([]), '');
 });

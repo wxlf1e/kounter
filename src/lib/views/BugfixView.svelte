@@ -156,18 +156,28 @@
     Record<string, never>,
     'focusBugId'
   > | null>(null);
-  let loadingGraphCanvas = false;
+  let loadingGraphCanvas = $state(false);
+  let graphCanvasError = $state('');
 
-  $effect(() => {
-    if (viewMode !== 'graph' || GraphCanvasComp || loadingGraphCanvas) return;
+  function loadGraphCanvas(): void {
+    if (GraphCanvasComp || loadingGraphCanvas) return;
     loadingGraphCanvas = true;
+    graphCanvasError = '';
     void import('../components/bugfix/FeatureGraphCanvas.svelte')
       .then((mod) => {
         GraphCanvasComp = mod.default;
       })
+      .catch((err) => {
+        graphCanvasError = errMessage(err);
+      })
       .finally(() => {
         loadingGraphCanvas = false;
       });
+  }
+
+  $effect(() => {
+    if (viewMode !== 'graph' || GraphCanvasComp || loadingGraphCanvas || graphCanvasError) return;
+    loadGraphCanvas();
   });
 
   onDestroy(() => {
@@ -1325,6 +1335,13 @@
           viewMode = 'queue';
         }}
       />
+    {:else if graphCanvasError}
+      <div class="flex flex-1 flex-col items-center justify-center gap-2.5 p-6 text-center">
+        <AlertTriangle size={20} class="text-danger" />
+        <p class="text-[12.5px] text-fg-strong">Không thể nạp Bản đồ Code Graph</p>
+        <p class="max-w-sm text-[11.5px] text-muted">{graphCanvasError}</p>
+        <Button size="xs" variant="primary" onclick={loadGraphCanvas}>Thử lại</Button>
+      </div>
     {:else}
       <div class="flex flex-1 items-center justify-center font-mono text-[12px] text-muted">
         Đang nạp Bản đồ Code Graph…
@@ -1436,6 +1453,7 @@
           <div class="shrink-0 border-b border-line bg-surface/65 px-2.5 py-1.5">
             <button
               type="button"
+              aria-expanded={clustersExpanded}
               onclick={() => (clustersExpanded = !clustersExpanded)}
               class="flex w-full items-center justify-between gap-2 text-left text-[11px] font-medium text-fg-strong"
             >

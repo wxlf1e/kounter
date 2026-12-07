@@ -19,6 +19,7 @@
   import { notifications } from './lib/stores/notifications.svelte';
   import { tasks } from './lib/stores/tasks.svelte';
   import { terminalStore } from './lib/stores/terminal.svelte';
+  import { toasts } from './lib/stores/toasts.svelte';
   import { ui } from './lib/stores/ui.svelte';
   import type { EnvCheckResponse, TabId } from './lib/types';
 
@@ -51,6 +52,10 @@
       .then((mod) => {
         SettingsDialogComp = mod.default;
       })
+      .catch((err) => {
+        ui.settingsOpen = false;
+        toasts.error(err instanceof Error ? err.message : 'Không thể nạp hộp thoại Cài đặt.');
+      })
       .finally(() => {
         loadingSettingsDialog = false;
       });
@@ -62,6 +67,10 @@
     void import('./lib/components/CommandPalette.svelte')
       .then((mod) => {
         CommandPaletteComp = mod.default;
+      })
+      .catch((err) => {
+        ui.paletteOpen = false;
+        toasts.error(err instanceof Error ? err.message : 'Không thể nạp Bảng lệnh.');
       })
       .finally(() => {
         loadingCommandPalette = false;
