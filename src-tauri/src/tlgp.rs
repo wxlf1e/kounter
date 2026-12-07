@@ -1567,11 +1567,23 @@ pub fn build_tlgp_prompt(tasks_dir: &Path, task: &Value, options: &Value) -> Res
             )
         };
 
+        let native_kounter_cli = std::env::current_exe().ok().and_then(|exe| {
+            let name = exe.file_name()?.to_string_lossy().to_lowercase();
+            if name == "figma-agy-studio" || name == "figma-agy-studio.exe" {
+                Some(path_str(&exe))
+            } else {
+                None
+            }
+        });
+        let run_prefix = match native_kounter_cli {
+            Some(exe) => format!("\"{exe}\" tlgp-auto-generate"),
+            None => format!("\"{py_bin}\" \"{auto_script}\""),
+        };
         let run_cmd_live = format!(
-            "\"{py_bin}\" \"{auto_script}\" --blueprint \"{blueprint_path}\" --capture-plan \"{capture_plan_path}\" --out-dir \"{auto_out_dir}\"{delta_flags}{gdocs_flags}"
+            "{run_prefix} --blueprint \"{blueprint_path}\" --capture-plan \"{capture_plan_path}\" --out-dir \"{auto_out_dir}\"{delta_flags}{gdocs_flags}"
         );
         let run_cmd_static = format!(
-            "\"{py_bin}\" \"{auto_script}\" --blueprint \"{blueprint_path}\" --out-dir \"{auto_out_dir}\"{delta_flags}{gdocs_flags}"
+            "{run_prefix} --blueprint \"{blueprint_path}\" --out-dir \"{auto_out_dir}\"{delta_flags}{gdocs_flags}"
         );
 
         let gdocs_note = if target_doc_url.is_empty() {

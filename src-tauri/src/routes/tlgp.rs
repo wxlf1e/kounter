@@ -1,8 +1,8 @@
 //! TLGP generator, annotator, docx compile & Google Docs push routes (`/api/tasks/:id/tlgp-*`).
 
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
-use anyhow::{anyhow, Result};
+use anyhow::{anyhow, bail, Result};
 use once_cell::sync::Lazy;
 use regex::Regex;
 use serde_json::{json, Value};
@@ -211,6 +211,62 @@ pub(crate) async fn handle_locked(ctx: &mut TaskRouteCtx<'_>) -> Result<Option<A
             let scope = js::or_str(body.get("diffScope").or_else(|| body.get("scope")), "");
             let data = blocking(move || {
                 crate::tlgp::run_git_delta_analysis(&tasks_dir, &task_id, &repo_path, &base, &target, &scope)
+            })
+            .await?;
+            Ok(Some(ApiResponse::ok(data)))
+        }
+
+        ("POST", "/tlgp-auto-generate") => {
+            ctx.release_lock();
+            let t = ctx.task.clone();
+            let tlgp_mu = state.tlgp_lock_for(&task_id);
+            let _tlgp_guard = tlgp_mu.lock().await;
+            let tlgp_root = task_dir(&tasks_dir, &task_id)?.join("tlgp");
+            let blueprint = js::trim_str(body.get("blueprintPath").or_else(|| body.get("blueprint")));
+            if blueprint.is_empty() {
+                bail!("Thiếu đường dẫn blueprintPath.");
+            }
+            let out_dir = {
+                let raw = js::trim_str(body.get("outDir"));
+                if raw.is_empty() { path_str(&tlgp_root) } else { raw }
+            };
+            let capture_plan = js::trim_str(body.get("capturePlan"));
+            let rects_file = js::trim_str(body.get("rectsFile"));
+            let git_delta_repo = js::trim_str(body.get("gitDeltaRepo"));
+            let git_delta_base = js::or_str(body.get("gitDeltaBase"), "master");
+            let git_delta_target = js::or_str(body.get("gitDeltaTarget"), "HEAD");
+            let git_delta_scope = js::trim_str(body.get("gitDeltaScope"));
+            let gdocs_id = js::trim_str(body.get("gdocsId"));
+            let gdocs_mode = js::or_str(body.get("gdocsMode"), "upsert_module");
+            let gdocs_tab = js::trim_str(body.get("gdocsTab"));
+            let create_backup = body.get("createBackup") == Some(&Value::Bool(true));
+            let number_headings = body.get("numberHeadings") == Some(&Value::Bool(true));
+            let data = blocking(move || {
+                let _ = crate::tlgp::materialize_tlgp_toolkit(&tlgp_root);
+                let opts = tlgp_engine::auto_gen::AutoGenOptions {
+                    blueprint: PathBuf::from(&blueprint),
+                    out_dir: PathBuf::from(&out_dir),
+                    capture_plan: if capture_plan.is_empty() { None } else { Some(PathBuf::from(capture_plan)) },
+                    capture_script: Some(tlgp_root.join("tlgp_live_capture.mjs")),
+                    rects_file: if rects_file.is_empty() { None } else { Some(PathBuf::from(rects_file)) },
+                    git_delta_repo: if git_delta_repo.is_empty() { None } else { Some(PathBuf::from(git_delta_repo)) },
+                    git_delta_base,
+                    git_delta_target,
+                    git_delta_scope,
+                    gdocs_id,
+                    gdocs_mode,
+                    gdocs_tab,
+                    create_backup,
+                    number_headings,
+                };
+                let mut res = tlgp_engine::auto_gen::run_auto_generate(&opts)?;
+                let files = crate::tlgp::list_tlgp_files(&tasks_dir, &task_id, &repo_path, Some(&t))?;
+                let auto_annotated = crate::tlgp::list_auto_annotated_groups(&tasks_dir, &task_id)?;
+                if let Some(obj) = res.as_object_mut() {
+                    obj.insert("files".into(), Value::Array(files));
+                    obj.insert("autoAnnotated".into(), Value::Array(auto_annotated));
+                }
+                Ok(res)
             })
             .await?;
             Ok(Some(ApiResponse::ok(data)))

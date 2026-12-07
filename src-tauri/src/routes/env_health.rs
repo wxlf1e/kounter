@@ -1,7 +1,7 @@
 //! Environment preflight diagnostics (`GET /api/env-check`).
 
 use std::net::SocketAddr;
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::time::Duration;
 
 use serde_json::{json, Value};
@@ -171,30 +171,14 @@ pub(crate) fn run_environment_health_check(
         },
     }));
 
-    // 8. Python + python-docx + Pillow (for TLGP standalone engine)
-    let docx_py = crate::tlgp::resolve_docx_python();
-    let any_py = if !docx_py.is_empty() {
-        Some(PathBuf::from(&docx_py))
-    } else {
-        util::resolve_bin_in_path("python3")
-    };
+    // 8. TLGP Engine (100% Native Rust — zero Python/Pillow/python-docx required!)
     checks.push(json!({
         "id": "python",
-        "label": "Python TLGP (python-docx + Pillow)",
-        "status": if !docx_py.is_empty() { "ok" } else if any_py.is_some() { "warn" } else { "missing" },
-        "detail": if !docx_py.is_empty() {
-            docx_py.clone()
-        } else if let Some(ref p) = any_py {
-            format!("{} (thiếu python-docx hoặc Pillow)", path_str(p))
-        } else {
-            "Không tìm thấy python3".into()
-        },
-        "hint": if !docx_py.is_empty() {
-            "Xuất ảnh đánh số & file Word .docx hoạt động độc lập, không cần ~/tlgp-tools"
-        } else {
-            "Cài python-docx và Pillow để xuất file Word .docx TLGP"
-        },
-        "fixCommand": if !docx_py.is_empty() { Value::Null } else { json!("python3 -m pip install python-docx Pillow") },
+        "label": "TLGP Engine (Native Rust)",
+        "status": "ok",
+        "detail": "Built-in tlgp-engine (0 Python — PNG, .docx, Google Docs, Git Delta)",
+        "hint": "Tạo ảnh khung đỏ, biên dịch .docx, phân tích Git Delta và đẩy Google Docs chạy native 100% bằng Rust",
+        "fixCommand": Value::Null,
     }));
 
     // 9. Google Docs CLI

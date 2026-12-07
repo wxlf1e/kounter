@@ -2,6 +2,10 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
 fn main() {
+    let args: Vec<String> = std::env::args().collect();
+    if args.get(1).map(String::as_str) == Some("tlgp-auto-generate") {
+        std::process::exit(tlgp_engine::auto_gen::run_cli(&args[2..]));
+    }
     figma_agy_studio_lib::run()
 }
 

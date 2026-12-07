@@ -753,3 +753,102 @@ pub fn compile_specs_to_docx(out_path: &Path, spec_files: &[PathBuf]) -> Result<
         "engine": "rust",
     }))
 }
+
+/// Compile `auto_gen` `processed_sections` directly into a Viettel OA TLGP 2 `.docx`
+/// (1:1 match with `tlgp_auto_generate.py::_compile_docx`).
+pub fn compile_processed_sections_to_docx(
+    module_title: &str,
+    sections: &[Value],
+    out_dir: &Path,
+    docx_path: &Path,
+    section_prefix: &str,
+) -> Result<()> {
+    let starts = parse_section_prefix_starts(if section_prefix.trim().is_empty() {
+        "1.4"
+    } else {
+        section_prefix
+    });
+
+    let mut doc = DocxBuilder::new();
+    doc.add_heading(module_title, 3, 15.0);
+
+    for sec in sections {
+        let title = value_as_str(sec.get("title"));
+        let desc = value_as_str(sec.get("description"));
+        let change_summary = value_as_str(sec.get("changeSummary"));
+
+        doc.add_heading(&title, 4, 14.0);
+        doc.add_heading("Thông tin chung về chức năng", 5, 13.0);
+        doc.add_labeled_para("Vai trò nghiệp vụ: ", &desc);
+        if !change_summary.is_empty() {
+            doc.add_labeled_para("Phạm vi nâng cấp: ", &change_summary);
+        }
+
+        doc.add_heading("Mô tả các thành phần trên màn hình", 5, 13.0);
+        if let Some(imgs) = sec.get("annotatedImages").and_then(Value::as_array) {
+            for rel_v in imgs {
+                let rel_s = value_as_str(Some(rel_v));
+                if rel_s.is_empty() {
+                    continue;
+                }
+                let img_abs = out_dir.join(&rel_s);
+                if img_abs.is_file() {
+                    let _ = doc.add_centered_png(&img_abs);
+                }
+            }
+        }
+
+        let items = sec
+            .get("items")
+            .and_then(Value::as_array)
+            .cloned()
+            .unwrap_or_default();
+        let mut rows: Vec<Vec<String>> = Vec::with_capacity(items.len());
+        for (r_idx, it) in items.iter().enumerate() {
+            let ml = match it.get("maxLength") {
+                None | Some(Value::Null) => String::new(),
+                other => value_as_str(other),
+            };
+            rows.push(vec![
+                (r_idx + 1).to_string(),
+                value_as_str(it.get("label")),
+                value_as_str(it.get("controlType")),
+                if it.get("required").and_then(Value::as_bool).unwrap_or(false) {
+                    "Có".to_string()
+                } else {
+                    "Không".to_string()
+                },
+                ml,
+                if it.get("editable").and_then(Value::as_bool).unwrap_or(false) {
+                    "Có".to_string()
+                } else {
+                    "Không".to_string()
+                },
+                value_as_str(it.get("description")),
+            ]);
+        }
+        doc.add_table(&UI_HEADERS, &UI_WIDTHS_TWIPS, &rows, &[0, 3, 4, 5]);
+
+        doc.add_heading("Xử lý luồng sự kiện tương tác", 5, 13.0);
+        let inters: Vec<Vec<String>> = sec
+            .get("interactions")
+            .and_then(Value::as_array)
+            .map(|arr| {
+                arr.iter()
+                    .filter(|it| it.is_object())
+                    .map(|it| vec![value_as_str(it.get("action")), value_as_str(it.get("reaction"))])
+                    .collect()
+            })
+            .unwrap_or_default();
+        if !inters.is_empty() {
+            doc.add_table(&INTERACTION_HEADERS, &INTER_WIDTHS_TWIPS, &inters, &[]);
+        }
+    }
+
+    if let Some(parent) = docx_path.parent() {
+        std::fs::create_dir_all(parent)?;
+    }
+    let bytes = doc.build_docx_bytes(starts)?;
+    std::fs::write(docx_path, bytes)?;
+    Ok(())
+}

@@ -720,3 +720,239 @@ print("DOCX_PARITY_OK", a["inline_shapes"], len(a["tables"]))
     );
     assert!(String::from_utf8_lossy(&cmp_out.stdout).contains("DOCX_PARITY_OK"));
 }
+
+#[test]
+fn parity_auto_gen_optimizer_and_outputs_match_python() {
+    let py_script = scripts_dir().join("tlgp_auto_generate.py");
+    if !py_script.is_file() {
+        return;
+    }
+    let tmp = tempfile::tempdir().unwrap();
+
+    // 1. Unit optimizer parity: 23 items (2 dividers + 1 mergeGroup pair + 1 priority-2 item) -> capped <= 20
+    let mut over_items: Vec<Value> = (1..=18)
+        .map(|i| {
+            json!({
+                "label": format!("Field {i}"),
+                "controlType": "Text",
+                "required": false,
+                "editable": false,
+                "bounds": [10, i * 20, 200, i * 20 + 16],
+                "priority": 1
+            })
+        })
+        .collect();
+    over_items.push(json!({
+        "label": "Label Email",
+        "controlType": "Text",
+        "mergeGroup": "email",
+        "bounds": [10, 400, 100, 416],
+        "priority": 1
+    }));
+    over_items.push(json!({
+        "label": "Input Email",
+        "controlType": "TextField",
+        "mergeGroup": "email",
+        "bounds": [10, 418, 220, 450],
+        "priority": 1
+    }));
+    over_items.push(json!({
+        "label": "Divider 1",
+        "controlType": "Divider",
+        "bounds": [10, 460, 220, 462],
+        "priority": 3
+    }));
+    over_items.push(json!({
+        "label": "Divider 2",
+        "controlType": "Divider",
+        "bounds": [10, 470, 220, 472],
+        "priority": 3
+    }));
+    over_items.push(json!({
+        "label": "Icon trang trí",
+        "controlType": "Icon",
+        "bounds": [10, 480, 30, 500],
+        "priority": 2
+    }));
+
+    let (rs_opt, rs_notes) =
+        tlgp_engine::auto_gen::optimizer::optimize_component_items(&over_items, 20);
+    assert_eq!(rs_opt.len(), 20);
+    assert_eq!(rs_notes.len(), 3); // 2 dividers dropped + 1 mergeGroup merged -> 20!
+
+    // 2. Full end-to-end blueprint with:
+    //    - Tiny static component (<8 units) that Phase 1 Knapsack inlines into main screen
+    //    - Protected modal (different captureRef / keyword "Popup") that stays separate
+    //    - Large static component (>=8 units) nested inside main screen via refSectionId
+    let main_png = tmp.path().join("main.png");
+    let modal_png = tmp.path().join("modal.png");
+    image::RgbImage::from_pixel(1400, 900, image::Rgb([245, 247, 250]))
+        .save(&main_png)
+        .unwrap();
+    image::RgbImage::from_pixel(600, 400, image::Rgb([255, 255, 255]))
+        .save(&modal_png)
+        .unwrap();
+
+    let table_items: Vec<Value> = (1..=8)
+        .map(|i| {
+            json!({
+                "label": format!("Cột {i}"),
+                "controlType": "Text",
+                "required": false,
+                "editable": false,
+                "description": format!("Hiển thị cột {i}"),
+                "bounds": [60 + (i - 1) * 140, 280, 180 + (i - 1) * 140, 320]
+            })
+        })
+        .collect();
+
+    let bp = json!({
+        "moduleTitle": "Phân hệ Nhân sự",
+        "sectionTitle": "Chi tiết các chức năng yêu cầu",
+        "sectionPrefix": "1.4",
+        "outputName": "TLGP_NhanSu",
+        "docMode": "upgrade",
+        "baseRef": "master",
+        "sourceImage": main_png.to_str().unwrap(),
+        "maxUnits": 20,
+        "minComponentUnits": 8,
+        "sections": [
+            {
+                "id": "tiny_header",
+                "title": "Component Thanh tiêu đề",
+                "isScreen": false,
+                "description": "Tiêu đề trang",
+                "crop": [40, 20, 1360, 110],
+                "items": [
+                    { "label": "Tiêu đề", "controlType": "Text", "required": false, "editable": false, "description": "Tên trang", "bounds": [50, 30, 300, 70] },
+                    { "label": "Nút Thêm mới", "controlType": "Button", "required": false, "editable": false, "changeType": "added", "description": "Mở popup tạo mới", "bounds": [1150, 30, 1340, 72] }
+                ],
+                "interactions": [{ "action": "Click Thêm mới", "reaction": "Mở Popup tạo mới" }],
+                "apis": []
+            },
+            {
+                "id": "data_table",
+                "title": "Component Bảng dữ liệu",
+                "isScreen": false,
+                "hasExpandedState": true,
+                "description": "Bảng danh sách nhân sự",
+                "crop": [40, 250, 1360, 700],
+                "items": table_items,
+                "interactions": [{ "action": "Click dòng", "reaction": "Mở chi tiết" }],
+                "apis": []
+            },
+            {
+                "id": "popup_create",
+                "title": "Component Popup tạo mới",
+                "isScreen": false,
+                "sourceImage": modal_png.to_str().unwrap(),
+                "description": "Popup thêm nhân sự mới",
+                "crop": [0, 0, 600, 400],
+                "items": [
+                    { "label": "Họ tên", "controlType": "TextField", "required": true, "maxLength": 100, "editable": true, "changeType": "added", "description": "Nhập họ tên", "bounds": [40, 80, 560, 120] },
+                    { "label": "Lưu", "controlType": "Button", "required": false, "editable": false, "description": "Lưu thông tin", "bounds": [420, 320, 560, 360] }
+                ],
+                "interactions": [{ "action": "Click Lưu", "reaction": "Gọi API tạo mới" }],
+                "apis": []
+            },
+            {
+                "id": "main_screen",
+                "title": "Màn hình Danh sách nhân sự",
+                "isScreen": true,
+                "changeSummary": "Bổ sung nút Thêm mới và Popup tạo mới",
+                "description": "Quản lý danh sách nhân sự OA",
+                "crop": [0, 0, 1400, 900],
+                "items": [
+                    { "label": "Thanh tiêu đề", "controlType": "Component", "refSectionId": "tiny_header", "required": false, "editable": false, "description": "Khối tiêu đề", "bounds": [40, 20, 1360, 110] },
+                    { "label": "Bảng dữ liệu", "controlType": "Component", "refSectionId": "data_table", "required": false, "editable": false, "description": "Khối bảng", "bounds": [40, 250, 1360, 700] }
+                ],
+                "interactions": [],
+                "apis": []
+            }
+        ]
+    });
+
+    let rs_out_dir = tmp.path().join("rs_auto");
+    let rs_res = tlgp_engine::auto_gen::pipeline::build_tlgp_outputs(&bp, &rs_out_dir, None).unwrap();
+    assert_eq!(rs_res["ok"], json!(true));
+    assert_eq!(rs_res["engine"], json!("rust"));
+    assert!(PathBuf::from(rs_res["docxPath"].as_str().unwrap()).is_file());
+    assert!(PathBuf::from(rs_res["verifyGridPath"].as_str().unwrap()).is_file());
+    let rs_spec: Value =
+        serde_json::from_str(&std::fs::read_to_string(rs_out_dir.join("spec.json")).unwrap()).unwrap();
+    let rs_editable_idx: Value = serde_json::from_str(
+        &std::fs::read_to_string(rs_out_dir.join("editable/editable_index.json")).unwrap(),
+    )
+    .unwrap();
+
+    // Verify tiny_header was dissolved into main_screen, while data_table & popup_create stayed!
+    let rs_budget = rs_res["budget"].as_array().unwrap();
+    assert_eq!(rs_budget.len(), 3);
+    assert_eq!(rs_budget[0]["title"], json!("Component Bảng dữ liệu"));
+    assert_eq!(rs_budget[1]["title"], json!("Component Popup tạo mới"));
+    assert_eq!(rs_budget[2]["title"], json!("Màn hình Danh sách nhân sự"));
+    assert_eq!(rs_budget[2]["units"], json!(3)); // 2 inlined from tiny_header + 1 data_table
+
+    // Compare 1:1 against Python `tlgp_auto_generate.py`
+    let Some(py) = find_docx_python() else {
+        return;
+    };
+    let bp_file = tmp.path().join("blueprint.json");
+    std::fs::write(&bp_file, serde_json::to_string_pretty(&bp).unwrap()).unwrap();
+    let py_out_dir = tmp.path().join("py_auto");
+    let py_run = Command::new(&py)
+        .args([
+            py_script.to_str().unwrap(),
+            "--blueprint",
+            bp_file.to_str().unwrap(),
+            "--out-dir",
+            py_out_dir.to_str().unwrap(),
+        ])
+        .output()
+        .unwrap();
+    assert!(
+        py_run.status.success(),
+        "python auto_generate failed: {}",
+        String::from_utf8_lossy(&py_run.stderr)
+    );
+    let py_res: Value = serde_json::from_slice(&py_run.stdout).unwrap();
+    let py_spec: Value =
+        serde_json::from_str(&std::fs::read_to_string(py_out_dir.join("spec.json")).unwrap()).unwrap();
+    let py_editable_idx: Value = serde_json::from_str(
+        &std::fs::read_to_string(py_out_dir.join("editable/editable_index.json")).unwrap(),
+    )
+    .unwrap();
+
+    // 100% exact parity on optimizer budget, spec.json, and reverse-sync editable_index.json!
+    assert_eq!(rs_res["budget"], py_res["budget"]);
+    assert_eq!(rs_spec, py_spec);
+    assert_eq!(rs_editable_idx, py_editable_idx);
+
+    // Verify Rust `.docx` opens cleanly in `python-docx` with exact tables and inline image count!
+    let check_docx_py = r#"
+import docx, sys
+rs_d = docx.Document(sys.argv[1])
+py_d = docx.Document(sys.argv[2])
+rs_tbls = [[[c.text for c in r.cells] for r in t.rows] for t in rs_d.tables]
+py_tbls = [[[c.text for c in r.cells] for r in t.rows] for t in py_d.tables]
+assert rs_tbls == py_tbls, f"Tables mismatch:\nRS: {rs_tbls}\nPY: {py_tbls}"
+assert len(rs_d.inline_shapes) == len(py_d.inline_shapes), f"Images: {len(rs_d.inline_shapes)} vs {len(py_d.inline_shapes)}"
+print("AUTO_GEN_DOCX_PARITY_OK", len(rs_tbls), len(rs_d.inline_shapes))
+"#;
+    let check_out = Command::new(&py)
+        .args([
+            "-c",
+            check_docx_py,
+            rs_res["docxPath"].as_str().unwrap(),
+            py_res["docxPath"].as_str().unwrap(),
+        ])
+        .output()
+        .unwrap();
+    assert!(
+        check_out.status.success(),
+        "auto_gen docx parity failed:\nstdout: {}\nstderr: {}",
+        String::from_utf8_lossy(&check_out.stdout),
+        String::from_utf8_lossy(&check_out.stderr)
+    );
+    assert!(String::from_utf8_lossy(&check_out.stdout).contains("AUTO_GEN_DOCX_PARITY_OK"));
+}
