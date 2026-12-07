@@ -5,9 +5,11 @@
     CheckCircle2,
     ChevronDown,
     ChevronRight,
+    Copy,
     Flame,
     GitCommitHorizontal,
     ImagePlus,
+    Layers,
     ListChecks,
     Loader2,
     MessageSquare,
@@ -34,6 +36,7 @@
     shouldShowFixBriefCard,
     summarizeNetworkSnippet,
   } from '../bugfixHelpers';
+  import { clusterBugsByRootCause, formatBugRepliesAsTsv } from '../bugfixCluster';
   import BugCommitDialog from '../components/bugfix/BugCommitDialog.svelte';
   import BugFixBriefCard from '../components/bugfix/BugFixBriefCard.svelte';
   import BugInlineDiffCard from '../components/bugfix/BugInlineDiffCard.svelte';
@@ -59,6 +62,7 @@
     ParsedBugDraft,
     Task,
   } from '../types';
+  import { copyText } from '../native';
   import { cx, errMessage, modKey, type Tone } from '../utils';
 
   let { task }: { task: Task } = $props();
@@ -109,6 +113,7 @@
   let resettingWarmSession = $state(false);
   let invariantsOpen = $state(false);
   let deletingInvariantId = $state('');
+  let clustersExpanded = $state(false);
 
   const warmTurns = $derived(workspace?.warmSessionTurns ?? 0);
   const hasWarmSession = $derived(Boolean(workspace?.warmConversationId));
@@ -217,6 +222,19 @@
       return isBatchFixable(b);
     }),
   );
+
+  const rootCauseClusters = $derived(clusterBugsByRootCause(bugs, conflicts.conflicts));
+
+  const replyExportTargets = $derived.by(() => {
+    if (checkedBugIds.length > 0) {
+      const set = new Set(checkedBugIds);
+      return bugs.filter((b) => set.has(b.id));
+    }
+    const replied = bugs.filter(
+      (b) => b.status === 'done' || b.status === 'committed' || b.status === 'ready_to_test' || b.status === 'be_issue',
+    );
+    return replied.length > 0 ? replied : filteredBugs;
+  });
 
   const checkedConflictSummary = $derived.by(() => {
     if (fixableCheckedIds.length <= 1) return '';
@@ -1031,6 +1049,33 @@
     return 'neutral';
   }
 
+  function selectClusterBugs(ids: string[]): void {
+    if (ids.length === 0) return;
+    checkedBugIds = [...new Set(ids)];
+    if (!ids.includes(selectedBugId ?? '')) {
+      selectedBugId = ids[0];
+    }
+    toasts.show(`Đã chọn cụm ${ids.length} bug chung file gốc (${ids.join(', ')}).`, 'info');
+  }
+
+  async function copyBugReplies(targetBugs: BugItem[], includeHeader: boolean): Promise<void> {
+    const tsv = formatBugRepliesAsTsv(targetBugs, { includeHeader });
+    if (!tsv) {
+      toasts.show('Chưa có bug nào để copy reply.', 'info');
+      return;
+    }
+    try {
+      await copyText(tsv);
+      toasts.success(
+        targetBugs.length === 1
+          ? `Đã copy reply ${targetBugs[0].id} (dán thẳng vào Excel/Sheets).`
+          : `Đã copy ${targetBugs.length} dòng reply (TSV — dán thẳng vào Excel/Google Sheets/Jira).`,
+      );
+    } catch {
+      toasts.error('Không thể copy vào clipboard.');
+    }
+  }
+
   function handleCommitted(res: CommitExecuteResponse): void {
     workspace = res.workspace;
     void loadState(task.id, false);
@@ -1201,16 +1246,29 @@
       {/if}
     </div>
 
-    {#if doneBugs.length > 0}
+    {#if bugs.length > 0}
       <div class="flex shrink-0 items-center gap-1.5">
-        <Button
-          size="xs"
-          variant="primary"
-          icon={GitCommitHorizontal}
-          onclick={() => (commitDialogOpen = true)}
-        >
-          Commit đã xong ({doneBugs.length})
-        </Button>
+        {#if replyExportTargets.length > 0}
+          <Button
+            size="xs"
+            variant="outline"
+            icon={Copy}
+            onclick={() => void copyBugReplies(replyExportTargets, true)}
+            title="Copy bảng phản hồi Tester dạng TSV để dán thẳng vào Excel / Google Sheets / Jira"
+          >
+            Copy Reply ({replyExportTargets.length})
+          </Button>
+        {/if}
+        {#if doneBugs.length > 0}
+          <Button
+            size="xs"
+            variant="primary"
+            icon={GitCommitHorizontal}
+            onclick={() => (commitDialogOpen = true)}
+          >
+            Commit đã xong ({doneBugs.length})
+          </Button>
+        {/if}
       </div>
     {/if}
   </div>
@@ -1340,6 +1398,68 @@
             </button>
           {/if}
         </div>
+
+        <!-- Root-Cause Cluster Ribbon -->
+        {#if rootCauseClusters.length > 0}
+          <div class="shrink-0 border-b border-line bg-surface/65 px-2.5 py-1.5">
+            <button
+              type="button"
+              onclick={() => (clustersExpanded = !clustersExpanded)}
+              class="flex w-full items-center justify-between gap-2 text-left text-[11px] font-medium text-fg-strong"
+            >
+              <span class="inline-flex items-center gap-1.5">
+                <Layers size={12} class="text-accent" />
+                <span>Gom theo file gốc ({rootCauseClusters.length} cụm liên quan)</span>
+              </span>
+              {#if clustersExpanded}
+                <ChevronDown size={12} class="text-muted" />
+              {:else}
+                <ChevronRight size={12} class="text-muted" />
+              {/if}
+            </button>
+            {#if clustersExpanded}
+              <div class="mt-2 flex flex-col gap-1.5">
+                {#each rootCauseClusters as cluster (cluster.id)}
+                  <div class="flex flex-col gap-1 rounded-[5px] border border-line bg-bg px-2 py-1.5">
+                    <div class="flex items-center justify-between gap-1.5">
+                      <span
+                        class="truncate font-mono text-[10.5px] font-semibold text-fg-strong"
+                        title={cluster.sharedFiles.join(', ')}
+                      >
+                        {cluster.label}
+                      </span>
+                      <Badge tone="info">{cluster.bugs.length} bug</Badge>
+                    </div>
+                    <div class="flex flex-wrap items-center justify-between gap-1.5">
+                      <span class="truncate font-mono text-[10px] text-muted">
+                        {cluster.bugs.map((b) => b.id).join(', ')}
+                      </span>
+                      {#if cluster.fixableIds.length > 0}
+                        <div class="flex items-center gap-1">
+                          <button
+                            type="button"
+                            onclick={() => selectClusterBugs(cluster.fixableIds)}
+                            class="rounded-[4px] border border-line bg-surface px-1.5 py-0.5 text-[10px] font-medium text-fg hover:bg-surface-2"
+                          >
+                            Chọn cụm
+                          </button>
+                          <button
+                            type="button"
+                            disabled={isBusy}
+                            onclick={() => void runFixForBugs(cluster.fixableIds)}
+                            class="rounded-[4px] bg-accent/15 px-1.5 py-0.5 text-[10px] font-semibold text-accent hover:bg-accent/25 disabled:opacity-45"
+                          >
+                            Sửa ({cluster.fixableIds.length})
+                          </button>
+                        </div>
+                      {/if}
+                    </div>
+                  </div>
+                {/each}
+              </div>
+            {/if}
+          </div>
+        {/if}
 
         <!-- Bug Cards Scroll List -->
         <div class="flex min-h-0 flex-1 flex-col divide-y divide-line overflow-y-auto">
@@ -1502,6 +1622,15 @@
                 class="flex h-6.5 w-6.5 items-center justify-center rounded-[5px] border border-line bg-bg text-muted transition-colors hover:border-line-strong hover:bg-surface-2 hover:text-fg-strong"
               >
                 <Network size={13} />
+              </button>
+              <button
+                type="button"
+                onclick={() => void copyBugReplies([selectedBug], false)}
+                title="Copy 1 dòng Reply Excel / Jira cho bug này"
+                aria-label="Copy dòng Reply Excel"
+                class="flex h-6.5 w-6.5 items-center justify-center rounded-[5px] border border-line bg-bg text-muted transition-colors hover:border-line-strong hover:bg-surface-2 hover:text-fg-strong"
+              >
+                <Copy size={13} />
               </button>
               <button
                 type="button"
