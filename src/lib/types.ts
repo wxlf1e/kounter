@@ -943,6 +943,7 @@ export interface TlgpInfoResponse {
   git: GitBranchesInfo;
   files: ToolFile[];
   autoAnnotated?: TlgpAutoAnnotatedGroup[];
+  verifyGridRelPath?: string | null;
   history?: TlgpHistoryEntry[];
 }
 

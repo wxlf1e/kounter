@@ -764,8 +764,7 @@ pub fn build_verify_contact_sheet(
     let header_h: u32 = 32;
     let pad: u32 = 14;
 
-    let mut rendered_tiles: Vec<RgbImage> = Vec::with_capacity(entries.len());
-    for (caption, img_p) in &entries {
+    let render_tile = |(caption, img_p): &(String, PathBuf)| -> Result<RgbImage> {
         let rgb = image::open(img_p)?.to_rgb8();
         let iw = rgb.width().max(1);
         let ih = rgb.height().max(1);
@@ -795,8 +794,27 @@ pub fn build_verify_contact_sheet(
             TILE_BORDER,
             1,
         );
-        rendered_tiles.push(tile);
-    }
+        Ok(tile)
+    };
+
+    let rendered_tiles: Vec<RgbImage> = if entries.len() <= 1 {
+        entries.iter().map(render_tile).collect::<Result<Vec<_>>>()?
+    } else {
+        std::thread::scope(|s| -> Result<Vec<RgbImage>> {
+            let handles: Vec<_> = entries
+                .iter()
+                .map(|ent| s.spawn(move || render_tile(ent)))
+                .collect();
+            let mut out = Vec::with_capacity(handles.len());
+            for h in handles {
+                out.push(
+                    h.join()
+                        .map_err(|_| anyhow::anyhow!("Contact sheet tile worker panicked"))??,
+                );
+            }
+            Ok(out)
+        })?
+    };
 
     let rows = (rendered_tiles.len() as u32 + cols - 1) / cols;
     let mut row_heights: Vec<u32> = Vec::with_capacity(rows as usize);

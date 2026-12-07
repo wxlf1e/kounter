@@ -144,6 +144,7 @@
   let git = $state<GitBranchesInfo>({ currentBranch: '', branches: [] });
   let files = $state<ToolFile[]>([]);
   let autoAnnotated = $state<TlgpAutoAnnotatedGroup[]>([]);
+  let verifyGridRelPath = $state<string | null>(null);
   let tlgpHistory = $state<TlgpHistoryEntry[]>([]);
 
   let mediaItems = $state<TlgpMediaItem[]>([]);
@@ -326,6 +327,7 @@
       git = data.git ?? { currentBranch: '', branches: [] };
       files = data.files ?? [];
       autoAnnotated = data.autoAnnotated ?? [];
+      verifyGridRelPath = data.verifyGridRelPath ?? null;
       if (data.history) tlgpHistory = data.history;
       void refreshBranchScopes();
     } catch (err) {
@@ -1002,6 +1004,7 @@
         lastGdocsPush = null;
         files = [];
         autoAnnotated = [];
+        verifyGridRelPath = null;
         tlgpHistory = [];
         infoError = null;
       }
@@ -1947,6 +1950,41 @@
                 {/if}
               </div>
             {:else}
+              {#if verifyGridRelPath}
+                <div class="mb-3 flex items-center justify-between gap-3 rounded-md border border-line bg-surface/60 px-3 py-2">
+                  <div class="flex min-w-0 items-center gap-2.5">
+                    <button
+                      type="button"
+                      onclick={() => (ui.lightboxSrc = taskFileUrl(taskId, verifyGridRelPath ?? '', imgBust))}
+                      class="h-10 w-16 shrink-0 overflow-hidden rounded border border-line bg-bg transition-colors hover:border-line-strong"
+                      title="Bấm để soi lưới kiểm tra tổng thể"
+                    >
+                      <img
+                        src={taskFileUrl(taskId, verifyGridRelPath, imgBust)}
+                        alt="Lưới kiểm tra tổng thể"
+                        loading="lazy"
+                        class="h-full w-full object-cover"
+                      />
+                    </button>
+                    <div class="min-w-0">
+                      <div class="truncate text-[11.5px] font-medium text-fg-strong">
+                        Lưới kiểm tra nhanh (<code class="font-mono text-[10.5px]">_verify_grid.png</code>)
+                      </div>
+                      <div class="truncate text-[10.5px] text-muted">
+                        Soi toàn bộ màn hình &amp; số khung đỏ trong 1 khung hình duy nhất trước khi xuất
+                      </div>
+                    </div>
+                  </div>
+                  <Button
+                    size="xs"
+                    variant="secondary"
+                    icon={ScanSearch}
+                    onclick={() => (ui.lightboxSrc = taskFileUrl(taskId, verifyGridRelPath ?? '', imgBust))}
+                  >
+                    Soi lưới
+                  </Button>
+                </div>
+              {/if}
               <!-- Flat 2-Layer Gallery (zero nested boxes or numbered badges) -->
               <div class="grid grid-cols-1 gap-4 @min-[1000px]:grid-cols-2">
                 {#each displayAnnotatedGroups as group (group.key)}

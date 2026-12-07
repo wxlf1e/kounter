@@ -31,12 +31,14 @@ pub(crate) async fn handle_locked(ctx: &mut TaskRouteCtx<'_>) -> Result<Option<A
             let data = blocking(move || {
                 let files = crate::tlgp::list_tlgp_files(&tasks_dir, &task_id, &repo_path, Some(&t))?;
                 let auto_annotated = crate::tlgp::list_auto_annotated_groups(&tasks_dir, &task_id)?;
+                let verify_grid = crate::tlgp::find_latest_verify_grid(&tasks_dir, &task_id);
                 Ok(json!({
                     "ok": true,
                     "status": crate::tlgp::get_tlgp_skill_status(),
                     "git": crate::git::get_git_branches_info(&repo_path),
                     "files": files,
                     "autoAnnotated": auto_annotated,
+                    "verifyGridRelPath": verify_grid,
                     "history": read_history_json(&hist_path),
                 }))
             })

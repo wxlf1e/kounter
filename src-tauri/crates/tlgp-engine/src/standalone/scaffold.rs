@@ -429,10 +429,21 @@ pub fn scaffold_workspace(opts: &ScaffoldOptions) -> Result<(Value, Value)> {
         }
     }
 
-    // Export sub-components (every component that has children)
+    // Export sub-components in parallel across CPU cores via `std::thread::scope`
     let mut comp_raw_map: HashMap<String, String> = HashMap::new();
     let mut comp_ann_map: HashMap<String, Vec<String>> = HashMap::new();
     let pad: i64 = 12;
+
+    struct SubCompJob {
+        fname: String,
+        cx1: u32,
+        cy1: u32,
+        cx2: u32,
+        cy2: u32,
+        kids: Vec<Value>,
+    }
+
+    let mut sub_jobs: Vec<SubCompJob> = Vec::new();
     for (cid, c) in &comps {
         let kids: Vec<Value> = c
             .get("childrenIds")
@@ -458,7 +469,6 @@ pub fn scaffold_workspace(opts: &ScaffoldOptions) -> Result<(Value, Value)> {
         if cx2 <= cx1 || cy2 <= cy1 {
             continue;
         }
-        let crop_im = imageops::crop_imm(&src_im, cx1, cy1, cx2 - cx1, cy2 - cy1).to_image();
         let slug = slugify(c.get("label").and_then(Value::as_str).unwrap_or(""), "comp");
         let cleaned_id = NON_ALNUM_RE.replace_all(cid, "");
         let short_id: String = if cleaned_id.is_empty() {
@@ -467,19 +477,69 @@ pub fn scaffold_workspace(opts: &ScaffoldOptions) -> Result<(Value, Value)> {
             cleaned_id.chars().take(6).collect()
         };
         let fname = format!("comp_{slug}_{short_id}.png");
-        crop_im.save_with_format(raw_dir.join(&fname), image::ImageFormat::Png)?;
+        comp_raw_map.insert(cid.clone(), format!("raw/{fname}"));
+        comp_ann_map.insert(cid.clone(), vec![format!("annotated/{fname}")]);
+        sub_jobs.push(SubCompJob {
+            fname,
+            cx1,
+            cy1,
+            cx2,
+            cy2,
+            kids,
+        });
+    }
+
+    let render_one = |job: &SubCompJob| -> Result<()> {
+        let crop_im = imageops::crop_imm(
+            &src_im,
+            job.cx1,
+            job.cy1,
+            job.cx2 - job.cx1,
+            job.cy2 - job.cy1,
+        )
+        .to_image();
+        crop_im.save_with_format(raw_dir.join(&job.fname), image::ImageFormat::Png)?;
         let ann_crop = paint_annotations(
             &crop_im,
-            &kids,
-            cx1 as i32,
-            cy1 as i32,
+            &job.kids,
+            job.cx1 as i32,
+            job.cy1 as i32,
             img_w,
             &render_style,
             &custom_styles,
         );
-        ann_crop.save_with_format(ann_dir.join(&fname), image::ImageFormat::Png)?;
-        comp_raw_map.insert(cid.clone(), format!("raw/{fname}"));
-        comp_ann_map.insert(cid.clone(), vec![format!("annotated/{fname}")]);
+        ann_crop.save_with_format(ann_dir.join(&job.fname), image::ImageFormat::Png)?;
+        Ok(())
+    };
+
+    if sub_jobs.len() <= 1 {
+        for job in &sub_jobs {
+            render_one(job)?;
+        }
+    } else {
+        let max_workers = std::thread::available_parallelism()
+            .map(|n| n.get())
+            .unwrap_or(4)
+            .min(sub_jobs.len())
+            .max(1);
+        let chunk_size = (sub_jobs.len() + max_workers - 1) / max_workers;
+        std::thread::scope(|s| -> Result<()> {
+            let mut handles = Vec::new();
+            for chunk in sub_jobs.chunks(chunk_size) {
+                let render_ref = &render_one;
+                handles.push(s.spawn(move || -> Result<()> {
+                    for job in chunk {
+                        render_ref(job)?;
+                    }
+                    Ok(())
+                }));
+            }
+            for h in handles {
+                h.join()
+                    .map_err(|_| anyhow!("Worker thread panicked while rendering TLGP sub-component"))??;
+            }
+            Ok(())
+        })?;
     }
 
     // Preserve existing spec.json metadata & standalone modal/drawer nodes

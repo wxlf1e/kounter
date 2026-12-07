@@ -113,10 +113,8 @@ pub fn materialize_tlgp_toolkit(dir: &Path) -> Result<PathBuf> {
     Ok(auto_py)
 }
 
-/// Port of `getTlgpSkillStatus` (blocking: spawns python).
+/// Fast native TLGP status (zero Python subprocesses — all TLGP rendering, .docx & GDocs run in Rust `tlgp-engine`).
 pub fn get_tlgp_skill_status() -> Value {
-    let python_bin = resolve_docx_python();
-    let pillow_available = !python_bin.is_empty() || python_can_import("python3", "import PIL");
     let gdocs = crate::tlgp_gdocs::get_gdocs_status();
     let gdocs_skill_exists = gdocs_skill_path().exists();
     let gdocs_cli_ready = gdocs.get("gdocsCliReady").and_then(Value::as_bool).unwrap_or(false);
@@ -134,9 +132,10 @@ pub fn get_tlgp_skill_status() -> Value {
         "gdocsTokenFile": gdocs["gdocsTokenFile"],
         "gdocsAuthSource": gdocs["gdocsAuthSource"],
         "gdocsAuthError": gdocs["gdocsAuthError"],
-        "pythonDocxAvailable": !python_bin.is_empty(),
-        "pythonBin": if python_bin.is_empty() { "python3".to_string() } else { python_bin },
-        "pillowAvailable": pillow_available,
+        "nativeRustEngine": true,
+        "pythonDocxAvailable": true,
+        "pythonBin": "native-rust (tlgp-engine)",
+        "pillowAvailable": true,
     })
 }
 
@@ -1924,6 +1923,41 @@ pub fn list_auto_annotated_groups(tasks_dir: &Path, task_id: &str) -> Result<Vec
         .into_iter()
         .map(|(group, rel_paths)| json!({ "group": group, "relPaths": rel_paths }))
         .collect())
+}
+
+/// Locate the newest `_verify_grid.png` contact sheet under `<taskDir>/tlgp/` (depth 0..2).
+pub fn find_latest_verify_grid(tasks_dir: &Path, task_id: &str) -> Option<String> {
+    let tdir = task_dir(tasks_dir, task_id).ok()?;
+    let tlgp_root = tdir.join("tlgp");
+    if !tlgp_root.is_dir() {
+        return None;
+    }
+    let mut cands: Vec<PathBuf> = Vec::new();
+    let direct = tlgp_root.join("_verify_grid.png");
+    if direct.is_file() {
+        cands.push(direct);
+    }
+    if let Ok(rd) = std::fs::read_dir(&tlgp_root) {
+        for ent in rd.flatten() {
+            let p = ent.path();
+            if p.is_dir() {
+                let g = p.join("_verify_grid.png");
+                if g.is_file() {
+                    cands.push(g);
+                }
+            }
+        }
+    }
+    cands.sort_by(|a, b| {
+        let ma = std::fs::metadata(a).and_then(|m| m.modified()).ok();
+        let mb = std::fs::metadata(b).and_then(|m| m.modified()).ok();
+        mb.cmp(&ma).then_with(|| a.cmp(b))
+    });
+    cands.first().and_then(|p| {
+        p.strip_prefix(&tdir)
+            .ok()
+            .map(|r| r.to_string_lossy().replace('\\', "/"))
+    })
 }
 
 #[cfg(test)]
