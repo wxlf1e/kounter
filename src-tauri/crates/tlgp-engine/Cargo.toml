@@ -7,7 +7,9 @@ description = "Native Rust TLGP engine: Git delta analyzer & Google Docs determi
 [dependencies]
 anyhow = "1"
 chrono = "0.4"
+crc32fast = "1.5"
 dirs = "6"
+flate2 = "1"
 hex = "0.4"
 icu_normalizer = { version = "2.4", default-features = false, features = ["compiled_data"] }
 image = { version = "0.25", default-features = false, features = ["png"] }

@@ -1147,31 +1147,20 @@ fn export_single_source(src: &ResolvedSource, options: &Value) -> Result<(Value,
     if engine_dir.file_name().and_then(|s| s.to_str()) == Some("editable") {
         engine_dir = engine_dir.parent().unwrap_or(engine_dir);
     }
-    let engine_script = materialize_standalone_engine(engine_dir)?;
-    let py = tlgp_venv_python();
+    let _ = materialize_standalone_engine(engine_dir);
 
-    let out = Command::new(&py)
-        .args([
-            &path_str(&engine_script),
-            "scaffold",
-            &path_str(&ws_path),
-            &path_str(&src.image_abs_path),
-            &path_str(&src.export_dir),
-            &section_prefix,
-            &section_title,
-            &module_title,
-            &screen_location,
-        ])
-        .output()
-        .map_err(|e| anyhow!("Khong chay duoc Python TLGP engine ({py}): {e}. Can cai Pillow (`pip install Pillow python-docx`)."))?;
-
-    if !out.status.success() {
-        bail!(
-            "Lỗi xuất ảnh / scaffold TLGP ({}): {}",
-            src.screen_name,
-            String::from_utf8_lossy(&out.stderr).trim()
-        );
-    }
+    let (updated_ws, spec) = tlgp_engine::standalone::scaffold::scaffold_workspace(
+        &tlgp_engine::standalone::scaffold::ScaffoldOptions {
+            ws_path: ws_path.clone(),
+            img_path: src.image_abs_path.clone(),
+            export_dir: src.export_dir.clone(),
+            section_prefix,
+            section_title,
+            module_title,
+            screen_location,
+        },
+    )
+    .map_err(|e| anyhow!("Lỗi xuất ảnh / scaffold TLGP ({}): {e}", src.screen_name))?;
 
     // Keep top-level auto-generated annotated PNG in sync when user edits boxes in `Chỉnh khung`
     if let Some(ref target_png) = src.sync_annotated_target {
@@ -1184,9 +1173,6 @@ fn export_single_source(src: &ResolvedSource, options: &Value) -> Result<(Value,
         }
     }
 
-    let spec_path = src.export_dir.join("spec.json");
-    let spec: Value = serde_json::from_str(&std::fs::read_to_string(&spec_path)?)?;
-    let updated_ws: Value = serde_json::from_str(&std::fs::read_to_string(&ws_path)?)?;
     Ok((updated_ws, spec))
 }
 
@@ -1597,49 +1583,31 @@ pub fn compile_docx_direct(
         targets[0].export_dir.join(&default_doc_name)
     };
 
-    let engine_script = materialize_standalone_engine(&tdir.join("tlgp"))?;
-    let py = tlgp_venv_python();
+    let _ = materialize_standalone_engine(&tdir.join("tlgp"));
+    let spec_bufs: Vec<PathBuf> = spec_paths.iter().map(PathBuf::from).collect();
+    let res_json = tlgp_engine::standalone::docx_compiler::compile_specs_to_docx(
+        &final_out_path,
+        &spec_bufs,
+    )
+    .map_err(|e| anyhow!("Lỗi xuất .docx: {e}"))?;
 
-    let mut cmd = Command::new(&py);
-    cmd.arg(&engine_script).arg("compile").arg(path_str(&final_out_path));
-    for sp in &spec_paths {
-        cmd.arg(sp);
+    if res_json.get("valid") != Some(&Value::Bool(true)) {
+        let errs = res_json
+            .get("errors")
+            .and_then(Value::as_array)
+            .map(|a| a.iter().map(js::to_string).collect::<Vec<_>>().join("; "))
+            .unwrap_or_else(|| res_json.to_string());
+        bail!("Spec chưa hợp lệ: {errs}");
     }
-
-    let out = cmd.output().map_err(|e| anyhow!("Khong chay duoc Python TLGP compiler ({py}): {e}"))?;
-    let stdout = String::from_utf8_lossy(&out.stdout).to_string();
-    if let Ok(res_json) = serde_json::from_str::<Value>(stdout.trim()) {
-        if res_json.get("valid") != Some(&Value::Bool(true)) {
-            let errs = res_json
-                .get("errors")
-                .and_then(Value::as_array)
-                .map(|a| a.iter().map(js::to_string).collect::<Vec<_>>().join("; "))
-                .unwrap_or_else(|| stdout.clone());
-            bail!("Spec chưa hợp lệ: {errs}");
-        }
-        let items = list_media_items(tasks_dir, task)?;
-        return Ok(json!({
-            "ok": true,
-            "result": res_json,
-            "outputPath": res_json.get("output_path").cloned().unwrap_or(Value::Null),
-            "screenCount": targets.len(),
-            "spec": returned_spec,
-            "items": serialize_items(&items),
-        }));
-    }
-
-    if !out.status.success() {
-        bail!(
-            "Lỗi xuất .docx: {}",
-            String::from_utf8_lossy(&out.stderr).trim()
-        );
-    }
-
+    let items = list_media_items(tasks_dir, task)?;
     Ok(json!({
         "ok": true,
-        "outputPath": path_str(&final_out_path),
+        "result": res_json,
+        "outputPath": res_json.get("output_path").cloned().unwrap_or_else(|| json!(path_str(&final_out_path))),
         "screenCount": targets.len(),
         "spec": returned_spec,
+        "items": serialize_items(&items),
+        "engine": "rust",
     }))
 }
 

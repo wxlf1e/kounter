@@ -448,3 +448,275 @@ fn parity_git_delta_matches_python_report_exactly() {
 
     assert_eq!(rs_rep, py_rep);
 }
+
+fn find_docx_python() -> Option<String> {
+    let mut cands = Vec::new();
+    if let Some(home) = dirs::home_dir() {
+        cands.push(home.join("tlgp-tools/.venv/bin/python").to_string_lossy().into_owned());
+        cands.push(home.join(".kounter/venv/bin/python").to_string_lossy().into_owned());
+    }
+    cands.push("python3".to_string());
+    for py in cands {
+        if let Ok(out) = Command::new(&py)
+            .args(["-c", "import PIL, docx; print('OK')"])
+            .output()
+        {
+            if out.status.success() {
+                return Some(py);
+            }
+        }
+    }
+    None
+}
+
+#[test]
+fn parity_standalone_scaffold_and_docx_compiler_match_python() {
+    let py_script = scripts_dir().join("tlgp_standalone_engine.py");
+    if !py_script.is_file() {
+        return;
+    }
+    let tmp = tempfile::tempdir().unwrap();
+
+    // Create a realistic synthetic screenshot (1200x800 PNG)
+    let src_png = tmp.path().join("screen.png");
+    let mut img = image::RgbImage::new(1200, 800);
+    for p in img.pixels_mut() {
+        *p = image::Rgb([248, 250, 252]);
+    }
+    img.save(&src_png).unwrap();
+
+    // Workspace with root boxes, nested sub-component children, cutLine, and an orphan to prune
+    let ws_template = json!({
+        "screen": { "name": "Danh sách nhân sự", "description": "Quản lý nhân sự OA" },
+        "renderStyle": { "strokeWidth": 1.2, "badgeSize": "sm", "defaultPosition": "top_left", "badgePlacement": "edge" },
+        "cutLines": [450],
+        "rootComponents": ["comp_tbl", "comp_hdr"],
+        "components": {
+            "comp_hdr": {
+                "id": "comp_hdr",
+                "label": "Bộ lọc & tìm kiếm",
+                "bounds": { "x": 40, "y": 30, "w": 1100, "h": 120 },
+                "childrenIds": ["btn_search", "inp_kw"],
+                "style": { "pillCorner": "top_left" }
+            },
+            "inp_kw": {
+                "id": "inp_kw",
+                "label": "Ô tìm kiếm",
+                "bounds": { "x": 60, "y": 50, "w": 400, "h": 44 },
+                "childrenIds": []
+            },
+            "btn_search": {
+                "id": "btn_search",
+                "label": "Nút Tìm kiếm",
+                "bounds": { "x": 500, "y": 50, "w": 140, "h": 44 },
+                "childrenIds": []
+            },
+            "comp_tbl": {
+                "id": "comp_tbl",
+                "label": "Bảng danh sách",
+                "bounds": { "x": 40, "y": 500, "w": 1100, "h": 240 },
+                "childrenIds": []
+            },
+            "orphan_x": {
+                "id": "orphan_x",
+                "label": "Bị bỏ",
+                "bounds": { "x": 0, "y": 0, "w": 50, "h": 50 },
+                "childrenIds": []
+            }
+        }
+    });
+
+    // Previous spec.json with filled controlTypes, descriptions, interactions & standalone modal
+    let prev_spec = json!({
+        "sectionPrefix": "1.4",
+        "rootId": "root",
+        "docMode": "upgrade",
+        "baseRef": "master",
+        "nodes": [
+            {
+                "id": "root",
+                "label": "Danh sách nhân sự",
+                "controlType": "Screen",
+                "description": "Màn hình quản lý danh sách nhân sự OA & phân quyền",
+                "changeSummary": "Bổ sung cột Vai trò",
+                "interactions": [
+                    { "action": "Mở màn hình", "reaction": "Hiển thị danh sách <nhân sự> mặc định" }
+                ]
+            },
+            {
+                "id": "comp_hdr",
+                "label": "Bộ lọc & tìm kiếm",
+                "controlType": "Component",
+                "description": "Thanh lọc theo từ khóa",
+                "interactions": [
+                    { "action": "Nhấn Tìm kiếm", "reaction": "Gọi API tìm kiếm\nCập nhật bảng" }
+                ]
+            },
+            {
+                "id": "inp_kw",
+                "label": "Ô tìm kiếm",
+                "controlType": "TextBox",
+                "required": false,
+                "maxLength": 200,
+                "editable": true,
+                "description": "Nhập tên hoặc SĐT"
+            },
+            {
+                "id": "btn_search",
+                "label": "Nút Tìm kiếm",
+                "controlType": "Button",
+                "required": false,
+                "editable": false,
+                "description": "Thực hiện lọc"
+            },
+            {
+                "id": "comp_tbl",
+                "label": "Bảng danh sách",
+                "controlType": "Table",
+                "required": false,
+                "editable": false,
+                "description": "Bảng hiển thị dữ liệu"
+            },
+            {
+                "id": "modal_confirm",
+                "label": "Popup xác nhận xóa",
+                "controlType": "Component",
+                "description": "Hộp thoại xác nhận trước khi xóa",
+                "childrenIds": ["modal_btn_ok"],
+                "interactions": [{ "action": "Nhấn Đồng ý", "reaction": "Gọi API xóa" }]
+            },
+            {
+                "id": "modal_btn_ok",
+                "label": "Đồng ý",
+                "controlType": "Button",
+                "required": false,
+                "editable": false,
+                "description": "Xác nhận xóa"
+            }
+        ]
+    });
+
+    // Run Rust scaffold
+    let rs_dir = tmp.path().join("rs_export");
+    std::fs::create_dir_all(&rs_dir).unwrap();
+    let rs_ws_path = rs_dir.join("workspace.json");
+    std::fs::write(&rs_ws_path, serde_json::to_string_pretty(&ws_template).unwrap()).unwrap();
+    std::fs::write(rs_dir.join("spec.json"), serde_json::to_string_pretty(&prev_spec).unwrap()).unwrap();
+
+    let (rs_ws, rs_spec) = tlgp_engine::standalone::scaffold::scaffold_workspace(
+        &tlgp_engine::standalone::scaffold::ScaffoldOptions {
+            ws_path: rs_ws_path.clone(),
+            img_path: src_png.clone(),
+            export_dir: rs_dir.clone(),
+            section_prefix: "1.4".into(),
+            section_title: "Chi tiết các chức năng yêu cầu".into(),
+            module_title: "Phân hệ Quản lý".into(),
+            screen_location: "Menu Quản lý -> Nhân sự".into(),
+        },
+    )
+    .unwrap();
+    let rs_mapping: Value =
+        serde_json::from_str(&std::fs::read_to_string(rs_dir.join("mapping.json")).unwrap()).unwrap();
+
+    // Verify annotated PNGs were rendered natively with expected sliced & cropped dimensions
+    let r1 = image::open(rs_dir.join("annotated/root_1.png")).unwrap();
+    let r2 = image::open(rs_dir.join("annotated/root_2.png")).unwrap();
+    assert_eq!((r1.width(), r1.height()), (1200, 450));
+    assert_eq!((r2.width(), r2.height()), (1200, 350));
+    // Verify red pixels actually exist on annotated slice (red box + pill rendered!)
+    let has_red = r1.to_rgb8().pixels().any(|p| p[0] > 200 && p[1] < 80 && p[2] < 80);
+    assert!(has_red, "annotated root_1.png must contain rendered red box/pill pixels");
+
+    // Compile `.docx` natively with Rust
+    let rs_docx = tmp.path().join("rs_out.docx");
+    let rs_comp = tlgp_engine::standalone::docx_compiler::compile_specs_to_docx(
+        &rs_docx,
+        &[rs_dir.join("spec.json")],
+    )
+    .unwrap();
+    assert_eq!(rs_comp["valid"], json!(true));
+    assert!(rs_docx.is_file());
+
+    // Now compare 1:1 against Python if PIL + python-docx are installed in this environment
+    let Some(py) = find_docx_python() else {
+        return;
+    };
+
+    let py_dir = tmp.path().join("py_export");
+    std::fs::create_dir_all(&py_dir).unwrap();
+    let py_ws_path = py_dir.join("workspace.json");
+    std::fs::write(&py_ws_path, serde_json::to_string_pretty(&ws_template).unwrap()).unwrap();
+    std::fs::write(py_dir.join("spec.json"), serde_json::to_string_pretty(&prev_spec).unwrap()).unwrap();
+
+    let py_scaf = Command::new(&py)
+        .args([
+            py_script.to_str().unwrap(),
+            "scaffold",
+            py_ws_path.to_str().unwrap(),
+            src_png.to_str().unwrap(),
+            py_dir.to_str().unwrap(),
+            "1.4",
+            "Chi tiết các chức năng yêu cầu",
+            "Phân hệ Quản lý",
+            "Menu Quản lý -> Nhân sự",
+        ])
+        .output()
+        .unwrap();
+    assert!(
+        py_scaf.status.success(),
+        "python scaffold failed: {}",
+        String::from_utf8_lossy(&py_scaf.stderr)
+    );
+    let py_ws: Value = serde_json::from_str(&std::fs::read_to_string(&py_ws_path).unwrap()).unwrap();
+    let py_spec: Value = serde_json::from_str(&std::fs::read_to_string(py_dir.join("spec.json")).unwrap()).unwrap();
+    let py_mapping: Value = serde_json::from_str(&std::fs::read_to_string(py_dir.join("mapping.json")).unwrap()).unwrap();
+
+    // 100% exact JSON parity across workspace.json, spec.json, mapping.json!
+    assert_eq!(rs_ws, py_ws);
+    assert_eq!(rs_spec, py_spec);
+    assert_eq!(rs_mapping, py_mapping);
+
+    // Compile `.docx` with Python and compare BOTH `.docx` files via `python-docx`!
+    let py_docx = tmp.path().join("py_out.docx");
+    let py_comp = Command::new(&py)
+        .args([
+            py_script.to_str().unwrap(),
+            "compile",
+            py_docx.to_str().unwrap(),
+            py_dir.join("spec.json").to_str().unwrap(),
+        ])
+        .output()
+        .unwrap();
+    assert!(
+        py_comp.status.success(),
+        "python compile failed: {}",
+        String::from_utf8_lossy(&py_comp.stderr)
+    );
+
+    let inspect_py = r#"
+import docx, json, sys
+
+def dump_docx(path):
+    d = docx.Document(path)
+    paras = [{"style": p.style.name if p.style else "", "text": p.text} for p in d.paragraphs if p.text.strip()]
+    tables = [[[c.text for c in r.cells] for r in t.rows] for t in d.tables]
+    inline_shapes = len(d.inline_shapes)
+    return {"paras": paras, "tables": tables, "inline_shapes": inline_shapes}
+
+a = dump_docx(sys.argv[1])
+b = dump_docx(sys.argv[2])
+assert a == b, f"DOCX mismatch!\nRUST:   {json.dumps(a, ensure_ascii=False)}\nPYTHON: {json.dumps(b, ensure_ascii=False)}"
+print("DOCX_PARITY_OK", a["inline_shapes"], len(a["tables"]))
+"#;
+    let cmp_out = Command::new(&py)
+        .args(["-c", inspect_py, rs_docx.to_str().unwrap(), py_docx.to_str().unwrap()])
+        .output()
+        .unwrap();
+    assert!(
+        cmp_out.status.success(),
+        "DOCX structural parity check failed:\nstdout: {}\nstderr: {}",
+        String::from_utf8_lossy(&cmp_out.stdout),
+        String::from_utf8_lossy(&cmp_out.stderr)
+    );
+    assert!(String::from_utf8_lossy(&cmp_out.stdout).contains("DOCX_PARITY_OK"));
+}
