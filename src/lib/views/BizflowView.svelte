@@ -8,6 +8,7 @@
     ChevronRight,
     Copy,
     Cpu,
+    FileOutput,
     FileText,
     FolderGit2,
     GitBranch,
@@ -57,7 +58,7 @@
   let resp = $state<BizflowHandbookResponse | null>(null);
   let loading = $state(true);
   let loadError = $state('');
-  let busy = $state<'' | 'summarize' | 'map-code' | 'attach'>('');
+  let busy = $state<'' | 'summarize' | 'map-code' | 'attach' | 'export-tlgp'>('');
   let activeSubTab = $state<SubTabId>('flows');
   let searchQuery = $state('');
   let selectedScope = $state('');
@@ -97,6 +98,8 @@
 
   const openGapCount = $derived((handbook?.gaps ?? []).filter((g) => !g.resolved).length);
   const totalGapCount = $derived((handbook?.gaps ?? []).length);
+  const staleScreenIds = $derived(new Set<string>(resp?.drift?.staleScreenIds ?? []));
+  const staleActionIds = $derived(new Set<string>(resp?.drift?.staleActionIds ?? []));
   const allApiRows = $derived(handbook ? flattenHandbookApis(handbook) : []);
   const filteredApiRows = $derived(filterApiLookupRows(allApiRows, searchQuery));
 
@@ -398,6 +401,39 @@
       toasts.success('Đã copy Sổ tay Nghiệp vụ (Markdown) vào clipboard.');
     } catch (err) {
       toasts.error(errMessage(err), { title: 'Copy Markdown' });
+    }
+  }
+
+  async function exportHandbookToTlgp(): Promise<void> {
+    if (!handbook || busy) return;
+    busy = 'export-tlgp';
+    try {
+      const res = await api<{
+        ok: boolean;
+        draftMdPath: string;
+        screenCount: number;
+        actionCount: number;
+        apiCount: number;
+        markdown: string;
+      }>(`/api/tasks/${encodeURIComponent(task.id)}/bizflow/export-tlgp`, {
+        method: 'POST',
+        body: {},
+      });
+      if (res.markdown) {
+        try {
+          await copyText(res.markdown);
+        } catch {
+          // clipboard failure should not block export
+        }
+      }
+      toasts.success(
+        `Đã xuất bản nháp TLGP (${res.screenCount} màn, ${res.actionCount} thao tác, ${res.apiCount} API) & copy clipboard. Chuyển sang tab TLGP…`,
+      );
+      ui.setTab('tlgp');
+    } catch (err) {
+      toasts.error(errMessage(err), { title: 'Đẩy sang TLGP' });
+    } finally {
+      busy = '';
     }
   }
 
@@ -725,6 +761,18 @@
         <Button
           size="xs"
           variant="outline"
+          icon={FileOutput}
+          loading={busy === 'export-tlgp'}
+          disabled={!handbook || busy !== ''}
+          onclick={() => void exportHandbookToTlgp()}
+          title="Xuất mô tả màn hình, bảng tương tác 7 cột và API sang thư mục TLGP & copy clipboard"
+        >
+          Đẩy sang TLGP
+        </Button>
+
+        <Button
+          size="xs"
+          variant="outline"
           icon={copiedMarkdown ? Check : Copy}
           disabled={!handbook}
           onclick={() => void copyHandbookMarkdown()}
@@ -937,6 +985,7 @@
                   {@const expanded = isScreenExpanded(screen.id)}
                   {@const isScreenSelected = selectedScreen?.id === screen.id}
                   {@const figmaCount = (screen.figmaScreenNames ?? []).length}
+                  {@const isScreenStale = staleScreenIds.has(screen.id)}
 
                   <div class="rounded-[6px] border border-line bg-surface">
                     <button
@@ -955,6 +1004,14 @@
                         </span>
                       </div>
                       <div class="flex shrink-0 items-center gap-1">
+                        {#if isScreenStale}
+                          <span
+                            title="File code gắn với màn hình này vừa thay đổi trong Git"
+                            class="rounded-[4px] border border-warning/40 bg-warning/15 px-1 py-0.5 text-[9.5px] font-medium text-warning"
+                          >
+                            Code đổi
+                          </span>
+                        {/if}
                         {#if figmaCount > 0}
                           <span
                             title={`${figmaCount} frame Figma liên kết`}
@@ -984,6 +1041,7 @@
                             {@const isSelected = selectedScreen?.id === screen.id && selectedAction?.id === action.id}
                             {@const metaLabel = actionSummaryCountLabel(action)}
                             {@const devCount = (action.codeDeviations ?? []).length}
+                            {@const isActionStale = staleActionIds.has(action.id)}
                             <button
                               type="button"
                               onclick={() => selectAction(screen.id, action.id)}
@@ -1000,6 +1058,12 @@
                                 {action.name || action.id}
                               </span>
                               <span class="flex shrink-0 items-center gap-1">
+                                {#if isActionStale}
+                                  <span
+                                    title="File code gắn với thao tác này vừa thay đổi trong Git — nên ghép lại code"
+                                    class="inline-flex size-1.5 rounded-full bg-danger"
+                                  ></span>
+                                {/if}
                                 {#if devCount > 0}
                                   <span
                                     title={`${devCount} điểm lệch Code vs TLNV`}

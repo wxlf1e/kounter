@@ -140,6 +140,14 @@ export interface HandbookFigmaScreenInfo {
   hasDesignSummary?: boolean;
 }
 
+export interface HandbookDriftReport {
+  changedFiles: string[];
+  affectedFiles: string[];
+  staleScreenIds: string[];
+  staleActionIds: string[];
+  workingTreeDirty: boolean;
+}
+
 export interface BizflowHandbookResponse {
   ok: boolean;
   exists: boolean;
@@ -152,6 +160,7 @@ export interface BizflowHandbookResponse {
   defaultScope: string;
   isStale?: boolean;
   staleReasons?: string[];
+  drift?: HandbookDriftReport;
   lastParseError?: string;
 }
 

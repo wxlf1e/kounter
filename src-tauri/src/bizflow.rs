@@ -965,7 +965,322 @@ pub fn save(tasks_dir: &Path, task_id: &str, handbook: &BusinessHandbook) -> Res
     Ok(p)
 }
 
-/// `{ ok, exists, handbook, tlnvFiles, apiFiles, apiNote, figmaScreens, featureDirs, defaultScope }` used by `GET /bizflow`.
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase", default)]
+pub struct HandbookDriftReport {
+    pub changed_files: Vec<String>,
+    pub affected_files: Vec<String>,
+    pub stale_screen_ids: Vec<String>,
+    pub stale_action_ids: Vec<String>,
+    pub working_tree_dirty: bool,
+}
+
+fn normalize_code_ref_path(raw: &str) -> Option<String> {
+    let mut s = raw.trim().trim_start_matches('@').trim();
+    if s.is_empty() {
+        return None;
+    }
+    if let Some((before_hash, _)) = s.split_once('#') {
+        s = before_hash;
+    }
+    if let Some((before_colon, _)) = s.split_once(':') {
+        s = before_colon;
+    }
+    let clean = s.trim().replace('\\', "/").trim_start_matches("./").to_string();
+    if clean.is_empty() || !clean.contains('.') {
+        return None;
+    }
+    Some(clean)
+}
+
+fn path_matches_changed(code_path: &str, changed: &HashSet<String>) -> Option<String> {
+    if changed.contains(code_path) {
+        return Some(code_path.to_string());
+    }
+    for ch in changed {
+        if ch.ends_with(&format!("/{code_path}")) || code_path.ends_with(&format!("/{ch}")) {
+            return Some(ch.clone());
+        }
+    }
+    None
+}
+
+/// Computes granular per-screen / per-action Git drift since `hb.repo_head` (including uncommitted edits).
+pub fn compute_handbook_file_drift(repo_root: &Path, hb: &BusinessHandbook) -> HandbookDriftReport {
+    if !repo_root.is_dir() {
+        return HandbookDriftReport::default();
+    }
+
+    let mut changed_set: HashSet<String> = HashSet::new();
+    let mut working_tree_dirty = false;
+
+    if let Some(prev_head) = hb.repo_head.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+        let out = run_git_quick(repo_root, &["diff", "--name-only", prev_head]);
+        for line in out.lines() {
+            let clean = line.trim().replace('\\', "/").trim_start_matches("./").to_string();
+            if !clean.is_empty() {
+                changed_set.insert(clean);
+            }
+        }
+    }
+
+    let status_out = run_git_quick(repo_root, &["status", "--porcelain"]);
+    for line in status_out.lines() {
+        if line.len() < 4 {
+            continue;
+        }
+        working_tree_dirty = true;
+        let raw_path = line[3..].trim();
+        let effective = raw_path
+            .rsplit_once(" -> ")
+            .map(|(_, dst)| dst)
+            .unwrap_or(raw_path)
+            .trim_matches('"')
+            .replace('\\', "/");
+        let clean = effective.trim_start_matches("./").to_string();
+        if !clean.is_empty() {
+            changed_set.insert(clean);
+        }
+    }
+
+    let mut affected_set: HashSet<String> = HashSet::new();
+    let mut stale_screen_ids: Vec<String> = Vec::new();
+    let mut stale_action_ids: Vec<String> = Vec::new();
+
+    for screen in &hb.screens {
+        let mut screen_stale = false;
+        if let Some(cf) = screen.component_file.as_deref().and_then(normalize_code_ref_path) {
+            if let Some(hit) = path_matches_changed(&cf, &changed_set) {
+                affected_set.insert(hit);
+                screen_stale = true;
+            }
+        }
+
+        for action in &screen.actions {
+            let mut action_stale = false;
+            let mut refs: Vec<&str> = Vec::new();
+            if let Some(r) = action.code_ref.as_deref() {
+                refs.push(r);
+            }
+            for api in &action.apis {
+                if let Some(r) = api.code_ref.as_deref() {
+                    refs.push(r);
+                }
+            }
+            for dev in &action.code_deviations {
+                if let Some(r) = dev.code_ref.as_deref() {
+                    refs.push(r);
+                }
+            }
+            for raw_ref in refs {
+                if let Some(norm) = normalize_code_ref_path(raw_ref) {
+                    if let Some(hit) = path_matches_changed(&norm, &changed_set) {
+                        affected_set.insert(hit);
+                        action_stale = true;
+                    }
+                }
+            }
+            if action_stale {
+                screen_stale = true;
+                if !action.id.is_empty() && !stale_action_ids.contains(&action.id) {
+                    stale_action_ids.push(action.id.clone());
+                }
+            }
+        }
+
+        if screen_stale && !screen.id.is_empty() && !stale_screen_ids.contains(&screen.id) {
+            stale_screen_ids.push(screen.id.clone());
+        }
+    }
+
+    let mut changed_files: Vec<String> = changed_set.into_iter().collect();
+    changed_files.sort();
+    let mut affected_files: Vec<String> = affected_set.into_iter().collect();
+    affected_files.sort();
+
+    HandbookDriftReport {
+        changed_files,
+        affected_files,
+        stale_screen_ids,
+        stale_action_ids,
+        working_tree_dirty,
+    }
+}
+
+fn md_table_cell(raw: &str) -> String {
+    raw.replace('\r', "")
+        .replace('\n', "; ")
+        .replace('|', "\\|")
+        .trim()
+        .to_string()
+}
+
+/// Converts the task's BizFlow BusinessHandbook into a TLGP-ready draft (Markdown + JSON)
+/// saved under `<taskDir>/tlgp/bizflow_tlgp_draft.{md,json}` without modifying existing TLGP files.
+pub fn export_handbook_to_tlgp_draft(tasks_dir: &Path, task: &Value) -> Result<Value> {
+    let task_id = task_id_of(task);
+    let Some(hb) = load(tasks_dir, &task_id)? else {
+        bail!("Chưa có Sổ tay Nghiệp vụ (BizFlow) để xuất sang TLGP. Hãy chạy Tổng hợp TLNV + API trước.");
+    };
+
+    let mut md = String::new();
+    let title = if hb.feature_name.trim().is_empty() {
+        js::or_str(task.get("title"), "Tính năng")
+    } else {
+        hb.feature_name.trim().to_string()
+    };
+    md.push_str(&format!("# Bản nháp TLGP từ Sổ tay Nghiệp vụ: {title}\n\n"));
+    if !hb.summary.trim().is_empty() {
+        md.push_str(&format!("**Tổng quan nghiệp vụ:** {}\n\n", hb.summary.trim()));
+    }
+
+    let mut total_actions = 0usize;
+    let mut total_apis = 0usize;
+    let mut screen_drafts: Vec<Value> = Vec::new();
+
+    for (s_idx, screen) in hb.screens.iter().enumerate() {
+        let s_name = if screen.name.trim().is_empty() {
+            screen.id.as_str()
+        } else {
+            screen.name.trim()
+        };
+        md.push_str(&format!("## {}. {}\n\n", s_idx + 1, s_name));
+        if !screen.summary.trim().is_empty() {
+            md.push_str(&format!("- **Mô tả màn hình:** {}\n", screen.summary.trim()));
+        }
+        if let Some(route) = screen.route.as_deref().filter(|r| !r.trim().is_empty()) {
+            md.push_str(&format!("- **Route:** `{}`\n", route.trim()));
+        }
+        if let Some(cf) = screen.component_file.as_deref().filter(|c| !c.trim().is_empty()) {
+            md.push_str(&format!("- **Component FE:** `{}`\n", cf.trim()));
+        }
+        if !screen.ui_display_rules.is_empty() {
+            md.push_str("- **Quy tắc hiển thị UI:**\n");
+            for r in &screen.ui_display_rules {
+                if !r.trim().is_empty() {
+                    md.push_str(&format!("  - {}\n", r.trim()));
+                }
+            }
+        }
+        md.push('\n');
+
+        let mut rows_json: Vec<Value> = Vec::new();
+        if !screen.actions.is_empty() {
+            md.push_str("| STT | Thành phần / Thao tác | Mô tả / Kích hoạt | Quy tắc nghiệp vụ | API gọi & Trường dữ liệu | Phản hồi & Edge case | Ghi chú / Code Ref |\n");
+            md.push_str("| --- | --- | --- | --- | --- | --- | --- |\n");
+            for (a_idx, action) in screen.actions.iter().enumerate() {
+                total_actions += 1;
+                total_apis += action.apis.len();
+                let phase_prefix = if action.phase == "on_load" {
+                    "[Vào màn] "
+                } else {
+                    ""
+                };
+                let comp_name = format!("{phase_prefix}{}", action.name.trim());
+                let rules_str = action.rules.join("; ");
+                let api_str = action
+                    .apis
+                    .iter()
+                    .map(|a| {
+                        let base = format!("{} {}", a.method.to_uppercase(), a.endpoint).trim().to_string();
+                        if a.fields.is_empty() {
+                            base
+                        } else {
+                            let flds: Vec<String> = a
+                                .fields
+                                .iter()
+                                .take(5)
+                                .map(|f| format!("{}→{}", f.ui_label, f.api_field))
+                                .collect();
+                            format!("{base} ({})", flds.join(", "))
+                        }
+                    })
+                    .collect::<Vec<_>>()
+                    .join(" ; ");
+                let mut reactions: Vec<String> = Vec::new();
+                for a in &action.apis {
+                    for rb in &a.response_behaviors {
+                        reactions.push(format!("{}: {}", rb.condition, rb.ui_handling));
+                    }
+                }
+                for ec in &action.edge_cases {
+                    reactions.push(format!("{}: {}", ec.scenario, ec.expected_by_tlnv));
+                }
+                let reaction_str = reactions.join("; ");
+                let mut notes: Vec<String> = Vec::new();
+                if let Some(cr) = action.code_ref.as_deref().filter(|s| !s.trim().is_empty()) {
+                    notes.push(format!("Code: {}", cr.trim()));
+                }
+                for dev in &action.code_deviations {
+                    notes.push(format!("Lệch: {}", dev.description.trim()));
+                }
+                let notes_str = notes.join("; ");
+
+                md.push_str(&format!(
+                    "| {} | {} | {} | {} | {} | {} | {} |\n",
+                    a_idx + 1,
+                    md_table_cell(&comp_name),
+                    md_table_cell(&action.trigger),
+                    md_table_cell(&rules_str),
+                    md_table_cell(&api_str),
+                    md_table_cell(&reaction_str),
+                    md_table_cell(&notes_str),
+                ));
+
+                rows_json.push(json!({
+                    "stt": a_idx + 1,
+                    "component": comp_name,
+                    "trigger": action.trigger,
+                    "rules": action.rules,
+                    "apiSummary": api_str,
+                    "reactions": reactions,
+                    "notes": notes_str,
+                }));
+            }
+            md.push('\n');
+        }
+
+        screen_drafts.push(json!({
+            "screenId": screen.id,
+            "screenName": s_name,
+            "summary": screen.summary,
+            "route": screen.route,
+            "componentFile": screen.component_file,
+            "figmaScreenNames": screen.figma_screen_names,
+            "uiDisplayRules": screen.ui_display_rules,
+            "rows": rows_json,
+        }));
+    }
+
+    let tlgp_dir = task_dir(tasks_dir, &task_id)?.join("tlgp");
+    std::fs::create_dir_all(&tlgp_dir)?;
+    let draft_md_path = tlgp_dir.join("bizflow_tlgp_draft.md");
+    let draft_json_path = tlgp_dir.join("bizflow_tlgp_draft.json");
+    util::atomic_write_bytes(&draft_md_path, md.as_bytes())?;
+    let json_payload = json!({
+        "generatedAt": util::now_iso(),
+        "featureName": title,
+        "summary": hb.summary,
+        "screenCount": hb.screens.len(),
+        "actionCount": total_actions,
+        "apiCount": total_apis,
+        "screens": screen_drafts,
+    });
+    let json_body = serde_json::to_string_pretty(&json_payload)?;
+    util::atomic_write_bytes(&draft_json_path, json_body.as_bytes())?;
+
+    Ok(json!({
+        "ok": true,
+        "draftMdPath": draft_md_path.to_string_lossy(),
+        "draftJsonPath": draft_json_path.to_string_lossy(),
+        "screenCount": hb.screens.len(),
+        "actionCount": total_actions,
+        "apiCount": total_apis,
+        "markdown": md,
+    }))
+}
+
+/// `{ ok, exists, handbook, tlnvFiles, apiFiles, apiNote, figmaScreens, featureDirs, defaultScope, drift }` used by `GET /bizflow`.
 pub fn load_response(tasks_dir: &Path, task: &Value) -> Result<Value> {
     let task_id = task_id_of(task);
     let handbook = load(tasks_dir, &task_id)?;
@@ -999,15 +1314,37 @@ pub fn load_response(tasks_dir: &Path, task: &Value) -> Result<Value> {
     };
 
     let mut stale_reasons: Vec<String> = Vec::new();
+    let mut drift = HandbookDriftReport::default();
     if let Some(ref hb) = handbook {
         if !repo_raw.is_empty() && repo_root.is_dir() && hb.mapped_at.is_some() {
+            drift = compute_handbook_file_drift(&repo_root, hb);
             let (cur_branch, cur_head) = git_branch_and_head(&repo_root);
             if let (Some(prev_b), Some(cur_b)) = (hb.repo_branch.as_deref(), cur_branch.as_deref()) {
                 if !prev_b.is_empty() && prev_b != cur_b {
                     stale_reasons.push(format!("Nhánh Git đã đổi ({prev_b} → {cur_b})"));
                 }
             }
-            if let (Some(prev_h), Some(cur_h)) = (hb.repo_head.as_deref(), cur_head.as_deref()) {
+            if !drift.affected_files.is_empty() {
+                let sample: Vec<&str> = drift
+                    .affected_files
+                    .iter()
+                    .take(3)
+                    .map(|p| p.rsplit('/').next().unwrap_or(p.as_str()))
+                    .collect();
+                let more = drift.affected_files.len().saturating_sub(sample.len());
+                let suffix = if more > 0 {
+                    format!(", +{more} file")
+                } else {
+                    String::new()
+                };
+                stale_reasons.push(format!(
+                    "{} màn hình / {} thao tác có file code thay đổi ({}{})",
+                    drift.stale_screen_ids.len(),
+                    drift.stale_action_ids.len(),
+                    sample.join(", "),
+                    suffix
+                ));
+            } else if let (Some(prev_h), Some(cur_h)) = (hb.repo_head.as_deref(), cur_head.as_deref()) {
                 if !prev_h.is_empty() && prev_h != cur_h {
                     stale_reasons.push(format!("Code trên nhánh đã thay đổi (HEAD {prev_h} → {cur_h})"));
                 }
@@ -1056,6 +1393,7 @@ pub fn load_response(tasks_dir: &Path, task: &Value) -> Result<Value> {
         "defaultScope": default_scope,
         "isStale": !stale_reasons.is_empty(),
         "staleReasons": stale_reasons,
+        "drift": drift,
         "lastParseError": last_parse_error,
     }))
 }
@@ -2957,5 +3295,114 @@ mod tests {
         );
         assert!(manifest.contains("Ghi chú riêng 1"), "{manifest}");
         assert!(manifest.contains("Ghi chú riêng 2"), "{manifest}");
+    }
+
+    #[test]
+    fn compute_handbook_file_drift_detects_uncommitted_mapped_files() {
+        let tmp = tempfile::tempdir().unwrap();
+        let repo = tmp.path();
+        let run = |args: &[&str]| {
+            let out = std::process::Command::new("git")
+                .args(args)
+                .current_dir(repo)
+                .output()
+                .unwrap();
+            assert!(out.status.success(), "git {:?} failed", args);
+        };
+        run(&["init", "-b", "main"]);
+        run(&["config", "user.email", "t@t.local"]);
+        run(&["config", "user.name", "Test"]);
+        std::fs::create_dir_all(repo.join("src/cart")).unwrap();
+        std::fs::write(repo.join("src/cart/cart.component.ts"), "export class Cart {}\n").unwrap();
+        std::fs::write(repo.join("src/cart/other.ts"), "export const x = 1;\n").unwrap();
+        run(&["add", "."]);
+        run(&["commit", "-m", "init"]);
+
+        let head = run_git_quick(repo, &["rev-parse", "--short", "HEAD"]);
+        // Uncommitted edit to cart.component.ts
+        std::fs::write(repo.join("src/cart/cart.component.ts"), "export class Cart { v = 2; }\n").unwrap();
+
+        let hb = BusinessHandbook {
+            repo_head: Some(head),
+            screens: vec![HandbookScreen {
+                id: "scr-cart".into(),
+                name: "Giỏ hàng".into(),
+                component_file: Some("src/cart/cart.component.ts".into()),
+                actions: vec![
+                    HandbookAction {
+                        id: "act-pay".into(),
+                        name: "Thanh toán".into(),
+                        code_ref: Some("@src/cart/cart.component.ts:12".into()),
+                        ..Default::default()
+                    },
+                    HandbookAction {
+                        id: "act-other".into(),
+                        name: "Khác".into(),
+                        code_ref: Some("src/cart/other.ts#L1-L5".into()),
+                        ..Default::default()
+                    },
+                ],
+                ..Default::default()
+            }],
+            ..Default::default()
+        };
+
+        let report = compute_handbook_file_drift(repo, &hb);
+        assert!(report.working_tree_dirty);
+        assert_eq!(report.affected_files, vec!["src/cart/cart.component.ts"]);
+        assert_eq!(report.stale_screen_ids, vec!["scr-cart"]);
+        assert_eq!(report.stale_action_ids, vec!["act-pay"]);
+    }
+
+    #[test]
+    fn export_handbook_to_tlgp_draft_writes_markdown_and_json_cleanly() {
+        let tmp = tempfile::tempdir().unwrap();
+        let td = tmp.path();
+        let task_id = "feat-biz-tlgp";
+        let hb = BusinessHandbook {
+            feature_name: "Thanh toán đơn hàng".into(),
+            summary: "Cho phép thanh toán nhiều gói".into(),
+            screens: vec![HandbookScreen {
+                id: "scr-1".into(),
+                name: "Màn hình thanh toán".into(),
+                summary: "Hiển thị tổng tiền và nút xác nhận".into(),
+                route: Some("/checkout".into()),
+                component_file: Some("src/checkout.component.ts".into()),
+                ui_display_rules: vec!["Ẩn nút xác nhận khi tổng = 0".into()],
+                actions: vec![HandbookAction {
+                    id: "act-1".into(),
+                    name: "Bấm Xác nhận".into(),
+                    trigger: "Click nút Xác nhận".into(),
+                    rules: vec!["Validate số điện thoại".into()],
+                    apis: vec![HandbookActionApi {
+                        method: "POST".into(),
+                        endpoint: "/api/orders/confirm".into(),
+                        fields: vec![HandbookFieldMapping {
+                            ui_label: "Mã giảm giá".into(),
+                            api_field: "couponCode".into(),
+                            ..Default::default()
+                        }],
+                        ..Default::default()
+                    }],
+                    ..Default::default()
+                }],
+                ..Default::default()
+            }],
+            ..Default::default()
+        };
+        save(td, task_id, &hb).unwrap();
+        let task = json!({ "id": task_id, "title": "Checkout" });
+
+        let out = export_handbook_to_tlgp_draft(td, &task).unwrap();
+        assert_eq!(out["ok"], true);
+        assert_eq!(out["screenCount"], 1);
+        assert_eq!(out["actionCount"], 1);
+        assert_eq!(out["apiCount"], 1);
+        let md = out["markdown"].as_str().unwrap();
+        assert!(md.contains("Màn hình thanh toán"));
+        assert!(md.contains("POST /api/orders/confirm"));
+        assert!(md.contains("Mã giảm giá→couponCode"));
+        assert!(Path::new(out["draftMdPath"].as_str().unwrap()).is_file());
+        assert!(Path::new(out["draftJsonPath"].as_str().unwrap()).is_file());
     }
 }

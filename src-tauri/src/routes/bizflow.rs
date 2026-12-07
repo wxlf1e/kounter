@@ -131,6 +131,14 @@ pub(crate) async fn handle_locked(ctx: &mut TaskRouteCtx<'_>) -> Result<Option<A
             Ok(Some(ApiResponse::ok(data)))
         }
 
+        ("POST", "/bizflow/export-tlgp") => {
+            ctx.release_lock();
+            let td = tasks_dir.clone();
+            let t = ctx.task.clone();
+            let data = blocking(move || crate::bizflow::export_handbook_to_tlgp_draft(&td, &t)).await?;
+            Ok(Some(ApiResponse::ok(data)))
+        }
+
         ("PUT", "/bizflow/pins") => {
             let pin = crate::bizflow::HandbookPinOverride {
                 pin_key: js::or_str(body.get("pinKey"), ""),
