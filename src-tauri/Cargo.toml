@@ -37,6 +37,7 @@ urlencoding = "2"
 mime_guess = "2"
 futures-core = "0.3"
 vdi-packager = { path = "crates/vdi-packager" }
+tlgp-engine = { path = "crates/tlgp-engine" }
 reqwest = { version = "0.12", default-features = false, features = ["rustls-tls"] }
 portable-pty = "0.8"
 
@@ -44,7 +45,7 @@ portable-pty = "0.8"
 tempfile = "3"
 
 [workspace]
-members = [".", "crates/vdi-packager"]
+members = [".", "crates/vdi-packager", "crates/tlgp-engine"]
 
 [profile.release]
 opt-level = "s"

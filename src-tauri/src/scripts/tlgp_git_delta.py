@@ -388,7 +388,7 @@ def analyze_git_delta(
             # Filter to prefixes referenced by scope components if scope is provided
             prefixes = {k.split(".", 1)[0] + "." for k in referenced_i18n_keys if "." in k}
             for k, new_val in new_map.items():
-                if scope_norm and prefixes and not any(k.startswith(pf) for pf in prefixes):
+                if scope_norms and prefixes and not any(k.startswith(pf) for pf in prefixes):
                     continue
                 if k not in old_map:
                     i18n_added[k] = new_val
@@ -404,7 +404,7 @@ def analyze_git_delta(
         "targetBranch": display_target,
         "baseRef": base_ref,
         "mergeBase": merge_base[:10],
-        "scope": scope_norm or "(entire repo)",
+        "scope": ", ".join(scope_norms) or "(entire repo)",
         "summary": {
             "newComponentsCount": len(new_components),
             "modifiedComponentsCount": len(modified_components),

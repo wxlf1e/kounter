@@ -1,0 +1,21 @@
+[package]
+name = "tlgp-engine"
+version = "0.1.0"
+edition = "2021"
+description = "Native Rust TLGP engine: Git delta analyzer & Google Docs deterministic publisher"
+
+[dependencies]
+anyhow = "1"
+chrono = "0.4"
+dirs = "6"
+hex = "0.4"
+icu_normalizer = { version = "2.4", default-features = false, features = ["compiled_data"] }
+image = { version = "0.25", default-features = false, features = ["png"] }
+once_cell = "1"
+rand = "0.9"
+regex = "1"
+serde = { version = "1", features = ["derive"] }
+serde_json = { version = "1", features = ["preserve_order"] }
+sha2 = "0.10"
+tempfile = "3"
+uuid = { version = "1", features = ["v4"] }

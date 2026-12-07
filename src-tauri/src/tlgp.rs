@@ -369,7 +369,7 @@ pub fn list_branch_feature_scopes(repo_path: &str, base_ref: &str, target_branch
     })
 }
 
-/// Run `tlgp_git_delta.py` against `repo_path` comparing `target_branch` (default `HEAD` + working tree) vs `base_ref`.
+/// Run native Rust `tlgp_engine::git_delta` against `repo_path` comparing `target_branch` (default `HEAD` + working tree) vs `base_ref`.
 pub fn run_git_delta_analysis(
     tasks_dir: &Path,
     task_id: &str,
@@ -383,49 +383,30 @@ pub fn run_git_delta_analysis(
         bail!("Thu muc repo khong ton tai: {}", repo.display());
     }
     let tlgp_dir = task_dir(tasks_dir, task_id)?.join("tlgp");
-    let script_path = materialize_git_delta_script(&tlgp_dir)?;
+    let _ = materialize_git_delta_script(&tlgp_dir);
     let out_json = tlgp_dir.join("delta_report.json");
     let out_md = tlgp_dir.join("delta_summary.md");
-    let py_bin = {
-        let p = resolve_docx_python();
-        if p.is_empty() { "python3".to_string() } else { p }
-    };
     let base = {
         let b = base_ref.trim();
         if b.is_empty() { "master" } else { b }
     };
-    let mut cmd = std::process::Command::new(&py_bin);
-    cmd.arg(&script_path)
-        .arg("--repo")
-        .arg(&repo)
-        .arg("--base")
-        .arg(base)
-        .arg("--out")
-        .arg(&out_json)
-        .arg("--summary-md")
-        .arg(&out_md);
-    if !target_branch.trim().is_empty() {
-        cmd.arg("--target").arg(target_branch.trim());
-    }
-    if !scope.trim().is_empty() {
-        cmd.arg("--scope").arg(scope.trim());
-    }
-    let out = cmd.output().map_err(|e| anyhow!("Khong chay duoc tlgp_git_delta.py: {e}"))?;
-    if !out.status.success() {
-        let err_s = String::from_utf8_lossy(&out.stderr).trim().to_string();
-        let out_s = String::from_utf8_lossy(&out.stdout).trim().to_string();
-        bail!(
-            "Phan tich git delta that bai: {}",
-            if !err_s.is_empty() { err_s } else { out_s }
-        );
-    }
-    let raw = std::fs::read_to_string(&out_json)
-        .or_else(|_| Ok::<String, std::io::Error>(String::from_utf8_lossy(&out.stdout).to_string()))?;
-    let mut parsed: Value = serde_json::from_str(&raw)
-        .map_err(|e| anyhow!("Khong doc duoc JSON ket qua git delta: {e}"))?;
+    let target = {
+        let t = target_branch.trim();
+        if t.is_empty() { "HEAD" } else { t }
+    };
+    let mut parsed = tlgp_engine::git_delta::analyze_git_delta_and_write(
+        &repo,
+        base,
+        target,
+        scope.trim(),
+        Some(&out_json),
+        Some(&out_md),
+    )
+    .map_err(|e| anyhow!("Phan tich git delta that bai: {e}"))?;
     if let Some(obj) = parsed.as_object_mut() {
         obj.insert("reportPath".into(), json!(path_str(&out_json)));
         obj.insert("summaryPath".into(), json!(path_str(&out_md)));
+        obj.insert("engine".into(), json!("rust"));
     }
     Ok(parsed)
 }

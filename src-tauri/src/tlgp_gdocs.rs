@@ -1,4 +1,4 @@
-//! Direct Google Docs integration via the `gdocs` CLI + deterministic Python publisher.
+//! Direct Google Docs integration via the `gdocs` CLI + native Rust `tlgp-engine` publisher.
 
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
@@ -14,7 +14,7 @@ use tokio::io::{AsyncBufReadExt, BufReader};
 
 use crate::state::AppState;
 use crate::tasks::{task_dir, task_id_of};
-use crate::tlgp::{extract_google_doc_id, gdocs_plugin_dir, home, resolve_docx_python};
+use crate::tlgp::{extract_google_doc_id, gdocs_plugin_dir, home};
 use crate::util::{js, path_str};
 
 const TLGP_GDOCS_PUSH_PY: &str = include_str!("scripts/tlgp_gdocs_push.py");
@@ -586,71 +586,38 @@ pub fn push_to_google_doc(tasks_dir: &Path, task: &Value, options: &Value) -> Re
         bail!("Không có spec.json nào để đẩy lên Google Docs.");
     }
 
-    let script_path = materialize_push_script(&tdir.join("tlgp"))?;
-    let mut python_bin = resolve_docx_python();
-    if python_bin.is_empty() {
-        python_bin = "python3".to_string();
-    }
+    let script_path = materialize_push_script(&tdir.join("tlgp")).ok();
+    let stop_heading = js::trim_str(options.get("stopHeading"));
 
-    let mut args: Vec<String> = vec![
-        path_str(&script_path),
-        "--doc-id".into(),
-        doc_id.clone(),
-        "--mode".into(),
-        mode.into(),
-        "--section-prefix".into(),
+    let push_opts = tlgp_engine::gdocs_push::PushOptions {
+        doc_id: doc_id.clone(),
+        tab: tab_id,
+        mode: mode.to_string(),
         section_prefix,
-        "--section-title".into(),
         section_title,
-        "--module-title".into(),
         module_title,
-        "--number-headings".into(),
-        if number_headings { "true" } else { "false" }.into(),
-        "--gdocs-bin".into(),
-        path_str(&bin),
-    ];
-    if !tab_id.is_empty() {
-        args.push("--tab".into());
-        args.push(tab_id);
-    }
-    if create_backup {
-        args.push("--create-backup".into());
-    }
-    if allow_overwrite_comments {
-        args.push("--allow-overwrite-comments".into());
-    }
-    args.push("--specs".into());
-    for sp in &spec_paths {
-        args.push(sp.clone());
-    }
+        stop_heading,
+        number_headings,
+        specs: spec_paths.iter().map(PathBuf::from).collect(),
+        gdocs_bin: path_str(&bin),
+        dry_run: false,
+        mock_body_file: None,
+        create_backup,
+        allow_overwrite_comments,
+        no_lock: false,
+        lock_timeout: tlgp_engine::gdocs_push::safety::LOCK_WAIT_TIMEOUT_SECONDS,
+    };
 
-    let out = Command::new(&python_bin)
-        .args(&args)
-        .output()
-        .map_err(|e| anyhow!("Không chạy được Python pusher ({python_bin}): {e}"))?;
-
-    let stdout = String::from_utf8_lossy(&out.stdout).to_string();
-    let stderr = String::from_utf8_lossy(&out.stderr).to_string();
-    if !out.status.success() {
-        let parsed_err = parse_json_from_cli(&stderr)
-            .and_then(|v| v.get("error").and_then(Value::as_str).map(str::to_string));
-        let msg = parsed_err.unwrap_or_else(|| {
-            if stderr.trim().is_empty() {
-                stdout.trim().to_string()
-            } else {
-                stderr.trim().to_string()
-            }
-        });
-        bail!("{}", translate_gdocs_error(&msg));
-    }
-
-    let mut result = parse_json_from_cli(&stdout)
-        .ok_or_else(|| anyhow!("Script `tlgp_gdocs_push.py` trả về output không hợp lệ: {stdout}"))?;
+    let mut result = tlgp_engine::gdocs_push::push_to_google_doc(&push_opts)
+        .map_err(|e| anyhow!("{}", translate_gdocs_error(&e.to_string())))?;
     if let Some(obj) = result.as_object_mut() {
         obj.insert("spec".into(), prepared["spec"].clone());
         obj.insert("items".into(), prepared["items"].clone());
         obj.insert("screenCount".into(), prepared["screenCount"].clone());
-        obj.insert("scriptPath".into(), json!(path_str(&script_path)));
+        obj.insert("engine".into(), json!("rust"));
+        if let Some(sp) = script_path {
+            obj.insert("scriptPath".into(), json!(path_str(&sp)));
+        }
     }
     Ok(result)
 }
@@ -840,6 +807,7 @@ pub fn logout_gdocs_auth() -> Result<Value> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::tlgp::resolve_docx_python;
 
     #[test]
     fn extracts_doc_and_tab_ids() {
