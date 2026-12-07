@@ -3,11 +3,9 @@
   import { onMount, type Component } from 'svelte';
   import { api, getAppInfo, isTauri, subscribeStudioEvents } from './lib/api';
   import AntigravityDrawer from './lib/components/AntigravityDrawer.svelte';
-  import CommandPalette from './lib/components/CommandPalette.svelte';
   import Header from './lib/components/Header.svelte';
   import KounterIcon from './lib/components/KounterIcon.svelte';
   import KounterLogo from './lib/components/KounterLogo.svelte';
-  import SettingsDialog from './lib/components/SettingsDialog.svelte';
   import Sidebar from './lib/components/Sidebar.svelte';
   import StatusBar from './lib/components/StatusBar.svelte';
   import Workspace from './lib/components/Workspace.svelte';
@@ -28,6 +26,10 @@
 
   let TerminalPaneComp = $state<Component<{ repoPath?: string }> | null>(null);
   let loadingTerminalPane = false;
+  let SettingsDialogComp = $state<Component | null>(null);
+  let loadingSettingsDialog = false;
+  let CommandPaletteComp = $state<Component | null>(null);
+  let loadingCommandPalette = false;
 
   // Lazy-load xterm.js + FitAddon + CSS only on the first time the user opens Terminal (Ctrl+`).
   $effect(() => {
@@ -39,6 +41,30 @@
       })
       .finally(() => {
         loadingTerminalPane = false;
+      });
+  });
+
+  $effect(() => {
+    if (!ui.settingsOpen || SettingsDialogComp || loadingSettingsDialog) return;
+    loadingSettingsDialog = true;
+    void import('./lib/components/SettingsDialog.svelte')
+      .then((mod) => {
+        SettingsDialogComp = mod.default;
+      })
+      .finally(() => {
+        loadingSettingsDialog = false;
+      });
+  });
+
+  $effect(() => {
+    if (!ui.paletteOpen || CommandPaletteComp || loadingCommandPalette) return;
+    loadingCommandPalette = true;
+    void import('./lib/components/CommandPalette.svelte')
+      .then((mod) => {
+        CommandPaletteComp = mod.default;
+      })
+      .finally(() => {
+        loadingCommandPalette = false;
       });
   });
 
@@ -324,8 +350,12 @@
   </div>
 </div>
 
-<CommandPalette />
-<SettingsDialog />
+{#if CommandPaletteComp}
+  <CommandPaletteComp />
+{/if}
+{#if SettingsDialogComp}
+  <SettingsDialogComp />
+{/if}
 <ConfirmDialog />
 <Lightbox />
 <ToastStack />

@@ -7,7 +7,6 @@
   import { toasts } from '../stores/toasts.svelte';
   import { ui } from '../stores/ui.svelte';
   import type { TabId, Task } from '../types';
-  import InputsView from '../views/InputsView.svelte';
   import Button from './ui/Button.svelte';
 
   let { task }: { task: Task } = $props();
@@ -26,10 +25,10 @@
     toasts.success(`Đã gắn Feature "${task.title}" sang nhánh ${gitStore.currentBranch}`);
   }
 
-  type LazyTabId = Exclude<TabId, 'inputs'>;
   type TaskViewComponent = Component<{ task: Task }>;
 
-  const loaders: Record<LazyTabId, () => Promise<{ default: TaskViewComponent }>> = {
+  const loaders: Record<TabId, () => Promise<{ default: TaskViewComponent }>> = {
+    inputs: () => import('../views/InputsView.svelte'),
     live: () => import('../views/LiveAuditView.svelte'),
     bugfix: () => import('../views/BugfixView.svelte'),
     code: () => import('../views/CodeWorkbenchView.svelte'),
@@ -38,28 +37,36 @@
     bizflow: () => import('../views/BizflowView.svelte'),
   };
 
-  let loadedViews = $state<Partial<Record<LazyTabId, TaskViewComponent>>>({});
-  let loadingTab = $state<LazyTabId | null>(null);
+  let loadedViews = $state<Partial<Record<TabId, TaskViewComponent>>>({});
+  let loadingTab = $state<TabId | null>(null);
+  let loadTabError = $state<Partial<Record<TabId, string>>>({});
+  const ActiveComp = $derived(loadedViews[ui.activeTab] ?? null);
+  const activeTabError = $derived(loadTabError[ui.activeTab] ?? '');
 
-  // Lazy-load non-default tabs (especially CodeMirror 6 in `code`, Bugfix Graph, TLGP, Bizflow)
-  // only when the user actually navigates to them so initial startup & RAM stay ultra-lean.
-  $effect(() => {
-    const tab = ui.activeTab;
-    if (tab === 'inputs' || loadedViews[tab]) return;
-    let cancelled = false;
+  function loadTab(tab: TabId): void {
+    if (loadedViews[tab]) return;
+    loadTabError = { ...loadTabError, [tab]: '' };
     loadingTab = tab;
     void loaders[tab]()
       .then((mod) => {
-        if (!cancelled) {
-          loadedViews = { ...loadedViews, [tab]: mod.default };
-        }
+        loadedViews = { ...loadedViews, [tab]: mod.default };
+      })
+      .catch((err) => {
+        loadTabError = {
+          ...loadTabError,
+          [tab]: err instanceof Error ? err.message : 'Không thể nạp tab này.',
+        };
       })
       .finally(() => {
-        if (!cancelled && loadingTab === tab) loadingTab = null;
+        if (loadingTab === tab) loadingTab = null;
       });
-    return () => {
-      cancelled = true;
-    };
+  }
+
+  // Lazy-load every workspace tab on first visit so initial startup bundle & RAM stay ultra-lean.
+  $effect(() => {
+    const tab = ui.activeTab;
+    if (loadedViews[tab] || loadingTab === tab || loadTabError[tab]) return;
+    loadTab(tab);
   });
 </script>
 
@@ -143,17 +150,19 @@
   >
     {#key `${tasks.selectedId ?? ''}:${ui.activeTab}`}
       <div class="h-full min-h-0 animate-view-in">
-        {#if ui.activeTab === 'inputs'}
-          <InputsView {task} />
+        {#if ActiveComp}
+          <ActiveComp {task} />
+        {:else if activeTabError}
+          <div class="flex h-full flex-col items-center justify-center gap-2.5 p-6 text-center">
+            <AlertTriangle size={20} class="text-danger" />
+            <p class="text-[12.5px] text-fg-strong">Không thể nạp màn hình làm việc</p>
+            <p class="max-w-sm text-[11.5px] text-muted">{activeTabError}</p>
+            <Button size="xs" variant="primary" onclick={() => loadTab(ui.activeTab)}>Thử lại</Button>
+          </div>
         {:else}
-          {@const ActiveComp = loadedViews[ui.activeTab]}
-          {#if ActiveComp}
-            <ActiveComp {task} />
-          {:else}
-            <div class="flex h-full items-center justify-center font-mono text-[12px] text-muted">
-              Đang nạp không gian làm việc…
-            </div>
-          {/if}
+          <div class="flex h-full items-center justify-center font-mono text-[12px] text-muted">
+            Đang nạp không gian làm việc…
+          </div>
         {/if}
       </div>
     {/key}

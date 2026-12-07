@@ -54,12 +54,12 @@
   const running = $derived(tasks.isRunning);
 
   const tabCmds: { id: TabId; label: string; icon: LucideIcon }[] = [
-    { id: 'bugfix', label: 'Fix Bug (Soi FE/BE · Sửa bug · Bản đồ)', icon: Bug },
-    { id: 'bizflow', label: 'Hiểu nghiệp vụ (Sổ tay TLNV · Sơ đồ trực quan)', icon: Workflow },
-    { id: 'vdi', label: 'Đóng gói VDI (Cây commit SVG · Băng chuyền copy)', icon: PackageOpen },
+    { id: 'bugfix', label: 'Fix Bug (Gom cụm gốc · Copy Reply Excel · Bản đồ)', icon: Bug },
+    { id: 'bizflow', label: 'Hiểu nghiệp vụ (Drift Git · Đẩy sang TLGP · Sơ đồ)', icon: Workflow },
+    { id: 'vdi', label: 'Đóng gói VDI (Dry-run nhánh đích · Băng chuyền ≤ 145 KB)', icon: PackageOpen },
     { id: 'inputs', label: 'Figma → Code (Khi làm feature mới)', icon: Layers },
-    { id: 'live', label: 'Soi Live CSS (Đối chiếu parity giao diện)', icon: ScanSearch },
-    { id: 'tlgp', label: 'Tài liệu TLGP (Xuất Word / Google Docs)', icon: FileText },
+    { id: 'live', label: 'Soi Live CSS (Tolerance ±1px · Gom lỗi trùng · Delta)', icon: ScanSearch },
+    { id: 'tlgp', label: 'Tài liệu TLGP (Engine Rust Native · _verify_grid · Docs)', icon: FileText },
     { id: 'code', label: 'Xem nhanh Code & Diff (Code Workbench)', icon: Code2 },
   ];
 

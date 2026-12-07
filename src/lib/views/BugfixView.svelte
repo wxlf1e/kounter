@@ -26,7 +26,7 @@
     X,
     Zap,
   } from '@lucide/svelte';
-  import { onDestroy, tick } from 'svelte';
+  import { onDestroy, tick, type Component } from 'svelte';
   import { api, taskFileUrl } from '../api';
   import {
     chooseBugfixEffort,
@@ -41,7 +41,6 @@
   import BugFixBriefCard from '../components/bugfix/BugFixBriefCard.svelte';
   import BugInlineDiffCard from '../components/bugfix/BugInlineDiffCard.svelte';
   import BugTraceCard from '../components/bugfix/BugTraceCard.svelte';
-  import FeatureGraphCanvas from '../components/bugfix/FeatureGraphCanvas.svelte';
   import Badge from '../components/ui/Badge.svelte';
   import Button from '../components/ui/Button.svelte';
   import Select, { type SelectOption } from '../components/ui/Select.svelte';
@@ -143,6 +142,33 @@
   let commitDialogOpen = $state(false);
   let runningFix = $state(false);
   let runningTrace = $state(false);
+  let GraphCanvasComp = $state<Component<
+    {
+      taskId: string;
+      repoPath: string;
+      graph: FeatureGraphPayload | null;
+      bugs: BugItem[];
+      focusBugId?: string;
+      rebuilding: boolean;
+      onRebuild: () => void;
+      onSelectBug: (bugId: string) => void;
+    },
+    Record<string, never>,
+    'focusBugId'
+  > | null>(null);
+  let loadingGraphCanvas = false;
+
+  $effect(() => {
+    if (viewMode !== 'graph' || GraphCanvasComp || loadingGraphCanvas) return;
+    loadingGraphCanvas = true;
+    void import('../components/bugfix/FeatureGraphCanvas.svelte')
+      .then((mod) => {
+        GraphCanvasComp = mod.default;
+      })
+      .finally(() => {
+        loadingGraphCanvas = false;
+      });
+  });
 
   onDestroy(() => {
     if (activeEditorBugId) {
@@ -1285,19 +1311,25 @@
       </div>
     </div>
   {:else if viewMode === 'graph'}
-    <FeatureGraphCanvas
-      taskId={task.id}
-      repoPath={task.repoPath}
-      {graph}
-      {bugs}
-      bind:focusBugId={graphFocusBugId}
-      rebuilding={rebuildingGraph}
-      onRebuild={() => void rebuildGraph()}
-      onSelectBug={(bid) => {
-        selectedBugId = bid;
-        viewMode = 'queue';
-      }}
-    />
+    {#if GraphCanvasComp}
+      <GraphCanvasComp
+        taskId={task.id}
+        repoPath={task.repoPath ?? ''}
+        {graph}
+        {bugs}
+        bind:focusBugId={graphFocusBugId}
+        rebuilding={rebuildingGraph}
+        onRebuild={() => void rebuildGraph()}
+        onSelectBug={(bid) => {
+          selectedBugId = bid;
+          viewMode = 'queue';
+        }}
+      />
+    {:else}
+      <div class="flex flex-1 items-center justify-center font-mono text-[12px] text-muted">
+        Đang nạp Bản đồ Code Graph…
+      </div>
+    {/if}
   {:else}
     <!-- Main Split Workspace: Left Bug Queue | Right Progressive-Disclosure Detail -->
     <div class="flex min-h-0 flex-1 flex-col overflow-hidden @min-[900px]:flex-row">
