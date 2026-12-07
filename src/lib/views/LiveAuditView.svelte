@@ -22,6 +22,13 @@
     effectiveFrameRole,
   } from '../frameTree';
   import { buildProofIndex, detectSharedComponent, formatCssFixSnippet } from '../liveProof';
+  import {
+    clusterAuditIssues,
+    computeAuditDelta,
+    filterChecksByTolerance,
+    type AuditDeltaSummary,
+    type AuditTolerancePx,
+  } from '../liveAuditGrouping';
   import { copyText } from '../native';
   import { tasks } from '../stores/tasks.svelte';
   import { toasts } from '../stores/toasts.svelte';
@@ -62,6 +69,9 @@
   let activeTabKey = $state('');
   let autoMatchedScreenId = $state('');
   let dimFilter = $state<DimFilter>('all');
+  let tolerancePx = $state<AuditTolerancePx>(0);
+  let groupByCluster = $state(false);
+  let deltaByKey = $state<Record<string, AuditDeltaSummary>>({});
 
   let showImageCompare = $state(true);
   let selectedCheckId = $state('');
@@ -177,12 +187,24 @@
     currentAuditKey ? auditByKey[currentAuditKey] ?? null : null,
   );
 
-  const issueChecks = $derived<LiveAuditCheck[]>(
+  const rawIssueChecks = $derived<LiveAuditCheck[]>(
     (currentAudit?.checks ?? []).filter((c) => c.status !== 'ok'),
   );
 
+  const toleranceFiltered = $derived(filterChecksByTolerance(rawIssueChecks, tolerancePx));
+
+  const issueChecks = $derived<LiveAuditCheck[]>(toleranceFiltered.visible);
+
+  const suppressedMinorCount = $derived(toleranceFiltered.suppressedCount);
+
   const filteredIssueChecks = $derived<LiveAuditCheck[]>(
     dimFilter === 'all' ? issueChecks : issueChecks.filter((c) => c.category === dimFilter),
+  );
+
+  const clusteredIssues = $derived(clusterAuditIssues(filteredIssueChecks));
+
+  const currentDelta = $derived<AuditDeltaSummary | null>(
+    currentAuditKey ? deltaByKey[currentAuditKey] ?? null : null,
   );
 
   const okChecks = $derived<LiveAuditCheck[]>(
@@ -275,11 +297,27 @@
 
   function applyAuditReport(key: string, report: LiveAuditReport | null | undefined, stamp = ''): void {
     if (!key || !report) return;
+    const prevReport = auditByKey[key];
+    const issues = (report.checks ?? []).filter((c) => c.status !== 'ok');
+    if (prevReport && prevReport.available && report.available) {
+      const prevIssues = (prevReport.checks ?? []).filter((c) => c.status !== 'ok').length;
+      const prevStamp = key !== CLUSTER_KEY ? auditStampByScreen[key] ?? '' : '';
+      if (!stamp || !prevStamp || stamp !== prevStamp || prevIssues !== issues.length) {
+        deltaByKey = {
+          ...deltaByKey,
+          [key]: computeAuditDelta(
+            prevIssues,
+            issues.length,
+            typeof prevReport.specScorePct === 'number' ? prevReport.specScorePct : null,
+            typeof report.specScorePct === 'number' ? report.specScorePct : null,
+          ),
+        };
+      }
+    }
     auditByKey = { ...auditByKey, [key]: report };
     if (stamp && key !== CLUSTER_KEY) {
       auditStampByScreen = { ...auditStampByScreen, [key]: stamp };
     }
-    const issues = (report.checks ?? []).filter((c) => c.status !== 'ok');
     const prev = checkedByKey[key] ?? {};
     const nextMap: Record<string, boolean> = {};
     for (const item of issues) {
@@ -1327,6 +1365,19 @@
             Spec {activeSpecScore.toFixed(1)}%
           </span>
         {/if}
+        {#if currentDelta && currentDelta.diff !== 0}
+          <span
+            class={cx(
+              'rounded-[4px] border px-1.5 py-0.5 font-mono text-[10px] font-medium tabular-nums',
+              currentDelta.diff < 0
+                ? 'border-success/40 bg-success-soft/50 text-success'
+                : 'border-warning/45 bg-warning-soft/50 text-warning',
+            )}
+            title={`Trước: ${currentDelta.prevIssues} lỗi → Hiện tại: ${currentDelta.currIssues} lỗi`}
+          >
+            {currentDelta.diff < 0 ? `↓ giảm ${Math.abs(currentDelta.diff)} lỗi` : `↑ +${currentDelta.diff} lỗi`}
+          </span>
+        {/if}
         {#if isClusterView && (currentAudit?.dedupSavedCount ?? 0) > 0}
           <span class="hidden text-[10.5px] text-muted sm:inline">gộp {currentAudit?.dedupSavedCount} trùng</span>
         {:else if !isClusterView && (currentAudit?.spatialMatchedCount ?? 0) > 0}
@@ -1474,16 +1525,111 @@
           {/each}
         </div>
 
-        {#if issueChecks.length > 0}
-          <button
-            type="button"
-            onclick={toggleAllIssues}
-            class="text-[11px] text-muted transition-colors hover:text-fg-strong hover:underline"
-          >
-            {selectedCount === issueChecks.length ? 'Bỏ chọn tất cả' : 'Chọn tất cả'}
-          </button>
+        {#if issueChecks.length > 0 || suppressedMinorCount > 0}
+          <div class="flex flex-wrap items-center gap-2">
+            <!-- Pixel Tolerance Selector -->
+            <div class="inline-flex items-center overflow-hidden rounded-[4px] border border-line bg-bg text-[10.5px]" role="group" aria-label="Ngưỡng dung sai pixel">
+              {#each [{ v: 0 as AuditTolerancePx, label: '0px' }, { v: 1 as AuditTolerancePx, label: '±1px' }, { v: 2 as AuditTolerancePx, label: '±2px' }] as tol (tol.v)}
+                <button
+                  type="button"
+                  onclick={() => (tolerancePx = tol.v)}
+                  title={tol.v === 0 ? 'Khắt khe 0px' : `Ẩn lệch subpixel ≤ ${tol.v}px`}
+                  class={cx(
+                    'px-1.5 py-0.5 font-mono transition-colors',
+                    tolerancePx === tol.v ? 'bg-fg-strong font-medium text-bg' : 'text-muted hover:text-fg-strong',
+                  )}
+                >
+                  {tol.label}
+                </button>
+              {/each}
+            </div>
+            {#if suppressedMinorCount > 0}
+              <span class="font-mono text-[10px] text-muted">ẩn {suppressedMinorCount} lệch nhỏ</span>
+            {/if}
+            {#if filteredIssueChecks.length > 1 && clusteredIssues.length < filteredIssueChecks.length}
+              <button
+                type="button"
+                onclick={() => (groupByCluster = !groupByCluster)}
+                class={cx(
+                  'inline-flex items-center gap-1 rounded-[4px] border px-2 py-0.5 text-[10.5px] transition-colors',
+                  groupByCluster
+                    ? 'border-line-strong bg-surface-2 font-medium text-fg-strong'
+                    : 'border-line bg-bg text-muted hover:text-fg-strong',
+                )}
+              >
+                <Layers size={10.5} aria-hidden="true" />
+                {groupByCluster ? `Đang gom (${clusteredIssues.length} cụm)` : `Gom lỗi trùng (${clusteredIssues.length})`}
+              </button>
+            {/if}
+            {#if issueChecks.length > 0}
+              <button
+                type="button"
+                onclick={toggleAllIssues}
+                class="text-[11px] text-muted transition-colors hover:text-fg-strong hover:underline"
+              >
+                {selectedCount === issueChecks.length ? 'Bỏ chọn tất cả' : 'Chọn tất cả'}
+              </button>
+            {/if}
+          </div>
         {/if}
       </div>
+
+      {#if groupByCluster && clusteredIssues.length > 0}
+        <div class="divide-y divide-line border-b border-line bg-surface/25">
+          {#each clusteredIssues as cl (cl.key)}
+            {@const allInClusterChecked = cl.items.every((c) => Boolean(activeCheckedMap[c.id]))}
+            <div class="flex items-start justify-between gap-3 px-4 py-2.5 hover:bg-surface/60">
+              <div class="min-w-0 flex-1">
+                <div class="flex flex-wrap items-center gap-1.5">
+                  <span class="rounded-full border border-danger/35 bg-danger-soft/50 px-1.5 py-0.2 font-mono text-[10px] font-semibold text-danger">
+                    ×{cl.items.length}
+                  </span>
+                  <span class="font-mono text-[11.5px] font-medium text-fg-strong">{cl.signature}</span>
+                </div>
+                <div class="mt-1 flex flex-wrap items-center gap-1 text-[10.5px] text-muted">
+                  {#each cl.items.slice(0, 5) as ci (ci.id)}
+                    <button
+                      type="button"
+                      onclick={() => focusCheck(ci.id)}
+                      class="rounded border border-line bg-bg px-1.5 py-0.2 hover:border-line-strong hover:text-fg-strong"
+                    >
+                      {ci.label}
+                    </button>
+                  {/each}
+                  {#if cl.items.length > 5}
+                    <span class="text-subtle">+{cl.items.length - 5} phần tử khác</span>
+                  {/if}
+                </div>
+              </div>
+              <div class="flex shrink-0 items-center gap-1.5">
+                {#if cl.combinedCssFix}
+                  <button
+                    type="button"
+                    onclick={async () => {
+                      await copyText(cl.combinedCssFix);
+                      toasts.success(`Đã copy CSS sửa cho cụm ×${cl.items.length}!`);
+                    }}
+                    class="inline-flex h-6 items-center gap-1 rounded-[4px] border border-line bg-bg px-2 text-[10.5px] text-fg hover:border-line-strong"
+                  >
+                    <Copy size={10} /> Copy CSS
+                  </button>
+                {/if}
+                <button
+                  type="button"
+                  onclick={() => {
+                    const next = { ...activeCheckedMap };
+                    for (const ci of cl.items) next[ci.id] = !allInClusterChecked;
+                    checkedByKey = { ...checkedByKey, [currentAuditKey]: next };
+                  }}
+                  class="inline-flex h-6 items-center rounded-[4px] border border-line bg-surface px-2 text-[10.5px] text-fg-strong hover:border-line-strong"
+                >
+                  {allInClusterChecked ? 'Bỏ chọn cụm' : 'Chọn cả cụm'}
+                </button>
+              </div>
+            </div>
+          {/each}
+        </div>
+      {/if}
 
       <!-- Flat Hairline-Divided Issue Rows -->
       {#if issueChecks.length === 0}
