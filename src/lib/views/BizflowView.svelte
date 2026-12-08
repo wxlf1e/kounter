@@ -3,11 +3,11 @@
     AlertTriangle,
     BookOpenCheck,
     Bot,
-    Check,
     ChevronDown,
     ChevronRight,
     Copy,
     Cpu,
+    Ellipsis,
     FileOutput,
     FileText,
     FolderGit2,
@@ -21,6 +21,7 @@
     Workflow,
     X,
   } from '@lucide/svelte';
+  import type { LucideIcon } from '@lucide/svelte';
   import { onDestroy, untrack } from 'svelte';
   import { api } from '../api';
   import {
@@ -41,6 +42,7 @@
   import Button from '../components/ui/Button.svelte';
   import EmptyState from '../components/ui/EmptyState.svelte';
   import ErrorBanner from '../components/ui/ErrorBanner.svelte';
+  import Menu, { type MenuItem } from '../components/ui/Menu.svelte';
   import Select, { type SelectOption } from '../components/ui/Select.svelte';
   import Skeleton from '../components/ui/Skeleton.svelte';
   import { copyText, pickFiles } from '../native';
@@ -85,6 +87,102 @@
   const hasCodeMap = $derived(Boolean(handbook?.mappedAt?.trim()));
   const hasAnySources = $derived(tlnvFiles.length > 0 || apiFiles.length > 0);
   let includeFigma = $state(true);
+
+  interface NextStep {
+    stepLabel: string;
+    label: string;
+    hint: string;
+    icon: LucideIcon;
+    loading: boolean;
+    disabled: boolean;
+    run: () => void;
+  }
+
+  // Exactly one recommended action at a time, so users always know what to click next.
+  const nextStep = $derived.by<NextStep>(() => {
+    const aiBusy = running || busy !== '';
+    if (!handbook && !hasAnySources) {
+      return {
+        stepLabel: 'Bước 1/3',
+        label: 'Thêm tài liệu nghiệp vụ',
+        hint: 'Gắn file tài liệu nghiệp vụ (TLNV: .docx, .md, .pdf) và/hoặc tài liệu API để bắt đầu',
+        icon: Plus,
+        loading: busy === 'attach',
+        disabled: aiBusy,
+        run: () => void attachTlnv(),
+      };
+    }
+    if (!hasRepo) {
+      return {
+        stepLabel: 'Cần thư mục dự án',
+        label: 'Chọn thư mục dự án',
+        hint: 'AI cần biết thư mục dự án để đọc tài liệu và đối chiếu code',
+        icon: FolderGit2,
+        loading: false,
+        disabled: false,
+        run: () => ui.openSettings('workspace'),
+      };
+    }
+    if (!handbook) {
+      return {
+        stepLabel: 'Bước 1/3',
+        label: 'Tổng hợp tài liệu',
+        hint: 'AI đọc tài liệu nghiệp vụ + API (+ Figma) và lập sổ tay: màn hình, thao tác, API, chỗ còn mơ hồ',
+        icon: BookOpenCheck,
+        loading: busy === 'summarize' || running,
+        disabled: aiBusy,
+        run: () => void runSummarize(),
+      };
+    }
+    if (!hasCodeMap || resp?.isStale) {
+      return {
+        stepLabel: 'Bước 2/3',
+        label: hasCodeMap ? 'Ghép lại với code mới' : 'Đối chiếu với code',
+        hint: 'AI đối chiếu sổ tay với code thật: gắn file, API, trường dữ liệu và chỉ ra chỗ code làm khác tài liệu',
+        icon: Cpu,
+        loading: busy === 'map-code' || running,
+        disabled: aiBusy,
+        run: () => void runMapCode(),
+      };
+    }
+    return {
+      stepLabel: 'Bước 3/3',
+      label: 'Đẩy sang TLGP',
+      hint: 'Xuất mô tả màn hình và bảng tương tác sang Tài liệu giải pháp (TLGP) & copy vào clipboard',
+      icon: FileOutput,
+      loading: busy === 'export-tlgp',
+      disabled: busy !== '',
+      run: () => void exportHandbookToTlgp(),
+    };
+  });
+
+  const overflowItems = $derived<MenuItem[]>([
+    {
+      label: handbook ? 'Tổng hợp lại tài liệu từ đầu' : 'Tổng hợp tài liệu',
+      icon: BookOpenCheck,
+      disabled: running || busy !== '' || !hasRepo || !hasAnySources,
+      hint: hasAnySources ? undefined : 'Cần gắn tài liệu trước',
+      onselect: () => void runSummarize(),
+    },
+    {
+      label: hasCodeMap ? 'Ghép lại với code mới' : 'Đối chiếu với code',
+      icon: Cpu,
+      disabled: running || busy !== '' || !hasRepo || (!handbook && !hasAnySources),
+      onselect: () => void runMapCode(),
+    },
+    {
+      label: 'Đẩy sang TLGP',
+      icon: FileOutput,
+      disabled: !handbook || busy !== '',
+      onselect: () => void exportHandbookToTlgp(),
+    },
+    {
+      label: 'Copy sổ tay (Markdown)',
+      icon: Copy,
+      disabled: !handbook,
+      onselect: () => void copyHandbookMarkdown(),
+    },
+  ]);
 
   const filtered = $derived(
     handbook
@@ -744,49 +842,21 @@
           />
         {/if}
 
-        <Button
-          size="xs"
-          variant="soft"
-          icon={BookOpenCheck}
-          loading={busy === 'summarize' || running}
-          disabled={running || busy !== '' || !hasRepo || !hasAnySources}
-          onclick={() => void runSummarize()}
-        >
-          Tổng hợp TLNV + API
-        </Button>
-
+        <!-- One obvious next step (changes with progress); everything else lives in the overflow menu -->
+        <span class="hidden text-[10.5px] text-muted @min-[1100px]:inline" title={nextStep.hint}>{nextStep.stepLabel}</span>
         <Button
           size="xs"
           variant="primary"
-          icon={Cpu}
-          loading={busy === 'map-code' || running}
-          disabled={running || busy !== '' || !hasRepo || (!handbook && !hasAnySources)}
-          onclick={() => void runMapCode()}
+          icon={nextStep.icon}
+          loading={nextStep.loading}
+          disabled={nextStep.disabled}
+          title={nextStep.hint}
+          onclick={nextStep.run}
         >
-          Ghép Code &amp; API
+          {nextStep.label}
         </Button>
 
-        <Button
-          size="xs"
-          variant="outline"
-          icon={FileOutput}
-          loading={busy === 'export-tlgp'}
-          disabled={!handbook || busy !== ''}
-          onclick={() => void exportHandbookToTlgp()}
-          title="Xuất mô tả màn hình, bảng tương tác 7 cột và API sang thư mục TLGP & copy clipboard"
-        >
-          Đẩy sang TLGP
-        </Button>
-
-        <Button
-          size="xs"
-          variant="outline"
-          icon={copiedMarkdown ? Check : Copy}
-          disabled={!handbook}
-          onclick={() => void copyHandbookMarkdown()}
-        >
-          {copiedMarkdown ? 'Đã copy' : 'Copy Markdown'}
-        </Button>
+        <Menu icon={Ellipsis} label="Thao tác khác với Sổ tay" items={overflowItems} />
       </div>
     </div>
 
@@ -1014,10 +1084,10 @@
                       <div class="flex shrink-0 items-center gap-1">
                         {#if isScreenStale}
                           <span
-                            title="File code gắn với màn hình này vừa thay đổi trong Git"
+                            title="File code gắn với màn hình này vừa thay đổi sau lần Ghép Code gần nhất — nên bấm Ghép lại Code để sổ tay khớp code mới"
                             class="rounded-[4px] border border-warning/40 bg-warning/15 px-1 py-0.5 text-[9.5px] font-medium text-warning"
                           >
-                            Code đổi
+                            Code đã đổi
                           </span>
                         {/if}
                         {#if figmaCount > 0}
@@ -1028,8 +1098,11 @@
                             {figmaCount} Figma
                           </span>
                         {/if}
-                        <span class="rounded-[4px] bg-bg px-1.5 py-0.5 text-[10px] text-muted tabular-nums">
-                          {actions.length}
+                        <span
+                          title={`${actions.length} thao tác (nút bấm, sự kiện khi vào màn…)`}
+                          class="rounded-[4px] bg-bg px-1.5 py-0.5 text-[10px] text-muted tabular-nums"
+                        >
+                          {actions.length} thao tác
                         </span>
                       </div>
                     </button>

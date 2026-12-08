@@ -351,7 +351,7 @@
             </div>
 
             <div class="flex flex-wrap items-center gap-1 text-[10px] text-muted">
-              <span>Mốc thử:</span>
+              <span title="Phiên bản code sẽ dùng để áp thử. Để Tự động là đúng cho hầu hết trường hợp.">Áp thử lên:</span>
               {#each dryRunPresets as preset (preset.label)}
                 <button
                   type="button"
@@ -390,8 +390,8 @@
                     <span class="inline-flex items-center gap-1.5">
                       <AlertTriangle size={12} class="shrink-0" />
                       {dryRunResult.pass1Ok
-                        ? `Pass 2 không idempotent trên ${dryRunResult.targetRef}`
-                        : `Xung đột hunk trên ${dryRunResult.targetRef}@${dryRunResult.targetSha}`}
+                        ? `Áp lần 2 làm sai code trên ${dryRunResult.targetRef} — nếu chạy lại script trên VDI có thể hỏng code`
+                        : `Không áp được lên ${dryRunResult.targetRef}@${dryRunResult.targetSha} — code đích khác với lúc đóng gói`}
                     </span>
                     <span class="font-mono text-[10px] opacity-80 tabular-nums">{dryRunResult.durationMs}ms</span>
                   </div>
@@ -399,7 +399,7 @@
                     <pre class="max-h-24 overflow-auto rounded bg-bg/70 px-2 py-1 font-mono text-[10px] whitespace-pre-wrap text-fg">{dryRunResult.error}</pre>
                     {#if dryRunResult.error.includes('Shared target file missing on VDI')}
                       <p class="text-[10.5px] leading-snug text-fg">
-                        Gợi ý: Gói này là bản cập nhật lẻ (incremental) nên file đích chưa có trên nhánh <code class="font-mono">{dryRunResult.targetRef}</code>. Hãy chọn mốc <strong>Tự động (mốc trước gói)</strong> hoặc đóng gói toàn bộ nhánh nếu muốn thử trên <code class="font-mono">{dryRunResult.targetRef}</code>.
+                        Gợi ý: Gói này chỉ chứa các commit mới nên file cần sửa chưa có trên nhánh <code class="font-mono">{dryRunResult.targetRef}</code>. Hãy chọn <strong>Tự động (mốc trước gói)</strong>, hoặc đóng gói cả nhánh nếu muốn thử trên <code class="font-mono">{dryRunResult.targetRef}</code>.
                       </p>
                     {/if}
                   {/if}

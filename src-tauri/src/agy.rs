@@ -1083,7 +1083,7 @@ pub fn start_agy_run(state: &Arc<AppState>, task: &mut Value, opts: RunOptions) 
         bail!("Thư mục Repo đích không tồn tại: {repo_path}");
     }
     if let Some(other_id) = state.has_active_run_on_repo(&repo_path) {
-        bail!("Repo này đang có phiên Antigravity khác đang chạy ({other_id}). Hãy dừng Agent đó trước.");
+        bail!("Repo này đang có một phiên AI khác đang chạy ({other_id}). Hãy dừng phiên đó trước.");
     }
 
     let tasks_dir = state.tasks_dir.clone();

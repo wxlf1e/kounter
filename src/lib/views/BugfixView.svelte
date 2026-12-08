@@ -21,6 +21,7 @@
     Search,
     ShieldAlert,
     ShieldCheck,
+    SlidersHorizontal,
     Trash2,
     Wrench,
     X,
@@ -110,7 +111,20 @@
   let warmSessionEnabled = $state(true);
   let autoHealEnabled = $state(true);
   let resettingWarmSession = $state(false);
-  let invariantsOpen = $state(false);
+  let advancedOpen = $state(false);
+
+  const SAMPLE_BUGS = [
+    '1. HT: Bấm "Thử lại" ở bước thanh toán thì giỏ hàng bị xóa trắng',
+    'MM: Giữ nguyên các gói đã chọn sau khi bấm Thử lại',
+    '',
+    '2. HT: Ô tìm kiếm vẫn hiển thị kết quả cũ khi đã xóa hết từ khóa',
+    'MM: Xóa hết từ khóa thì hiển thị lại toàn bộ danh sách',
+  ].join('\n');
+
+  async function fillSampleBugs(): Promise<void> {
+    rawPasteText = SAMPLE_BUGS;
+    await openAddBugBox();
+  }
   let deletingInvariantId = $state('');
   let clustersExpanded = $state(false);
 
@@ -882,9 +896,6 @@
         { method: 'DELETE', body: {} },
       );
       workspace = res.workspace;
-      if ((res.workspace.invariants ?? []).length === 0) {
-        invariantsOpen = false;
-      }
       toasts.success('Đã xóa quy tắc chống tái lỗi.');
     } catch (err) {
       toasts.error(errMessage(err), { title: 'Xóa quy tắc' });
@@ -1179,107 +1190,142 @@
         <RefreshCw size={12} class={rebuildingGraph || loading ? 'animate-spin' : ''} />
       </button>
 
-      <!-- Warm ACP Session Pill -->
-      <div class="inline-flex h-6.5 items-center overflow-hidden rounded-[5px] border border-line bg-surface">
+      <!-- Advanced options: hidden by default so new users only see what they need -->
+      <div class="relative">
         <button
           type="button"
-          onclick={() => (warmSessionEnabled = !warmSessionEnabled)}
-          title={warmSessionEnabled
-            ? 'Đang giữ ngữ cảnh Fix Bug qua tối đa 6 lượt trong cùng feature (bấm để tắt)'
-            : 'Mỗi lượt chạy 1 phiên trắng hoàn toàn (bấm để bật Phiên ấm)'}
+          aria-expanded={advancedOpen}
+          onclick={() => (advancedOpen = !advancedOpen)}
+          title="Tùy chọn nâng cao: giữ ngữ cảnh AI, tự sửa lỗi kiểu, quy tắc chống lặp lỗi"
           class={cx(
-            'inline-flex h-full items-center gap-1 px-2 text-[11px] font-medium transition-colors',
-            warmSessionEnabled ? 'bg-surface-2 text-fg-strong' : 'text-muted hover:text-fg-strong',
+            'inline-flex h-6.5 items-center gap-1 rounded-[5px] border border-line px-2 text-[11px] font-medium transition-colors',
+            advancedOpen ? 'bg-surface-2 text-fg-strong' : 'bg-surface text-muted hover:text-fg-strong',
           )}
         >
-          <Flame size={11} class={warmSessionEnabled ? 'text-warning' : 'text-muted'} />
-          <span>Phiên ấm ({Math.min(warmTurns, 6)}/6)</span>
+          <SlidersHorizontal size={11} />
+          <span>Nâng cao</span>
+          {#if invariants.length > 0}
+            <span class="font-mono text-[10px] opacity-75">· {invariants.length} quy tắc</span>
+          {/if}
         </button>
-        {#if hasWarmSession || warmTurns > 0}
-          <button
-            type="button"
-            disabled={resettingWarmSession || isBusy}
-            onclick={() => void resetWarmSession()}
-            title="Làm mới phiên Fix Bug (xóa cache ngữ cảnh tích lũy)"
-            aria-label="Làm mới phiên Fix Bug"
-            class="flex h-full items-center border-l border-line px-1.5 text-muted transition-colors hover:bg-surface-2 hover:text-fg-strong disabled:opacity-45"
-          >
-            <RotateCcw size={11} class={resettingWarmSession ? 'animate-spin' : ''} />
-          </button>
-        {/if}
-      </div>
 
-      <!-- Auto-Heal TypeScript/Angular Pill -->
-      <button
-        type="button"
-        onclick={() => (autoHealEnabled = !autoHealEnabled)}
-        title={autoHealEnabled
-          ? 'Tự động vá 1 nhịp ngay khi tsc / Angular template check báo lỗi (bấm để tắt)'
-          : 'Chỉ báo lỗi TS sau khi sửa để bạn tự bấm vá (bấm để bật Tự vá TS)'}
-        class={cx(
-          'inline-flex h-6.5 items-center gap-1 rounded-[5px] border border-line px-2 text-[11px] font-medium transition-colors',
-          autoHealEnabled ? 'bg-surface-2 text-fg-strong' : 'bg-surface text-muted hover:text-fg-strong',
-        )}
-      >
-        <Wrench size={11} class={autoHealEnabled ? 'text-success' : 'text-muted'} />
-        <span>Tự vá TS</span>
-      </button>
+        {#if advancedOpen}
+          <div class="absolute top-8 left-0 z-30 flex w-[360px] max-w-[90vw] flex-col gap-2.5 rounded-[6px] border border-line-strong bg-bg p-3 shadow-lg">
+            <div class="flex items-center justify-between gap-2 border-b border-line pb-1.5">
+              <span class="text-[11.5px] font-semibold text-fg-strong">Tùy chọn nâng cao</span>
+              <button
+                type="button"
+                onclick={() => (advancedOpen = false)}
+                aria-label="Đóng tùy chọn nâng cao"
+                class="flex size-5 items-center justify-center rounded-[4px] text-muted hover:bg-surface-2 hover:text-fg-strong"
+              >
+                <X size={11} />
+              </button>
+            </div>
 
-      <!-- Learned Regression Invariants Popover -->
-      {#if invariants.length > 0}
-        <div class="relative">
-          <button
-            type="button"
-            onclick={() => (invariantsOpen = !invariantsOpen)}
-            title="Các quy tắc chống tái diễn lỗi đã tự học từ những bug trước"
-            class={cx(
-              'inline-flex h-6.5 items-center gap-1 rounded-[5px] border border-line px-2 text-[11px] font-medium transition-colors',
-              invariantsOpen ? 'bg-surface-2 text-fg-strong' : 'bg-surface text-muted hover:text-fg-strong',
-            )}
-          >
-            <ShieldCheck size={11} class="text-success" />
-            <span>Quy tắc ({invariants.length})</span>
-          </button>
-
-          {#if invariantsOpen}
-            <div class="absolute top-8 left-0 z-30 flex w-[340px] max-w-[90vw] flex-col gap-2 rounded-[6px] border border-line-strong bg-bg p-2.5 shadow-lg">
-              <div class="flex items-center justify-between gap-2 border-b border-line pb-1.5">
-                <span class="text-[11px] font-semibold text-fg-strong">
-                  Quy tắc chống tái lỗi ({invariants.length})
-                </span>
+            <!-- Warm session -->
+            <div class="flex items-start justify-between gap-3">
+              <div class="min-w-0">
+                <p class="flex items-center gap-1 text-[11.5px] font-medium text-fg-strong">
+                  <Flame size={11} class={warmSessionEnabled ? 'text-warning' : 'text-muted'} />
+                  Nhớ ngữ cảnh giữa các lần sửa ({Math.min(warmTurns, 6)}/6)
+                </p>
+                <p class="mt-0.5 text-[10.5px] leading-snug text-muted">
+                  AI nhớ code đã đọc ở lần trước nên sửa bug tiếp theo nhanh hơn (tối đa 6 lượt rồi tự làm mới).
+                </p>
+              </div>
+              <div class="flex shrink-0 items-center gap-1">
+                {#if hasWarmSession || warmTurns > 0}
+                  <button
+                    type="button"
+                    disabled={resettingWarmSession || isBusy}
+                    onclick={() => void resetWarmSession()}
+                    title="Quên ngữ cảnh đã nhớ, lần sửa sau bắt đầu lại từ đầu"
+                    aria-label="Làm mới ngữ cảnh"
+                    class="flex size-6 items-center justify-center rounded-[4px] border border-line text-muted hover:bg-surface-2 hover:text-fg-strong disabled:opacity-45"
+                  >
+                    <RotateCcw size={11} class={resettingWarmSession ? 'animate-spin' : ''} />
+                  </button>
+                {/if}
                 <button
                   type="button"
-                  onclick={() => (invariantsOpen = false)}
-                  aria-label="Đóng danh sách quy tắc"
-                  class="flex size-5 items-center justify-center rounded-[4px] text-muted hover:bg-surface-2 hover:text-fg-strong"
+                  role="switch"
+                  aria-checked={warmSessionEnabled}
+                  aria-label="Nhớ ngữ cảnh giữa các lần sửa"
+                  onclick={() => (warmSessionEnabled = !warmSessionEnabled)}
+                  class={cx(
+                    'h-6 rounded-[4px] border px-2 text-[10.5px] font-medium',
+                    warmSessionEnabled ? 'border-line-strong bg-surface-2 text-fg-strong' : 'border-line text-muted',
+                  )}
                 >
-                  <X size={11} />
+                  {warmSessionEnabled ? 'Bật' : 'Tắt'}
                 </button>
               </div>
-              <ul class="max-h-60 space-y-1.5 overflow-y-auto pr-0.5">
-                {#each invariants as inv (inv.id)}
-                  <li class="flex items-start justify-between gap-2 rounded-[4px] border border-line bg-surface px-2 py-1.5">
-                    <div class="min-w-0 flex-1">
-                      <span class="font-mono text-[10px] font-semibold text-accent">{inv.bugId}</span>
-                      <p class="mt-0.5 text-[11px] leading-snug text-fg">{inv.rule}</p>
-                    </div>
-                    <button
-                      type="button"
-                      disabled={deletingInvariantId === inv.id || isBusy}
-                      onclick={() => void deleteInvariant(inv.id)}
-                      title={`Xóa quy tắc của ${inv.bugId}`}
-                      aria-label={`Xóa quy tắc của ${inv.bugId}`}
-                      class="mt-0.5 flex size-5 shrink-0 items-center justify-center rounded-[4px] text-muted hover:bg-danger-soft hover:text-danger disabled:opacity-45"
-                    >
-                      <Trash2 size={11} />
-                    </button>
-                  </li>
-                {/each}
-              </ul>
             </div>
-          {/if}
-        </div>
-      {/if}
+
+            <!-- Auto-heal type errors -->
+            <div class="flex items-start justify-between gap-3">
+              <div class="min-w-0">
+                <p class="flex items-center gap-1 text-[11.5px] font-medium text-fg-strong">
+                  <Wrench size={11} class={autoHealEnabled ? 'text-success' : 'text-muted'} />
+                  Tự sửa lỗi biên dịch sau khi sửa
+                </p>
+                <p class="mt-0.5 text-[10.5px] leading-snug text-muted">
+                  Nếu code AI vừa sửa bị báo lỗi kiểu (TypeScript / template), Kounter tự nhờ AI vá thêm 1 lần.
+                </p>
+              </div>
+              <button
+                type="button"
+                role="switch"
+                aria-checked={autoHealEnabled}
+                aria-label="Tự sửa lỗi biên dịch"
+                onclick={() => (autoHealEnabled = !autoHealEnabled)}
+                class={cx(
+                  'h-6 shrink-0 rounded-[4px] border px-2 text-[10.5px] font-medium',
+                  autoHealEnabled ? 'border-line-strong bg-surface-2 text-fg-strong' : 'border-line text-muted',
+                )}
+              >
+                {autoHealEnabled ? 'Bật' : 'Tắt'}
+              </button>
+            </div>
+
+            <!-- Learned anti-regression rules -->
+            <div class="border-t border-line pt-2">
+              <p class="flex items-center gap-1 text-[11.5px] font-medium text-fg-strong">
+                <ShieldCheck size={11} class="text-success" />
+                Quy tắc chống lặp lại lỗi ({invariants.length})
+              </p>
+              <p class="mt-0.5 text-[10.5px] leading-snug text-muted">
+                Kounter tự rút ra từ các bug đã sửa và nhắc AI tuân thủ để không làm hỏng lại.
+              </p>
+              {#if invariants.length === 0}
+                <p class="mt-1.5 text-[10.5px] text-subtle">Chưa có quy tắc nào — sẽ tự xuất hiện sau khi sửa xong bug.</p>
+              {:else}
+                <ul class="mt-1.5 max-h-48 space-y-1.5 overflow-y-auto pr-0.5">
+                  {#each invariants as inv (inv.id)}
+                    <li class="flex items-start justify-between gap-2 rounded-[4px] border border-line bg-surface px-2 py-1.5">
+                      <div class="min-w-0 flex-1">
+                        <span class="font-mono text-[10px] font-semibold text-accent">{inv.bugId}</span>
+                        <p class="mt-0.5 text-[11px] leading-snug text-fg">{inv.rule}</p>
+                      </div>
+                      <button
+                        type="button"
+                        disabled={deletingInvariantId === inv.id || isBusy}
+                        onclick={() => void deleteInvariant(inv.id)}
+                        title={`Xóa quy tắc của ${inv.bugId}`}
+                        aria-label={`Xóa quy tắc của ${inv.bugId}`}
+                        class="mt-0.5 flex size-5 shrink-0 items-center justify-center rounded-[4px] text-muted hover:bg-danger-soft hover:text-danger disabled:opacity-45"
+                      >
+                        <Trash2 size={11} />
+                      </button>
+                    </li>
+                  {/each}
+                </ul>
+              {/if}
+            </div>
+          </div>
+        {/if}
+      </div>
     </div>
 
     {#if bugs.length > 0}
@@ -1384,6 +1430,9 @@
                   Phát hiện <strong class="text-fg-strong">{parsedPreview.length} bug</strong> · tự định vị trên Bản đồ
                 {:else}
                   Hỗ trợ HT:/MM:, đánh số 1. 2., copy bảng Excel
+                  {#if !rawPasteText.trim()}
+                    · <button type="button" class="text-fg-strong underline-offset-2 hover:underline" onclick={() => void fillSampleBugs()}>Dùng bug mẫu</button>
+                  {/if}
                 {/if}
               </div>
               <div class="flex items-center gap-1.5">
@@ -1622,8 +1671,15 @@
             <div class="max-w-md">
               <p class="text-[13.5px] font-medium text-fg-strong">Chọn một bug hoặc dán danh sách bên trái</p>
               <p class="mt-1 text-[12px] leading-relaxed">
-                Bạn có thể bấm <strong class="text-fg-strong">Soi FE hay BE</strong> để kiểm tra luồng code trước khi sửa, hoặc bấm <strong class="text-fg-strong">Sửa bug</strong> để AI xử lý trực tiếp.
+                <strong class="text-fg-strong">Soi FE hay BE</strong>: chỉ đọc code (không sửa gì) để biết lỗi do giao diện hay do API trả sai — dùng khi chưa chắc lỗi của ai.
+                <br />
+                <strong class="text-fg-strong">Sửa bug</strong>: AI sửa code ngay, sau đó bạn xem lại thay đổi và báo Đã xong / Vẫn lỗi.
               </p>
+              {#if bugs.length === 0}
+                <div class="mt-3 flex justify-center">
+                  <Button size="xs" variant="outline" onclick={() => void fillSampleBugs()}>Thử với bug mẫu</Button>
+                </div>
+              {/if}
             </div>
           </div>
         {:else}
@@ -1830,6 +1886,7 @@
                   icon={Search}
                   loading={runningTrace}
                   disabled={isSelectedActionDisabled}
+                  title="Chỉ đọc code, không sửa gì: cho biết lỗi do giao diện (FE) hay do API trả sai (BE)"
                   onclick={() => void traceBug(selectedBug.id)}
                 >
                   Soi FE hay BE

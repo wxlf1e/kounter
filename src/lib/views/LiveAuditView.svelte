@@ -289,6 +289,12 @@
     return `${origin}/`;
   }
 
+  function specScoreToneClass(score: number): string {
+    if (score >= 95) return 'text-success';
+    if (score >= 80) return 'text-warning';
+    return 'text-danger';
+  }
+
   function shortScreenTitle(scr: Screen, idx: number): string {
     const raw = (scr.screenName || scr.name || `Màn ${idx + 1}`).trim();
     const cleaned = raw.replace(/^Màn hình:\s*/i, '').trim();
@@ -1366,7 +1372,10 @@
       <!-- Inline Compact Score & Rescan (replaces heavy bordered Summary Strip) -->
       <div class="flex shrink-0 items-center gap-2 text-[11px]">
         {#if activeSpecScore !== null}
-          <span class={cx('font-mono font-medium tabular-nums', activeSpecScore >= 95 ? 'text-success' : activeSpecScore >= 80 ? 'text-warning' : 'text-danger')}>
+          <span
+            class={cx('font-mono font-medium tabular-nums', specScoreToneClass(activeSpecScore))}
+            title="Tỉ lệ thuộc tính CSS (font, cỡ chữ, khoảng cách, màu, viền, bo góc, bóng…) đúng với thiết kế Figma. 100% = giống hoàn toàn."
+          >
             Khớp Figma {activeSpecScore.toFixed(1)}%
           </span>
         {/if}
@@ -1384,13 +1393,23 @@
           </span>
         {/if}
         {#if isClusterView && (currentAudit?.dedupSavedCount ?? 0) > 0}
-          <span class="hidden text-[10.5px] text-muted sm:inline">gộp {currentAudit?.dedupSavedCount} trùng</span>
+          <span
+            class="hidden text-[10.5px] text-muted sm:inline"
+            title="Cùng một lỗi CSS xuất hiện ở nhiều màn (thường do component dùng chung) được gộp lại để chỉ cần sửa 1 lần"
+          >
+            gộp {currentAudit?.dedupSavedCount} lỗi lặp lại
+          </span>
         {:else if !isClusterView && (currentAudit?.spatialMatchedCount ?? 0) > 0}
-          <span class="hidden text-[10.5px] text-info sm:inline">
-            Data thật · {currentAudit?.spatialMatchedCount} vùng động
+          <span
+            class="hidden text-[10.5px] text-info sm:inline"
+            title="Màn hình đang hiển thị dữ liệu thật khác Figma; Kounter khớp theo vị trí cho {currentAudit?.spatialMatchedCount} vùng có nội dung thay đổi (danh sách, tên người dùng…) nên chữ khác nhau không bị tính là lỗi"
+          >
+            Dữ liệu thật · khớp theo vị trí {currentAudit?.spatialMatchedCount} vùng
           </span>
         {:else if activeScreen && autoMatchedScreenId === activeScreen.id}
-          <span class="hidden text-[10.5px] text-muted sm:inline">tự khớp</span>
+          <span class="hidden text-[10.5px] text-muted sm:inline" title="Kounter tự tìm đúng màn hình Figma tương ứng với trang đang mở">
+            tự khớp màn
+          </span>
         {/if}
 
       {#if activeScreen && !isClusterView}

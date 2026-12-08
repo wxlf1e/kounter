@@ -1686,6 +1686,7 @@
               <button
                 type="button"
                 aria-pressed={isLiveCapture}
+                title="Chụp trực tiếp app đang chạy ở máy bạn — nên dùng khi code đã làm xong, ảnh đúng với sản phẩm thật"
                 onclick={() => {
                   cfg.captureMode = 'auto';
                   saveCfg();
@@ -1696,11 +1697,12 @@
                 )}
               >
                 <Monitor size={11.5} aria-hidden="true" />
-                Live App
+                Ảnh từ app đang chạy
               </button>
               <button
                 type="button"
                 aria-pressed={!isLiveCapture}
+                title="Dùng ảnh thiết kế Figma đã gửi sang (hoặc tự tải ảnh) — nên dùng khi chưa code xong hoặc không chạy được app"
                 onclick={() => {
                   cfg.captureMode = 'figma';
                   saveCfg();
@@ -1714,6 +1716,11 @@
                 Ảnh Figma / Tải lên
               </button>
             </div>
+            <p class="text-[10.5px] leading-snug text-muted">
+              {isLiveCapture
+                ? 'Khuyên dùng khi màn hình đã code xong: Kounter tự mở app và chụp đúng giao diện thật.'
+                : 'Dùng khi chưa code xong hoặc không chạy được app: lấy ảnh thiết kế Figma làm minh họa.'}
+            </p>
 
             {#if isLiveCapture}
               <Field label="URL màn hình local (để trống tự dò)">
