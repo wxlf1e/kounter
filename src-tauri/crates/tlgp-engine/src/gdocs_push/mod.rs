@@ -29,6 +29,21 @@ use util::{extract_body_elements, prepare_image_for_upload, resolve_gdocs_bin, r
 use uuid::Uuid;
 
 static DOCS_URL_RE: Lazy<Regex> = Lazy::new(|| Regex::new(r"https://docs\.google\.com/\S+").unwrap());
+static TAB_PARAM_RE: Lazy<Regex> = Lazy::new(|| Regex::new(r"[?&]tab=([A-Za-z0-9._-]+)").unwrap());
+
+fn sanitize_tab_id(raw: &str) -> String {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return String::new();
+    }
+    if let Some(cap) = TAB_PARAM_RE.captures(trimmed).and_then(|c| c.get(1)) {
+        return cap.as_str().to_string();
+    }
+    if trimmed.contains("://") || trimmed.contains("docs.google.com") || trimmed.contains('/') {
+        return String::new();
+    }
+    trimmed.split('#').next().unwrap_or("").trim().to_string()
+}
 
 #[derive(Debug, Clone)]
 pub struct PushOptions {
@@ -166,7 +181,7 @@ pub fn push_to_google_doc(opts: &PushOptions) -> Result<Value> {
     } else {
         resolve_gdocs_bin(&opts.gdocs_bin)?
     };
-    let tab_id = opts.tab.trim().to_string();
+    let tab_id = sanitize_tab_id(&opts.tab);
     let tab_flags: Vec<String> = if tab_id.is_empty() {
         Vec::new()
     } else {

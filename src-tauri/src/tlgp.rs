@@ -892,7 +892,7 @@ pub fn build_tlgp_prompt(tasks_dir: &Path, task: &Value, options: &Value) -> Res
     let target_doc_url = js::or_str(opt("targetDocUrl"), "").trim().to_string();
     let (target_doc_id, url_tab_id) = crate::tlgp_gdocs::extract_google_doc_target(&target_doc_url);
     let target_tab_id = {
-        let explicit = js::or_str(opt("targetTabId"), "").trim().to_string();
+        let explicit = crate::tlgp_gdocs::normalize_google_doc_tab_id(&js::or_str(opt("targetTabId"), ""));
         if explicit.is_empty() { url_tab_id } else { explicit }
     };
     let gdocs_insert_mode = match js::or_str(opt("gdocsInsertMode"), "upsert_module").trim() {

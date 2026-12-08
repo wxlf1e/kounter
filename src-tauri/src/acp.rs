@@ -5,7 +5,7 @@
 //! (ACP JSON-RPC v1 over stdio and standard CLI subcommands) — never extracts or proxies
 //! credentials or modifies the Antigravity runtime.
 
-use std::collections::{HashMap, HashSet};
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::path::Path;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
@@ -994,13 +994,22 @@ async fn run_acp_worker(
         return;
     }
 
-    let agent_info = match wait_rpc_response_ctrl(&mut line_rx, &mut cmd_rx, init_id, Duration::from_secs(15)).await {
+    let mut pending_cmds: VecDeque<AcpCmd> = VecDeque::new();
+    let agent_info = match wait_rpc_response_ctrl(
+        &mut line_rx,
+        &mut cmd_rx,
+        &mut pending_cmds,
+        init_id,
+        Duration::from_secs(15),
+    )
+    .await
+    {
         RpcWaitControl::Response(Ok(res)) => res
             .get("agentInfo")
             .cloned()
             .unwrap_or_else(|| json!({ "name": "Antigravity ACP" })),
         RpcWaitControl::Cancelled => {
-            while let Ok(c) = cmd_rx.try_recv() {
+            while let Some(c) = pending_cmds.pop_front().or_else(|| cmd_rx.try_recv().ok()) {
                 if let AcpCmd::StartTurn(req) = c {
                     let r = *req;
                     finalize_acp_turn(
@@ -1026,7 +1035,7 @@ async fn run_acp_worker(
         }
         RpcWaitControl::Response(Err(err)) => {
             let msg = format!("ACP initialize thất bại: {err}");
-            while let Ok(c) = cmd_rx.try_recv() {
+            while let Some(c) = pending_cmds.pop_front().or_else(|| cmd_rx.try_recv().ok()) {
                 if let AcpCmd::StartTurn(req) = c {
                     fail_turn_immediately(*req, msg.clone()).await;
                 }
@@ -1052,7 +1061,10 @@ async fn run_acp_worker(
 
     // 2. Persistent idle/active command loop
     loop {
-        let Some(cmd) = cmd_rx.recv().await else {
+        let Some(cmd) = (match pending_cmds.pop_front() {
+            Some(c) => Some(c),
+            None => cmd_rx.recv().await,
+        }) else {
             break;
         };
 
@@ -1230,7 +1242,15 @@ async fn run_acp_worker(
                             }
                         });
                         if write_jsonrpc(&mut stdin, &resume_req).await.is_ok() {
-                            match wait_rpc_response_ctrl(&mut line_rx, &mut cmd_rx, rid, Duration::from_secs(12)).await {
+                            match wait_rpc_response_ctrl(
+                                &mut line_rx,
+                                &mut cmd_rx,
+                                &mut pending_cmds,
+                                rid,
+                                Duration::from_secs(12),
+                            )
+                            .await
+                            {
                                 RpcWaitControl::Response(Ok(res)) => {
                                     let sid = res
                                         .get("sessionId")
@@ -1300,7 +1320,15 @@ async fn run_acp_worker(
                         .await;
                         break;
                     }
-                    match wait_rpc_response_ctrl(&mut line_rx, &mut cmd_rx, nid, Duration::from_secs(20)).await {
+                    match wait_rpc_response_ctrl(
+                        &mut line_rx,
+                        &mut cmd_rx,
+                        &mut pending_cmds,
+                        nid,
+                        Duration::from_secs(20),
+                    )
+                    .await
+                    {
                         RpcWaitControl::Response(Ok(res)) => {
                             let sid = res
                                 .get("sessionId")
@@ -1414,7 +1442,15 @@ async fn run_acp_worker(
                         }
                     });
                     if write_jsonrpc(&mut stdin, &set_req).await.is_ok() {
-                        match wait_rpc_response_ctrl(&mut line_rx, &mut cmd_rx, set_id, Duration::from_secs(8)).await {
+                        match wait_rpc_response_ctrl(
+                            &mut line_rx,
+                            &mut cmd_rx,
+                            &mut pending_cmds,
+                            set_id,
+                            Duration::from_secs(8),
+                        )
+                        .await
+                        {
                             RpcWaitControl::Response(Ok(res)) => {
                                 if let Some(co) = res.get("configOptions") {
                                     active_config_options = co.clone();
@@ -2081,6 +2117,7 @@ enum RpcWaitControl {
 async fn wait_rpc_response_ctrl(
     line_rx: &mut mpsc::UnboundedReceiver<(bool, String)>,
     cmd_rx: &mut mpsc::UnboundedReceiver<AcpCmd>,
+    deferred: &mut VecDeque<AcpCmd>,
     target_id: u64,
     timeout: Duration,
 ) -> RpcWaitControl {
@@ -2096,7 +2133,11 @@ async fn wait_rpc_response_ctrl(
                     Some(AcpCmd::CancelTurn) | Some(AcpCmd::Shutdown) | None => {
                         return RpcWaitControl::Cancelled;
                     }
-                    _ => {}
+                    Some(other) => {
+                        // Never drop queued commands (especially the initial StartTurn sent right
+                        // after spawning the worker while `initialize` is still in flight!).
+                        deferred.push_back(other);
+                    }
                 }
             }
             msg = tokio::time::timeout(rem, line_rx.recv()) => {
@@ -2548,5 +2589,45 @@ mod tests {
 
         let cfg_without_auto = json!([{ "id": "mode", "options": [{ "value": "accept-edits" }] }]);
         assert_eq!(resolve_effective_acp_mode("accept-edits", true, &cfg_without_auto), "accept-edits");
+    }
+
+    #[tokio::test]
+    async fn wait_rpc_response_ctrl_preserves_queued_commands_during_initialize() {
+        let (line_tx, mut line_rx) = mpsc::unbounded_channel::<(bool, String)>();
+        let (cmd_tx, mut cmd_rx) = mpsc::unbounded_channel::<AcpCmd>();
+        let mut deferred: VecDeque<AcpCmd> = VecDeque::new();
+
+        // Simulate dispatch_turn queuing a command BEFORE `agy acp` replies to `initialize`.
+        cmd_tx
+            .send(AcpCmd::SetConfig {
+                config_id: "mode".into(),
+                value: "auto".into(),
+            })
+            .unwrap();
+
+        tokio::spawn(async move {
+            tokio::time::sleep(Duration::from_millis(25)).await;
+            let _ = line_tx.send((
+                true,
+                json!({ "jsonrpc": "2.0", "id": 1, "result": { "agentInfo": { "name": "Test" } } })
+                    .to_string(),
+            ));
+        });
+
+        let res = wait_rpc_response_ctrl(
+            &mut line_rx,
+            &mut cmd_rx,
+            &mut deferred,
+            1,
+            Duration::from_secs(2),
+        )
+        .await;
+        match res {
+            RpcWaitControl::Response(Ok(val)) => {
+                assert_eq!(val["agentInfo"]["name"], "Test");
+            }
+            _ => panic!("expected initialize response"),
+        }
+        assert_eq!(deferred.len(), 1, "queued command must not be dropped during initialize");
     }
 }

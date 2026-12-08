@@ -37,6 +37,22 @@ pub fn extract_google_doc_target(raw: &str) -> (String, String) {
     (doc_id, tab_id)
 }
 
+/// Sanitize a `tabId` field: if a user pasted a full Google Docs URL instead of `t.0`,
+/// extract `?tab=<id>` from it (or return empty if it's a bare URL with no tab parameter).
+pub fn normalize_google_doc_tab_id(raw: &str) -> String {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return String::new();
+    }
+    if let Some(cap) = RE_TAB_PARAM.captures(trimmed).and_then(|c| c.get(1)) {
+        return cap.as_str().to_string();
+    }
+    if trimmed.contains("://") || trimmed.contains("docs.google.com") || trimmed.contains('/') {
+        return String::new();
+    }
+    trimmed.split('#').next().unwrap_or("").trim().to_string()
+}
+
 /// Find the `gdocs` executable from `GDOCS_BIN`, PATH (including Antigravity shims),
 /// `~/.gemini/antigravity/bin`, or plugin script.
 pub fn resolve_gdocs_bin() -> Option<PathBuf> {
@@ -285,8 +301,9 @@ pub fn inspect_google_doc(doc_url_or_id: &str, explicit_tab_id: &str) -> Result<
     if doc_id.is_empty() {
         bail!("Link hoặc ID Google Docs chưa hợp lệ.");
     }
-    let tab_id = if !explicit_tab_id.trim().is_empty() {
-        explicit_tab_id.trim().to_string()
+    let explicit_tab = normalize_google_doc_tab_id(explicit_tab_id);
+    let tab_id = if !explicit_tab.is_empty() {
+        explicit_tab
     } else {
         url_tab_id
     };
@@ -542,7 +559,7 @@ pub fn push_to_google_doc(tasks_dir: &Path, task: &Value, options: &Value) -> Re
     if doc_id.is_empty() {
         bail!("Hãy nhập Link hoặc Document ID Google Docs đích hợp lệ trước khi đẩy tài liệu.");
     }
-    let explicit_tab = js::trim_str(options.get("tabId"));
+    let explicit_tab = normalize_google_doc_tab_id(&js::trim_str(options.get("tabId")));
     let tab_id = if explicit_tab.is_empty() {
         url_tab_id
     } else {
