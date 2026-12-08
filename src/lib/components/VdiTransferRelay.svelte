@@ -320,9 +320,9 @@
                   type="text"
                   value={dryRunTargetRef}
                   oninput={(e) => onDryRunTargetChange?.((e.currentTarget as HTMLInputElement).value)}
-                  placeholder="origin/features"
+                  placeholder="Tự động (mốc trước gói)"
                   aria-label="Nhánh đích chạy thử VDI"
-                  class="h-6 w-36 rounded-[4px] border border-line bg-bg px-2 font-mono text-[10.5px] text-fg placeholder:text-subtle focus:border-line-strong focus:outline-none"
+                  class="h-6 w-44 rounded-[4px] border border-line bg-bg px-2 font-mono text-[10.5px] text-fg placeholder:text-subtle focus:border-line-strong focus:outline-none"
                 />
                 <Button
                   size="xs"
@@ -334,6 +334,22 @@
                   {dryRunRunning ? 'Đang test…' : 'Chạy thử'}
                 </Button>
               </div>
+            </div>
+
+            <div class="flex flex-wrap items-center gap-1 text-[10px] text-muted">
+              <span>Mốc thử:</span>
+              {#each [{ label: 'Tự động (mốc trước gói)', val: '' }, { label: 'origin/features', val: 'origin/features' }, { label: 'origin/master', val: 'origin/master' }] as preset (preset.label)}
+                <button
+                  type="button"
+                  aria-pressed={dryRunTargetRef.trim() === preset.val}
+                  onclick={() => onDryRunTargetChange?.(preset.val)}
+                  class="rounded-[4px] border px-1.5 py-0.5 font-mono transition-colors {dryRunTargetRef.trim() === preset.val
+                    ? 'border-line-strong bg-surface-2 font-medium text-fg-strong'
+                    : 'border-line bg-bg text-muted hover:text-fg-strong'}"
+                >
+                  {preset.label}
+                </button>
+              {/each}
             </div>
 
             {#if dryRunError}
@@ -367,6 +383,11 @@
                   </div>
                   {#if dryRunResult.error}
                     <pre class="max-h-24 overflow-auto rounded bg-bg/70 px-2 py-1 font-mono text-[10px] whitespace-pre-wrap text-fg">{dryRunResult.error}</pre>
+                    {#if dryRunResult.error.includes('Shared target file missing on VDI')}
+                      <p class="text-[10.5px] leading-snug text-fg">
+                        Gợi ý: Gói này là bản cập nhật lẻ (incremental) nên file đích chưa có trên nhánh <code class="font-mono">{dryRunResult.targetRef}</code>. Hãy chọn mốc <strong>Tự động (mốc trước gói)</strong> hoặc đóng gói toàn bộ nhánh nếu muốn thử trên <code class="font-mono">origin/features</code>.
+                      </p>
+                    {/if}
                   {/if}
                 </div>
               {/if}

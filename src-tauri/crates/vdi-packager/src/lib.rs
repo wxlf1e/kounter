@@ -2216,7 +2216,70 @@ fn run_git_capture(dir: &Path, args: &[&str]) -> Result<(bool, String, String)> 
     ))
 }
 
-fn resolve_dry_run_target(repo: &Path, explicit_ref: &str) -> Result<(String, String)> {
+fn is_hex_sha_token(tok: &str) -> bool {
+    tok.len() >= 7 && tok.len() <= 40 && tok.chars().all(|c| c.is_ascii_hexdigit())
+}
+
+/// Parses `# VDI Universal Non-Destructive Packager (... | <scope_label>)` from the first script
+/// to infer the exact pre-pack base commit for incremental / working-tree / branch packs.
+fn infer_target_from_scripts(repo: &Path, scripts: &[(String, String)]) -> Option<(String, String)> {
+    let content = scripts.first().map(|(_, c)| c.as_str())?;
+    let header_line = content.lines().nth(1)?.trim();
+    let inner = header_line
+        .strip_prefix("# VDI Universal Non-Destructive Packager (")?
+        .strip_suffix(')')?;
+    let label = inner.rsplit_once('|').map(|(_, rhs)| rhs).unwrap_or(inner).trim();
+    if label.is_empty() {
+        return None;
+    }
+
+    let try_rev = |spec: &str, display: String| -> Option<(String, String)> {
+        let verify_spec = format!("{spec}^{{commit}}");
+        if let Ok((true, sha, _)) = run_git_capture(repo, &["rev-parse", "--verify", &verify_spec]) {
+            let s = sha.trim();
+            if !s.is_empty() {
+                return Some((display, s.to_string()));
+            }
+        }
+        None
+    };
+
+    if label.starts_with("HEAD..WORKTREE") || label.eq_ignore_ascii_case("Working Tree") {
+        return try_rev("HEAD", "HEAD (trước Working Tree)".to_string());
+    }
+
+    // Strip trailing annotations like " (1 commit)" or " + Working Tree"
+    let core = label.split_whitespace().next().unwrap_or(label).trim();
+    if let Some((left, right)) = core.split_once("..") {
+        let left = left.trim();
+        let right = right.trim();
+        if !left.is_empty() && !left.starts_with('-') {
+            if is_hex_sha_token(left) && (is_hex_sha_token(right) || right.is_empty()) {
+                // `build_commit_segments` labels contiguous selected commits as `oldest..newest`
+                // while diffing against `first_parent(oldest)` (`oldest~1`).
+                let parent_spec = format!("{left}~1");
+                if let Some(hit) = try_rev(&parent_spec, format!("{left}~1 (mốc trước gói)")) {
+                    return Some(hit);
+                }
+            }
+            if let Some(hit) = try_rev(left, format!("{left} (mốc gốc gói)")) {
+                return Some(hit);
+            }
+        }
+    } else if is_hex_sha_token(core) {
+        let parent_spec = format!("{core}~1");
+        if let Some(hit) = try_rev(&parent_spec, format!("{core}~1 (mốc trước gói)")) {
+            return Some(hit);
+        }
+    }
+    None
+}
+
+fn resolve_dry_run_target(
+    repo: &Path,
+    explicit_ref: &str,
+    scripts: &[(String, String)],
+) -> Result<(String, String)> {
     let trimmed = explicit_ref.trim();
     if !trimmed.is_empty() {
         if trimmed.starts_with('-')
@@ -2233,6 +2296,11 @@ fn resolve_dry_run_target(repo: &Path, explicit_ref: &str) -> Result<(String, St
             );
         }
         return Ok((trimmed.to_string(), sha.trim().to_string()));
+    }
+    // Auto mode: infer the exact base commit recorded in the packed script header first
+    // so incremental 1-commit / multi-commit / Working Tree packs dry-run accurately.
+    if let Some(inferred) = infer_target_from_scripts(repo, scripts) {
+        return Ok(inferred);
     }
     for cand in ["origin/features", "features", "origin/master", "master", "HEAD"] {
         let spec = format!("{cand}^{{commit}}");
@@ -2255,14 +2323,22 @@ pub fn dry_run_apply_on_ref(
     file_names: &[String],
 ) -> Result<Value> {
     let t0 = std::time::Instant::now();
-    let (resolved_ref, target_sha) = resolve_dry_run_target(repo, target_ref)?;
-    let target_short: String = target_sha.chars().take(8).collect();
 
     let mut chosen_names: Vec<String> = if file_names.is_empty() {
-        list_vdi_files(repo)
+        let all: Vec<String> = list_vdi_files(repo)
             .into_iter()
             .filter_map(|v| v.get("name").and_then(Value::as_str).map(str::to_string))
-            .collect()
+            .collect();
+        let current_gen: Vec<String> = all
+            .iter()
+            .filter(|n| vdi_generated_re().is_match(n))
+            .cloned()
+            .collect();
+        if current_gen.is_empty() {
+            all
+        } else {
+            current_gen
+        }
     } else {
         file_names
             .iter()
@@ -2321,6 +2397,9 @@ pub fn dry_run_apply_on_ref(
         }
         scripts.push((name.clone(), fs::read_to_string(&full)?));
     }
+
+    let (resolved_ref, target_sha) = resolve_dry_run_target(repo, target_ref, &scripts)?;
+    let target_short: String = target_sha.chars().take(8).collect();
 
     // Create a clean detached temporary worktree (guard armed BEFORE add so partial failures prune cleanly)
     let tmp_holder = node::TempDir::new("vdi-dryrun-")?;

@@ -111,7 +111,13 @@
     dryRunRunning = true;
     dryRunError = null;
     try {
-      const fileNames = relaySteps.map((s) => s.fileName);
+      const freshOutputs = (result?.outputs ?? []).map((o) => o.fileName).filter(Boolean);
+      const fileNames =
+        freshOutputs.length > 0
+          ? freshOutputs
+          : relaySteps
+              .map((s) => s.fileName)
+              .filter((n) => /^vdi-apply(-(part|assets)-\d+)?\.ps1$/i.test(n));
       const data = await api<VdiDryRunResult>(`/api/tasks/${reqTaskId}/vdi-dry-run`, {
         method: 'POST',
         body: {
