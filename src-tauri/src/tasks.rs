@@ -236,7 +236,7 @@ pub fn add_docs(tasks_dir: &Path, task: &mut Value, body: &Value) -> Result<()> 
             if js::truthy(item.get("localPath")) {
                 let abs = util::resolve_abs(&js::to_string(&item["localPath"]));
                 if !abs.exists() {
-                    bail!("Khong tim thay file: {}", abs.display());
+                    bail!("Không tìm thấy file: {}", abs.display());
                 }
                 let meta = std::fs::metadata(&abs)?;
                 added.push(json!({

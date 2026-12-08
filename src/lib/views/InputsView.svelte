@@ -1190,9 +1190,9 @@
   async function copyPreviewPrompt(): Promise<void> {
     if (!previewPrompt) return;
     await copyText(previewPrompt);
-    toasts.success('Đã copy trọn bộ Context cho Antigravity.', {
+    toasts.success(`Đã copy trọn bộ Context cho ${ui.agentLabel}.`, {
       category: 'antigravity',
-      title: 'Antigravity Context',
+      title: `${ui.agentLabel} Context`,
     });
   }
 
@@ -1352,7 +1352,7 @@
                   size="xs"
                   variant="outline"
                   icon={MessageSquare}
-                  title="Đưa ngữ cảnh màn hình Figma này sang Antigravity Chat"
+                  title={`Đưa ngữ cảnh màn hình Figma này sang ${ui.agentLabel} Chat`}
                   onclick={askAiAboutScreen}
                 >
                   Hỏi AI
@@ -2052,7 +2052,7 @@
         {:else}
           <div class="flex items-center gap-2 rounded-md border border-success/40 bg-success-soft/45 px-3.5 py-2.5 text-[12px] text-success">
             <ShieldCheck size={15} class="shrink-0" />
-            <span>Sơ đồ &amp; ngữ cảnh đã chốt sạch — copy gửi Antigravity hoặc chạy CLI ngay.</span>
+            <span>Sơ đồ &amp; ngữ cảnh đã chốt sạch — copy gửi {ui.agentLabel} hoặc chạy CLI ngay.</span>
           </div>
         {/if}
 
@@ -2103,7 +2103,7 @@
             onclick={handleCopyContext}
             class="h-10 flex-1 text-[13px]"
           >
-            Copy Context cho Antigravity
+            Copy Context cho {ui.agentLabel}
           </Button>
           <Button
             variant="secondary"
@@ -2149,12 +2149,12 @@
 <Dialog
   open={previewOpen}
   onclose={() => (previewOpen = false)}
-  label="Xem trước Context cho Antigravity"
+  label={`Xem trước Context cho ${ui.agentLabel}`}
   class="flex max-h-[84vh] w-[780px] max-w-[94vw] flex-col overflow-hidden"
 >
   <header class="flex shrink-0 items-center justify-between gap-3 border-b border-line px-4 py-3">
     <div>
-      <h3 class="font-title text-[14px] text-fg-strong">Antigravity Context Packet</h3>
+      <h3 class="font-title text-[14px] text-fg-strong">{ui.agentLabel} Context Packet</h3>
       <p class="text-[11px] text-muted">
         {#if previewLoading}
           Đang tổng hợp Figma IR, đường dẫn Assets &amp; đặc tả…

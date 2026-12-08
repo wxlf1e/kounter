@@ -121,7 +121,7 @@ pub async fn launch_annotator_fast(state: Arc<AppState>, task: Value, options: &
         String::new()
     };
     if !target_img.is_empty() && !std::path::Path::new(&target_img).exists() {
-        bail!("Khong tim thay anh: {target_img}");
+        bail!("Không tìm thấy ảnh: {target_img}");
     }
 
     // Reuse a healthy annotator already opened on the same image.
@@ -147,7 +147,7 @@ pub async fn launch_annotator_fast(state: Arc<AppState>, task: Value, options: &
 
     let annotator_bin = resolve_annotator_bin();
     if annotator_bin.is_empty() {
-        bail!("Khong tim thay ~/tlgp-tools/.venv/bin/annotator");
+        bail!("Không tìm thấy ~/tlgp-tools/.venv/bin/annotator");
     }
     let cwd = home().join("tlgp-tools").join("apps").join("annotator");
     let mut cmd = tokio::process::Command::new(&annotator_bin);

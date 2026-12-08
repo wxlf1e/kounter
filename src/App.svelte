@@ -113,6 +113,15 @@
     }
   }
 
+  async function loadActiveAgent(): Promise<void> {
+    try {
+      const res = await api<{ activeAgent?: { provider: string } | null }>('/api/settings');
+      ui.activeAgentProvider = res.activeAgent?.provider ?? '';
+    } catch {
+      // keep the neutral "AI" label if settings are not reachable yet
+    }
+  }
+
   async function runInitialEnvCheck(): Promise<void> {
     try {
       ui.envCheck = await api<EnvCheckResponse>('/api/env-check');
@@ -173,6 +182,7 @@
     void dragdrop.init().then((fn) => (disposeDrop = fn));
     void refreshAppInfo();
     void runInitialEnvCheck();
+    void loadActiveAgent();
     void agent.loadCapabilities();
     void tasks.load();
     const timer = setInterval(refreshAppInfo, 60000);
@@ -323,7 +333,7 @@
                     <span class="text-[12px] font-semibold">Hiểu nghiệp vụ</span>
                   </div>
                   <p class="font-prose text-[13.5px] leading-relaxed text-muted">
-                    Tóm tắt TLNV thành sổ tay màn hình/API, tra cứu nhanh và vẽ sơ đồ trực quan.
+                    Gộp Tài liệu Nghiệp vụ (TLNV), API và Figma thành sổ tay: màn nào gọi API nào, tra cứu trong 5 giây lúc họp.
                   </p>
                 </div>
                 <div class="flex flex-col gap-2 rounded-card border border-line bg-surface p-4">
@@ -332,7 +342,7 @@
                     <span class="text-[12px] font-semibold">Đóng gói VDI</span>
                   </div>
                   <p class="font-prose text-[13.5px] leading-relaxed text-muted">
-                    Cây commit SVG tự nhớ mốc theo nhánh, giữ ảnh nguyên gốc 100% SHA-256 và băng chuyền copy ≤ 145 KB.
+                    Chép code mới sang máy VDI không mạng: tự nhớ lần gói trước theo nhánh, giữ ảnh nguyên gốc, chạy thử trước khi gửi.
                   </p>
                 </div>
               </div>

@@ -2,6 +2,7 @@
   import {
     AlertTriangle,
     CheckCircle2,
+    Copy,
     FolderOpen,
     Layers,
     Plus,
@@ -11,7 +12,7 @@
     XCircle,
   } from '@lucide/svelte';
   import { api, getAppInfo } from '../api';
-  import { hasNativeDialogs, pickDirectory } from '../native';
+  import { copyText, hasNativeDialogs, pickDirectory } from '../native';
   import { tasks } from '../stores/tasks.svelte';
   import { toasts } from '../stores/toasts.svelte';
   import { ui } from '../stores/ui.svelte';
@@ -31,6 +32,18 @@
     const ids = new Set(['git', 'node', 'ngc', 'agy', 'python', 'chrome', 'mcp_plugin']);
     return (envCheck?.checks ?? []).filter((c) => ids.has(c.id));
   });
+  // Surface the actionable hint + fix command for blocking checks right on the card
+  // (previously hidden in a hover tooltip), capped to keep the card compact.
+  const problemChecks = $derived(keyChecks.filter((c) => c.status !== 'ok').slice(0, 3));
+
+  async function copyFixCommand(cmd: string): Promise<void> {
+    try {
+      await copyText(cmd);
+      toasts.success(`Đã copy lệnh: ${cmd}`);
+    } catch (err) {
+      toasts.error(errMessage(err), { title: 'Copy lệnh cài đặt' });
+    }
+  }
 
   async function refreshEnvCheck(): Promise<void> {
     if (checkingEnv) return;
@@ -188,6 +201,29 @@
             {/each}
           {/if}
         </div>
+        {#if problemChecks.length > 0}
+          <ul class="mt-2 flex flex-col gap-1.5">
+            {#each problemChecks as chk (chk.id)}
+              <li class="text-[10.5px] leading-snug">
+                <span class="font-semibold {chk.status === 'missing' ? 'text-danger' : 'text-warning'}">
+                  {shortCheckLabel(chk.id)}:
+                </span>
+                <span class="text-muted">{chk.hint || chk.detail}</span>
+                {#if chk.fixCommand}
+                  <button
+                    type="button"
+                    onclick={() => void copyFixCommand(chk.fixCommand || '')}
+                    title="Copy lệnh để dán vào Terminal"
+                    class="mt-0.5 flex max-w-full items-center gap-1 rounded-[4px] border border-line bg-surface px-1.5 py-0.5 font-mono text-[10px] text-fg-strong hover:bg-surface-2"
+                  >
+                    <Copy size={10} class="shrink-0" aria-hidden="true" />
+                    <span class="truncate">{chk.fixCommand}</span>
+                  </button>
+                {/if}
+              </li>
+            {/each}
+          </ul>
+        {/if}
       </div>
     </div>
 
@@ -196,15 +232,20 @@
       <div>
         <div class="flex items-center justify-between gap-1.5">
           <span class="font-mono text-[10.5px] font-semibold text-muted">BƯỚC 3</span>
-          <span class="font-mono text-[10px] text-muted">Sẵn sàng</span>
+          {#if hasRepo}
+            <span class="font-mono text-[10px] text-success">Sẵn sàng</span>
+          {:else}
+            <span class="font-mono text-[10px] text-warning">Cần Bước 1</span>
+          {/if}
         </div>
         <p class="mt-1 text-[12px] font-semibold text-fg-strong">Tạo Feature đầu tiên</p>
         <p class="mt-0.5 text-[11px] leading-snug text-muted">
-          Tự gắn nhánh Git hiện tại để Fix Bug, Hiểu nghiệp vụ, Đóng gói VDI &amp; TLGP.
+          Feature = 1 việc bạn đang làm (gắn với repo + nhánh Git hiện tại). Mọi công cụ Fix Bug, Hiểu nghiệp vụ,
+          Đóng gói VDI &amp; TLGP đều làm việc trong Feature này.
         </p>
       </div>
       <div>
-        <Button size="xs" variant="primary" icon={Plus} onclick={() => void tasks.create()}>
+        <Button size="xs" variant={hasRepo ? 'primary' : 'outline'} icon={Plus} onclick={() => void tasks.create()}>
           Tạo Feature mới
         </Button>
       </div>

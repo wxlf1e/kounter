@@ -821,6 +821,8 @@ class UiStore {
   bridge = $state<BridgeState>('connecting');
   appInfo = $state<AppInfo>({});
   envCheck = $state<EnvCheckResponse | null>(null);
+  /** Provider id of the AI agent CLI currently wired (agy / claude / codex / gemini / custom). */
+  activeAgentProvider = $state<string>('');
   featureFilter = $state('');
 
   refreshTick = $state(0);
@@ -831,6 +833,40 @@ class UiStore {
   pendingAction = $state<'vdi-pack' | 'tlgp-annotator' | null>(null);
   gdocsAuthUrl = $state('');
   liveInitialScreenId = $state<string | null>(null);
+
+  /** Default local dev-server origin for the detected stack (used only as a hint when none is detected). */
+  get devServerHint(): string {
+    switch (this.envCheck?.stackProfile?.id) {
+      case 'angular':
+        return 'http://localhost:4200';
+      case 'vue':
+      case 'svelte':
+        return 'http://localhost:5173';
+      case 'nextjs':
+      case 'nuxt':
+      case 'react':
+      case 'node':
+        return 'http://localhost:3000';
+      default:
+        return 'http://localhost:3000';
+    }
+  }
+
+  /** Human-facing name of the active AI agent, used in UI labels instead of a hardcoded brand. */
+  get agentLabel(): string {
+    switch (this.activeAgentProvider) {
+      case 'agy':
+        return 'Antigravity';
+      case 'claude':
+        return 'Claude';
+      case 'codex':
+        return 'Codex';
+      case 'gemini':
+        return 'Gemini';
+      default:
+        return 'AI';
+    }
+  }
 
   effectiveAccent(): string {
     if (this.customAccentEnabled && normalizeHex(this.customAccent)) {

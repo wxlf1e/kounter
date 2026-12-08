@@ -325,7 +325,7 @@
                     type="button"
                     onclick={() => askAiFixText(item)}
                     aria-label={`Nhờ AI sửa "${item.text}"`}
-                    title="Đưa sang Antigravity Chat để sửa chữ này"
+                    title={`Đưa sang ${ui.agentLabel} Chat để sửa chữ này`}
                     class="flex size-6 items-center justify-center rounded-[4px] border border-line bg-bg text-muted hover:bg-surface-2 hover:text-fg-strong"
                   >
                     <MessageSquare size={11} />

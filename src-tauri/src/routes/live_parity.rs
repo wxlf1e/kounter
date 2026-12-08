@@ -31,7 +31,7 @@ pub(crate) async fn handle_fast(
         }
         ("GET", "/live-audit-cluster") => {
             let Some(task_snap) = read_task(tasks_dir, task_id)? else {
-                return Ok(Some(ApiResponse::not_found("Feature khong ton tai")));
+                return Ok(Some(ApiResponse::not_found("Feature không tồn tại")));
             };
             let ids: Vec<String> = query
                 .get("screenIds")
@@ -82,7 +82,7 @@ pub(crate) async fn handle_locked(ctx: &mut TaskRouteCtx<'_>) -> Result<Option<A
                             .position(|s| s.get("id").and_then(Value::as_str) == Some(req_screen_id.as_str()))
                     }
                 })
-                .ok_or_else(|| anyhow!("Man hinh Figma khong ton tai"))?;
+                .ok_or_else(|| anyhow!("Màn hình Figma không tồn tại"))?;
 
             let scr_ref = &ctx.task["screens"][screen_idx];
             let sid = js::tpl(scr_ref.get("id"));
@@ -163,7 +163,7 @@ pub(crate) async fn handle_locked(ctx: &mut TaskRouteCtx<'_>) -> Result<Option<A
 
             let _post_guard = ctx.task_mu.lock().await;
             let mut task = read_task(&tasks_dir, &task_id)?
-                .ok_or_else(|| anyhow!("Feature khong ton tai"))?;
+                .ok_or_else(|| anyhow!("Feature không tồn tại"))?;
             if let Some(Value::Array(screens)) = obj_mut(&mut task).get_mut("screens") {
                 if let Some(scr) = screens.iter_mut().find(|s| js::tpl(s.get("id")) == sid) {
                     let s_obj = obj_mut(scr);
@@ -218,7 +218,7 @@ pub(crate) async fn handle_locked(ctx: &mut TaskRouteCtx<'_>) -> Result<Option<A
                             .or(Some(0))
                     }
                 })
-                .ok_or_else(|| anyhow!("Man hinh Figma khong ton tai"))?;
+                .ok_or_else(|| anyhow!("Màn hình Figma không tồn tại"))?;
 
             let fallback_sid = js::tpl(ctx.task["screens"][fallback_idx].get("id"));
             let width = body
@@ -266,7 +266,7 @@ pub(crate) async fn handle_locked(ctx: &mut TaskRouteCtx<'_>) -> Result<Option<A
                     .unwrap_or_else(|| json!({}));
                 let td_c = tasks_dir.clone();
                 let task_snap = read_task(&tasks_dir, &task_id)?
-                    .ok_or_else(|| anyhow!("Feature khong ton tai"))?;
+                    .ok_or_else(|| anyhow!("Feature không tồn tại"))?;
                 let cap_url_c = cap_url.clone();
                 let fb_c = fallback_sid.clone();
                 if let Some((best_id, best_name, _)) = blocking(move || {
@@ -302,7 +302,7 @@ pub(crate) async fn handle_locked(ctx: &mut TaskRouteCtx<'_>) -> Result<Option<A
 
             let _post_guard = ctx.task_mu.lock().await;
             let mut task = read_task(&tasks_dir, &task_id)?
-                .ok_or_else(|| anyhow!("Feature khong ton tai"))?;
+                .ok_or_else(|| anyhow!("Feature không tồn tại"))?;
             if let Some(Value::Array(screens)) = obj_mut(&mut task).get_mut("screens") {
                 if let Some(scr) = screens.iter_mut().find(|s| js::tpl(s.get("id")) == matched_sid) {
                     let s_obj = obj_mut(scr);
@@ -539,7 +539,7 @@ pub(crate) async fn handle_locked(ctx: &mut TaskRouteCtx<'_>) -> Result<Option<A
             let mut audit_summary_by_id: HashMap<String, (Option<f64>, Option<u64>)> = HashMap::new();
             let _post_guard = ctx.task_mu.lock().await;
             let mut task = read_task(&tasks_dir, &task_id)?
-                .ok_or_else(|| anyhow!("Feature khong ton tai"))?;
+                .ok_or_else(|| anyhow!("Feature không tồn tại"))?;
             if let Some(Value::Array(screens)) = obj_mut(&mut task).get_mut("screens") {
                 for r in &raw_results {
                     if r.get("ok").and_then(Value::as_bool) != Some(true) {
@@ -645,7 +645,7 @@ pub(crate) async fn handle_locked(ctx: &mut TaskRouteCtx<'_>) -> Result<Option<A
                     arr.iter()
                         .position(|s| s.get("id").and_then(Value::as_str) == Some(req_screen_id.as_str()))
                 })
-                .ok_or_else(|| anyhow!("Man hinh Figma khong ton tai"))?;
+                .ok_or_else(|| anyhow!("Màn hình Figma không tồn tại"))?;
             let sid = js::tpl(ctx.task["screens"][screen_idx].get("id"));
             let s_dir = crate::tasks::screen_dir(&tasks_dir, &task_id, &sid)?;
             let out_png = s_dir.join("live-preview.png");
@@ -691,7 +691,7 @@ pub(crate) async fn handle_locked(ctx: &mut TaskRouteCtx<'_>) -> Result<Option<A
                     arr.iter()
                         .position(|s| s.get("id").and_then(Value::as_str) == Some(req_screen_id.as_str()))
                 })
-                .ok_or_else(|| anyhow!("Man hinh Figma khong ton tai"))?;
+                .ok_or_else(|| anyhow!("Màn hình Figma không tồn tại"))?;
             let sid = js::tpl(ctx.task["screens"][screen_idx].get("id"));
             let mut has_diff_file = false;
             if !diff_b64.trim().is_empty() {

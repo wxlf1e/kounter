@@ -360,7 +360,7 @@
       const ok = await tasks.runBizflowSummarize(useFigma);
       if (ok) {
         toasts.show(
-          'Antigravity đang tổng hợp TLNV, tài liệu API & Figma để lập Sổ tay nghiệp vụ.',
+          `${ui.agentLabel} đang tổng hợp TLNV, tài liệu API & Figma để lập Sổ tay nghiệp vụ.`,
           'neutral',
           3200,
         );
@@ -380,7 +380,7 @@
       const ok = await tasks.runBizflowMapCode(selectedScope.trim());
       if (ok) {
         toasts.show(
-          'Antigravity đang quét Code FE để ghép API, trường dữ liệu và đối chiếu TLNV.',
+          `${ui.agentLabel} đang quét Code FE để ghép API, trường dữ liệu và đối chiếu TLNV.`,
           'neutral',
           3200,
         );
@@ -673,6 +673,7 @@
           loading={busy === 'attach'}
           disabled={running}
           onclick={() => void attachTlnv()}
+          title="TLNV = Tài liệu Nghiệp vụ do BA viết (luồng, quy tắc, màn hình). Hỗ trợ .docx / .md / .pdf"
         >
           Thêm TLNV
         </Button>
@@ -829,7 +830,7 @@
         icon={Bot}
         disabled={!canAskGlobalAi}
         onclick={handleSearchAskAi}
-        title="Gửi câu hỏi hoặc từ khóa đang gõ kèm ngữ cảnh TLNV sang Antigravity Chat"
+        title={`Gửi câu hỏi hoặc từ khóa đang gõ kèm ngữ cảnh TLNV sang ${ui.agentLabel} Chat`}
       >
         Hỏi AI câu này
       </Button>
@@ -896,7 +897,7 @@
               >
                 Tổng hợp TLNV + API &amp; Soi lỗ hổng
               </Button>
-              <Button variant="outline" icon={Plus} disabled={running} onclick={() => void attachTlnv()}>
+              <Button variant="outline" icon={Plus} disabled={running} onclick={() => void attachTlnv()} title="TLNV = Tài liệu Nghiệp vụ do BA viết (luồng, quy tắc, màn hình). Hỗ trợ .docx / .md / .pdf">
                 Thêm TLNV
               </Button>
               <Button variant="outline" icon={Plus} disabled={running} onclick={() => void attachApi()}>
@@ -973,7 +974,7 @@
               icon={Search}
               title={searchQuery.trim() ? 'Không tìm thấy màn hình hay thao tác khớp từ khóa' : 'Chưa có màn hình nào trong Sổ tay'}
               description={searchQuery.trim()
-                ? `Không có mục nào khớp "${searchQuery.trim()}". Bạn có thể bấm "Hỏi AI câu này" để nhờ Antigravity tra trực tiếp từ TLNV và code.`
+                ? `Không có mục nào khớp "${searchQuery.trim()}". Bạn có thể bấm "Hỏi AI câu này" để nhờ ${ui.agentLabel} tra trực tiếp từ TLNV và code.`
                 : 'Hãy bấm "Tóm tắt TLNV" để trích xuất màn hình và thao tác từ tài liệu.'}
             >
               {#if searchQuery.trim()}

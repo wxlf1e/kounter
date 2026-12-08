@@ -477,7 +477,7 @@ fn renames_excludes_and_empty_errors() {
     let td = setup_repo();
     let d = td.path();
     let err = pack_vdi_scripts(d, &VdiOptions::default()).unwrap_err();
-    assert!(err.to_string().starts_with("Khong co file thay doi nao trong pham vi \"master ("), "{err}");
+    assert!(err.to_string().starts_with("Không có file thay đổi nào trong phạm vi \"master ("), "{err}");
 
     git(d, &["mv", "src/app/features/keep/keep.ts", "src/app/features/keep/kept.ts"]);
     write(d, "src/app/features/skip/x.ts", b"export const X = 1;\n");
@@ -509,11 +509,11 @@ fn renames_excludes_and_empty_errors() {
     let d2 = td2.path();
     write(d2, "src/app/features/keep/keep.ts", b"export const KEEP = 1;\r\n");
     let err = pack_vdi_scripts(d2, &VdiOptions::default()).unwrap_err();
-    assert!(err.to_string().contains("chi thay doi CRLF/whitespace"), "{err}");
+    assert!(err.to_string().contains("chỉ thay đổi CRLF/whitespace"), "{err}");
 
     let err = pack_vdi_scripts(Path::new("/definitely/missing/repo"), &VdiOptions::default())
         .unwrap_err();
-    assert_eq!(err.to_string(), "Thu muc repo khong ton tai.");
+    assert_eq!(err.to_string(), "Thư mục repo không tồn tại.");
 }
 
 #[test]
@@ -693,7 +693,7 @@ fn rejects_flag_injection_and_skips_stray_docs() {
         },
     )
     .expect_err("must reject flag-like custom ref");
-    assert!(err.to_string().contains("khong hop le"), "got: {err}");
+    assert!(err.to_string().contains("không hợp lệ"), "got: {err}");
 
     let res = pack_vdi_scripts(d, &VdiOptions::default()).expect("pack skipping stray docs");
     assert_eq!(strs(&res["files"]["tier1B"]), vec!["src/app/features/emp/emp.ts"]);

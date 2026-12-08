@@ -30,7 +30,7 @@ pub fn scan_repo_context(tasks_dir: &Path, task: &Value, repo_root: &Path) -> Re
     if !repo_root.is_dir() {
         return Ok(json!({
             "ok": false,
-            "error": "Thu muc Repo dich khong ton tai.",
+            "error": "Thư mục Repo đích không tồn tại.",
         }));
     }
 

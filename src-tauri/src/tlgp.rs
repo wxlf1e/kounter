@@ -379,7 +379,7 @@ pub fn run_git_delta_analysis(
 ) -> Result<Value> {
     let repo = util::resolve_abs(repo_path);
     if repo_path.trim().is_empty() || !repo.exists() {
-        bail!("Thu muc repo khong ton tai: {}", repo.display());
+        bail!("Thư mục repo không tồn tại: {}", repo.display());
     }
     let tlgp_dir = task_dir(tasks_dir, task_id)?.join("tlgp");
     let _ = materialize_git_delta_script(&tlgp_dir);
@@ -401,7 +401,7 @@ pub fn run_git_delta_analysis(
         Some(&out_json),
         Some(&out_md),
     )
-    .map_err(|e| anyhow!("Phan tich git delta that bai: {e}"))?;
+    .map_err(|e| anyhow!("Phân tích git delta thất bại: {e}"))?;
     if let Some(obj) = parsed.as_object_mut() {
         obj.insert("reportPath".into(), json!(path_str(&out_json)));
         obj.insert("summaryPath".into(), json!(path_str(&out_md)));

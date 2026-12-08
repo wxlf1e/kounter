@@ -56,7 +56,7 @@
       case 'tlgp':
         return 'TLGP';
       case 'antigravity':
-        return 'Antigravity';
+        return `${ui.agentLabel}`;
       default:
         return 'Hệ thống';
     }
@@ -138,7 +138,7 @@
             </span>
             <p class="text-[12.5px] font-medium text-fg">Chưa có thông báo mới</p>
             <p class="text-[11px] text-subtle">
-              Sự kiện từ Figma Bridge, Đóng gói VDI, Tài liệu TLGP và Antigravity sẽ hiển thị tại đây.
+              Sự kiện từ Figma Bridge, Đóng gói VDI, Tài liệu TLGP và {ui.agentLabel} sẽ hiển thị tại đây.
             </p>
           </div>
         {:else}

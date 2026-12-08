@@ -6,6 +6,7 @@
   import Input from './ui/Input.svelte';
   import Select from './ui/Select.svelte';
   import Toggle from './ui/Toggle.svelte';
+  import { ui } from '../stores/ui.svelte';
 
   let { task }: { task: Task } = $props();
 
@@ -66,7 +67,7 @@
     <Input
       inputSize="sm"
       value={task.model}
-      placeholder="Mặc định của Antigravity"
+      placeholder={`Mặc định của ${ui.agentLabel}`}
       onchange={(e) => tasks.savePatch({ model: e.currentTarget.value.trim() })}
     />
   </label>

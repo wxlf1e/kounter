@@ -299,7 +299,7 @@ pub(crate) async fn handle_locked(ctx: &mut TaskRouteCtx<'_>) -> Result<Option<A
         ("GET", "/bugfix") => {
             ctx.release_lock();
             if repo_path.is_empty() || !Path::new(&repo_path).is_dir() {
-                bail!("Chua chon thu muc Repo dich cho Feature nay. Hay chon Repo trong Cai dat.");
+                bail!("Chưa chọn thư mục Repo đích cho Feature này. Hãy chọn Repo trong Cài đặt.");
             }
             let cached = state.bugfix_graphs.lock().ok().and_then(|g| g.get(&task_id).cloned());
             let scope_q = query.get("scope").cloned();
@@ -320,7 +320,7 @@ pub(crate) async fn handle_locked(ctx: &mut TaskRouteCtx<'_>) -> Result<Option<A
         ("POST", "/bugfix/graph/rebuild") => {
             ctx.release_lock();
             if repo_path.is_empty() || !Path::new(&repo_path).is_dir() {
-                bail!("Chua chon thu muc Repo dich cho Feature nay.");
+                bail!("Chưa chọn thư mục Repo đích cho Feature này. Hãy chọn Repo trong Cài đặt.");
             }
             let scope_req = js::trim_str(body.get("scopeDir"));
             let td = tasks_dir.clone();
@@ -425,7 +425,7 @@ pub(crate) async fn handle_locked(ctx: &mut TaskRouteCtx<'_>) -> Result<Option<A
 
         ("POST", "/bugfix/graph/enrich") => {
             if repo_path.is_empty() || !Path::new(&repo_path).is_dir() {
-                bail!("Chua chon thu muc Repo dich cho Feature nay.");
+                bail!("Chưa chọn thư mục Repo đích cho Feature này. Hãy chọn Repo trong Cài đặt.");
             }
             let cached = state.bugfix_graphs.lock().ok().and_then(|g| g.get(&task_id).cloned());
             let td = tasks_dir.clone();
@@ -481,7 +481,7 @@ pub(crate) async fn handle_locked(ctx: &mut TaskRouteCtx<'_>) -> Result<Option<A
 
         ("POST", "/bugfix/bugs") => {
             if repo_path.is_empty() || !Path::new(&repo_path).is_dir() {
-                bail!("Chua chon thu muc Repo dich cho Feature nay.");
+                bail!("Chưa chọn thư mục Repo đích cho Feature này. Hãy chọn Repo trong Cài đặt.");
             }
             let cached = state.bugfix_graphs.lock().ok().and_then(|g| g.get(&task_id).cloned());
             let td = tasks_dir.clone();
@@ -517,7 +517,7 @@ pub(crate) async fn handle_locked(ctx: &mut TaskRouteCtx<'_>) -> Result<Option<A
                     }
                 }
                 if drafts.is_empty() {
-                    bail!("Khong phat hien bug nao trong noi dung da dan.");
+                    bail!("Không phát hiện bug nào trong nội dung đã dán.");
                 }
 
                 let now = util::now_iso();
@@ -577,7 +577,7 @@ pub(crate) async fn handle_locked(ctx: &mut TaskRouteCtx<'_>) -> Result<Option<A
         ("POST", "/bugfix/preview-prompt") => {
             ctx.release_lock();
             if repo_path.is_empty() || !Path::new(&repo_path).is_dir() {
-                bail!("Chua chon thu muc Repo dich cho Feature nay.");
+                bail!("Chưa chọn thư mục Repo đích cho Feature này. Hãy chọn Repo trong Cài đặt.");
             }
             let bug_ids: Vec<String> = body
                 .get("bugIds")
@@ -609,7 +609,7 @@ pub(crate) async fn handle_locked(ctx: &mut TaskRouteCtx<'_>) -> Result<Option<A
 
         ("POST", "/bugfix/run") => {
             if repo_path.is_empty() || !Path::new(&repo_path).is_dir() {
-                bail!("Chua chon thu muc Repo dich cho Feature nay.");
+                bail!("Chưa chọn thư mục Repo đích cho Feature này. Hãy chọn Repo trong Cài đặt.");
             }
             let bug_ids: Vec<String> = body
                 .get("bugIds")
@@ -617,7 +617,7 @@ pub(crate) async fn handle_locked(ctx: &mut TaskRouteCtx<'_>) -> Result<Option<A
                 .map(|a| a.iter().filter_map(|v| v.as_str().map(String::from)).collect())
                 .unwrap_or_default();
             if bug_ids.is_empty() {
-                bail!("Chua chon bug nao de chay Fix.");
+                bail!("Chưa chọn bug nào để chạy Fix.");
             }
             let strategy = js::or_str(body.get("strategy"), "smart-waves");
             let mode = js::or_str(
@@ -842,7 +842,7 @@ pub(crate) async fn handle_locked(ctx: &mut TaskRouteCtx<'_>) -> Result<Option<A
         ("POST", "/bugfix/commit-preview") => {
             ctx.release_lock();
             if repo_path.is_empty() || !Path::new(&repo_path).is_dir() {
-                bail!("Chua chon thu muc Repo dich cho Feature nay.");
+                bail!("Chưa chọn thư mục Repo đích cho Feature này. Hãy chọn Repo trong Cài đặt.");
             }
             let bug_ids: Vec<String> = body
                 .get("bugIds")
@@ -857,7 +857,7 @@ pub(crate) async fn handle_locked(ctx: &mut TaskRouteCtx<'_>) -> Result<Option<A
 
         ("POST", "/bugfix/commit") => {
             if repo_path.is_empty() || !Path::new(&repo_path).is_dir() {
-                bail!("Chua chon thu muc Repo dich cho Feature nay.");
+                bail!("Chưa chọn thư mục Repo đích cho Feature này. Hãy chọn Repo trong Cài đặt.");
             }
             let bug_ids: Vec<String> = body
                 .get("bugIds")
@@ -894,7 +894,7 @@ pub(crate) async fn handle_locked(ctx: &mut TaskRouteCtx<'_>) -> Result<Option<A
         ("POST", "/bugfix/verify") => {
             ctx.release_lock();
             if repo_path.is_empty() || !Path::new(&repo_path).is_dir() {
-                bail!("Chua chon thu muc Repo dich cho Feature nay.");
+                bail!("Chưa chọn thư mục Repo đích cho Feature này. Hãy chọn Repo trong Cài đặt.");
             }
             let kind = js::or_str(body.get("kind"), "build");
             let custom_cmd = js::or_str(body.get("command"), "");
@@ -906,7 +906,7 @@ pub(crate) async fn handle_locked(ctx: &mut TaskRouteCtx<'_>) -> Result<Option<A
         ("POST", "/bugfix/typecheck") => {
             ctx.release_lock();
             if repo_path.is_empty() || !Path::new(&repo_path).is_dir() {
-                bail!("Chua chon thu muc Repo dich cho Feature nay.");
+                bail!("Chưa chọn thư mục Repo đích cho Feature này. Hãy chọn Repo trong Cài đặt.");
             }
             let requested: Vec<String> = body
                 .get("changedFiles")
@@ -940,7 +940,7 @@ pub(crate) async fn handle_locked(ctx: &mut TaskRouteCtx<'_>) -> Result<Option<A
         ("POST", "/bugfix/invariants") => {
             let rule = js::trim_str(body.get("rule"));
             if rule.is_empty() {
-                bail!("Noi dung rang buoc khong duoc de trong.");
+                bail!("Nội dung ràng buộc không được để trống.");
             }
             let bug_id = js::or_str(body.get("bugId"), "MANUAL");
             let files: Vec<String> = body
@@ -992,7 +992,7 @@ pub(crate) async fn handle_locked(ctx: &mut TaskRouteCtx<'_>) -> Result<Option<A
 
                 if ctx.method == "POST" && tail == "/record-fix" {
                     if repo_path.is_empty() || !Path::new(&repo_path).is_dir() {
-                        bail!("Chua chon thu muc Repo dich cho Feature nay.");
+                        bail!("Chưa chọn thư mục Repo đích cho Feature này. Hãy chọn Repo trong Cài đặt.");
                     }
                     let mut ws = crate::bugfix::load_workspace(&tasks_dir, &task_id)?;
                     if !ws.bugs.iter().any(|b| b.id == bug_id) {
@@ -1003,7 +1003,7 @@ pub(crate) async fn handle_locked(ctx: &mut TaskRouteCtx<'_>) -> Result<Option<A
                         if raw.is_empty() { "ready_to_test".to_string() } else { raw }
                     };
                     if !matches!(next_status.as_str(), "ready_to_test" | "done" | "failed" | "open") {
-                        bail!("Trang thai bug khong hop le: {next_status}");
+                        bail!("Trạng thái bug không hợp lệ: {next_status}");
                     }
                     let run_id = {
                         let raw = js::trim_str(body.get("runId"));
@@ -1187,7 +1187,7 @@ pub(crate) async fn handle_locked(ctx: &mut TaskRouteCtx<'_>) -> Result<Option<A
 
                 if ctx.method == "POST" && tail == "/revert" {
                     if repo_path.is_empty() || !Path::new(&repo_path).is_dir() {
-                        bail!("Chua chon thu muc Repo dich cho Feature nay.");
+                        bail!("Chưa chọn thư mục Repo đích cho Feature này. Hãy chọn Repo trong Cài đặt.");
                     }
                     let mode = js::trim_str(body.get("mode"));
                     let rp = PathBuf::from(&repo_path);
@@ -1324,7 +1324,7 @@ pub(crate) async fn handle_locked(ctx: &mut TaskRouteCtx<'_>) -> Result<Option<A
                 if ctx.method == "POST" && tail == "/status" {
                     let next_status = js::trim_str(body.get("status"));
                     if !matches!(next_status.as_str(), "open" | "ready_to_test" | "done" | "failed" | "be_issue") {
-                        bail!("Trang thai bug khong hop le: {next_status}");
+                        bail!("Trạng thái bug không hợp lệ: {next_status}");
                     }
                     let mut ws = crate::bugfix::load_workspace(&tasks_dir, &task_id)?;
                     let Some(bug) = ws.bugs.iter_mut().find(|b| b.id == bug_id) else {
@@ -1395,7 +1395,7 @@ pub(crate) async fn handle_locked(ctx: &mut TaskRouteCtx<'_>) -> Result<Option<A
 
                 if ctx.method == "POST" && tail == "/trace" {
                     if repo_path.is_empty() || !Path::new(&repo_path).is_dir() {
-                        bail!("Chua chon thu muc Repo dich cho Feature nay.");
+                        bail!("Chưa chọn thư mục Repo đích cho Feature này. Hãy chọn Repo trong Cài đặt.");
                     }
                     let ws_check = crate::bugfix::load_workspace(&tasks_dir, &task_id)?;
                     if !ws_check.bugs.iter().any(|b| b.id == bug_id) {
@@ -1501,7 +1501,7 @@ pub(crate) async fn handle_locked(ctx: &mut TaskRouteCtx<'_>) -> Result<Option<A
                     let b64 = js::or_str(body.get("base64"), "");
                     let lbl = js::or_str(body.get("label"), "");
                     if b64.trim().is_empty() {
-                        bail!("Thieu du lieu anh base64.");
+                        bail!("Thiếu dữ liệu ảnh base64.");
                     }
                     let mut ws = crate::bugfix::load_workspace(&tasks_dir, &task_id)?;
                     let Some(bug) = ws.bugs.iter_mut().find(|b| b.id == bug_id) else {

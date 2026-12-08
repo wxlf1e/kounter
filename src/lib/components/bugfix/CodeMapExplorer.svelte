@@ -184,7 +184,7 @@
         directChat: true,
         prompt: formatSearchHitPromptForChat(selectedHit, graph),
       });
-      toasts.success('Đã gửi vị trí & ngữ cảnh ảnh hưởng sang Antigravity Chat.');
+      toasts.success(`Đã gửi vị trí & ngữ cảnh ảnh hưởng sang ${ui.agentLabel} Chat.`);
       return;
     }
     if (!selectedNode) return;
@@ -219,7 +219,7 @@
       directChat: true,
       prompt: lines.join('\n'),
     });
-    toasts.success('Đã gửi thành phần & luồng liên kết sang Antigravity Chat.');
+    toasts.success(`Đã gửi thành phần & luồng liên kết sang ${ui.agentLabel} Chat.`);
   }
 
   function sharedBadgeText(hit: CodeGraphSearchHit): string {

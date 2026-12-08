@@ -722,7 +722,7 @@
             <Check size={20} class="text-success opacity-75" />
             <p class="font-mono text-[11.5px] text-fg-strong">Working tree sạch</p>
             <p class="text-[11px] leading-relaxed">
-              Khi Antigravity hoặc bạn sửa file, danh sách thay đổi sẽ hiện ngay tại đây để review từng dòng.
+              Khi {ui.agentLabel} hoặc bạn sửa file, danh sách thay đổi sẽ hiện ngay tại đây để review từng dòng.
             </p>
             <Button
               size="xs"
@@ -954,8 +954,8 @@
             icon={MessageSquarePlus}
             onclick={() => askAntigravityAboutFile(activeTab.relPath)}
             title={selectionSnippet
-              ? `Gửi đoạn đã chọn (L${selectionSnippet.startLine}–L${selectionSnippet.endLine}) sang Antigravity Chat`
-              : 'Mở Antigravity Chat với @file này'}
+              ? `Gửi đoạn đã chọn (L${selectionSnippet.startLine}–L${selectionSnippet.endLine}) sang ${ui.agentLabel} Chat`
+              : `Mở ${ui.agentLabel} Chat với @file này`}
           >
             {selectionSnippet
               ? `Sửa AI (L${selectionSnippet.startLine}${selectionSnippet.endLine > selectionSnippet.startLine ? `–${selectionSnippet.endLine}` : ''})`

@@ -38,7 +38,7 @@
 
   interface Cmd {
     id: string;
-    group: 'Feature' | 'Antigravity' | 'Lệnh' | 'Điều hướng' | 'Giao diện';
+    group: 'Feature' | 'AI' | 'Lệnh' | 'Điều hướng' | 'Giao diện';
     label: string;
     hint?: string;
     icon: LucideIcon;
@@ -70,34 +70,34 @@
     if (hasTask) {
       list.push({
         id: 'copy-context',
-        group: 'Antigravity',
-        label: 'Copy trọn bộ Context Figma cho Antigravity',
+        group: 'AI',
+        label: `Copy trọn bộ Context Figma cho ${ui.agentLabel}`,
         icon: ClipboardCopy,
         keywords: 'copy prompt context antigravity figma',
         run: () => void copyAntigravityContext(),
       });
       list.push({
         id: 'open-drawer',
-        group: 'Antigravity',
-        label: 'Mở Antigravity Console Drawer',
+        group: 'AI',
+        label: `Mở ${ui.agentLabel} Console Drawer`,
         hint: `${modKey}J`,
         icon: Bot,
         keywords: 'console agent antigravity log',
         run: () => ui.openAgentDrawer(),
       });
       if (!running) {
-        list.push({ id: 'plan', group: 'Antigravity', label: 'Chạy Antigravity: Lập Plan', icon: Play, keywords: 'run plan', run: runPlan });
-        list.push({ id: 'code', group: 'Antigravity', label: 'Chạy Antigravity: Dựng Code', icon: Code, keywords: 'run code', run: runCode });
+        list.push({ id: 'plan', group: 'AI', label: `Chạy ${ui.agentLabel}: Lập Plan`, icon: Play, keywords: 'run plan', run: runPlan });
+        list.push({ id: 'code', group: 'AI', label: `Chạy ${ui.agentLabel}: Dựng Code`, icon: Code, keywords: 'run code', run: runCode });
         list.push({
           id: 'reset',
-          group: 'Antigravity',
-          label: 'Mở phiên Antigravity mới',
+          group: 'AI',
+          label: `Mở phiên ${ui.agentLabel} mới`,
           icon: MessageSquarePlus,
           keywords: 'reset conversation',
           run: () => tasks.resetConversation(),
         });
       } else {
-        list.push({ id: 'stop', group: 'Antigravity', label: 'Dừng Antigravity đang chạy', icon: Square, keywords: 'stop', run: () => tasks.stop() });
+        list.push({ id: 'stop', group: 'AI', label: `Dừng ${ui.agentLabel} đang chạy`, icon: Square, keywords: 'stop', run: () => tasks.stop() });
       }
     }
 
@@ -282,7 +282,7 @@
     <input
       bind:value={query}
       onkeydown={onKey}
-      placeholder="Tìm Feature, chạy lệnh Antigravity, VDI, TLGP…"
+      placeholder={`Tìm Feature, chạy lệnh ${ui.agentLabel}, VDI, TLGP…`}
       aria-label="Tìm lệnh"
       role="combobox"
       aria-expanded="true"

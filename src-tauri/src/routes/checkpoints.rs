@@ -131,7 +131,7 @@ pub(crate) async fn handle_fast(
         return Ok(None);
     }
     let Some(task_snap) = read_task(tasks_dir, task_id)? else {
-        return Ok(Some(ApiResponse::not_found("Feature khong ton tai")));
+        return Ok(Some(ApiResponse::not_found("Feature không tồn tại")));
     };
     let limit: usize = query
         .get("limit")
@@ -190,7 +190,7 @@ pub(crate) async fn handle_locked(ctx: &mut TaskRouteCtx<'_>) -> Result<Option<A
     match (ctx.method, ctx.sub) {
         ("POST", "/checkpoints/capture") => {
             if repo_path.is_empty() || !Path::new(&repo_path).is_dir() {
-                bail!("Chua chon thu muc Repo hop le.");
+                bail!("Chưa chọn thư mục Repo hợp lệ. Hãy chọn Repo trong Cài đặt.");
             }
             let run_id = {
                 let raw = util::js::trim_str(body.get("runId"));
@@ -238,7 +238,7 @@ pub(crate) async fn handle_locked(ctx: &mut TaskRouteCtx<'_>) -> Result<Option<A
 
         ("POST", "/checkpoints/finalize") => {
             if repo_path.is_empty() || !Path::new(&repo_path).is_dir() {
-                bail!("Chua chon thu muc Repo hop le.");
+                bail!("Chưa chọn thư mục Repo hợp lệ. Hãy chọn Repo trong Cài đặt.");
             }
             let run_id = {
                 let raw = util::js::trim_str(body.get("runId"));
@@ -254,7 +254,7 @@ pub(crate) async fn handle_locked(ctx: &mut TaskRouteCtx<'_>) -> Result<Option<A
                 pre_tree = find_run_pre_tree(ctx.task, &run_id);
             }
             if pre_tree.is_empty() {
-                bail!("Thieu preTree hoac runId checkpoint hop le.");
+                bail!("Thiếu preTree hoặc runId checkpoint hợp lệ.");
             }
             let rp = PathBuf::from(&repo_path);
             let tid_c = task_id.clone();
@@ -276,7 +276,7 @@ pub(crate) async fn handle_locked(ctx: &mut TaskRouteCtx<'_>) -> Result<Option<A
         ("POST", "/checkpoints/preview") => {
             ctx.release_lock();
             if repo_path.is_empty() || !Path::new(&repo_path).is_dir() {
-                bail!("Chua chon thu muc Repo hop le.");
+                bail!("Chưa chọn thư mục Repo hợp lệ. Hãy chọn Repo trong Cài đặt.");
             }
             let target_tree = util::js::trim_str(body.get("targetTree"));
             let ckpt_branch = util::js::trim_str(body.get("checkpointBranch"));
@@ -298,7 +298,7 @@ pub(crate) async fn handle_locked(ctx: &mut TaskRouteCtx<'_>) -> Result<Option<A
                 )));
             }
             if repo_path.is_empty() || !Path::new(&repo_path).is_dir() {
-                bail!("Chua chon thu muc Repo hop le.");
+                bail!("Chưa chọn thư mục Repo hợp lệ. Hãy chọn Repo trong Cài đặt.");
             }
             let target_tree = util::js::trim_str(body.get("targetTree"));
             let run_id = util::js::trim_str(body.get("runId"));
@@ -362,7 +362,7 @@ pub(crate) async fn handle_locked(ctx: &mut TaskRouteCtx<'_>) -> Result<Option<A
                 )));
             }
             if repo_path.is_empty() || !Path::new(&repo_path).is_dir() {
-                bail!("Chua chon thu muc Repo hop le.");
+                bail!("Chưa chọn thư mục Repo hợp lệ. Hãy chọn Repo trong Cài đặt.");
             }
             let rp = PathBuf::from(&repo_path);
             let tid_c = task_id.clone();

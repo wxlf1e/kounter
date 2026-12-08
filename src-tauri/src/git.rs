@@ -431,7 +431,7 @@ pub fn get_git_graph_info_with_checkpoint(
     let empty = || {
         json!({
             "ok": false,
-            "error": "Khong tim thay git repository hop le.",
+            "error": "Không tìm thấy git repository hợp lệ.",
             "currentBranch": "",
             "headSha": "",
             "headShort": "",

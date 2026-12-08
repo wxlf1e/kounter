@@ -142,6 +142,25 @@
 
   let status = $state<TlgpStatus | null>(null);
   let git = $state<GitBranchesInfo>({ currentBranch: '', branches: [] });
+
+  /** Repo's real default branch (master / main / develop) instead of assuming `master`. */
+  function detectDefaultBase(): string {
+    for (const b of ['master', 'main', 'develop']) {
+      if (git.branches.includes(b)) return b;
+    }
+    return 'master';
+  }
+
+  // Auto-correct the untouched `master` default once branches load on repos that use `main` / `develop`.
+  $effect(() => {
+    const cur = (cfg.diffBase ?? '').trim();
+    if (git.branches.length === 0) return;
+    if (cur && (cur !== 'master' || git.branches.includes('master'))) return;
+    const detected = detectDefaultBase();
+    if (detected !== cur && git.branches.includes(detected)) {
+      cfg.diffBase = detected;
+    }
+  });
   let files = $state<ToolFile[]>([]);
   let autoAnnotated = $state<TlgpAutoAnnotatedGroup[]>([]);
   let verifyGridRelPath = $state<string | null>(null);
@@ -239,7 +258,7 @@
       tlgpMode: normalizeDocMode(cfg.tlgpMode),
       fastMode: cfg.fastMode !== false,
       targetBranch: (cfg.targetBranch ?? '').trim(),
-      diffBase: (cfg.diffBase ?? 'master').trim() || 'master',
+      diffBase: (cfg.diffBase ?? '').trim() || detectDefaultBase(),
       diffScope: (cfg.diffScope ?? '').trim(),
       captureMode: normalizeCaptureMode(cfg.captureMode),
       liveAppUrl: (cfg.liveAppUrl ?? '').trim(),
@@ -305,7 +324,7 @@
     loadingScopes = true;
     try {
       const qs = new URLSearchParams();
-      qs.set('base', (cfg.diffBase ?? 'master').trim() || 'master');
+      qs.set('base', (cfg.diffBase ?? '').trim() || detectDefaultBase());
       if ((cfg.targetBranch ?? '').trim()) qs.set('target', (cfg.targetBranch ?? '').trim());
       const res = await api<TlgpBranchScopesResponse>(`/api/tasks/${reqTaskId}/tlgp-branch-scopes?${qs.toString()}`);
       if (reqTaskId === taskId) branchScopes = res;
@@ -708,7 +727,7 @@
       const res = await api<TlgpGitDeltaResponse>(`/api/tasks/${taskId}/tlgp-git-delta`, {
         method: 'POST',
         body: {
-          diffBase: (cfg.diffBase ?? 'master').trim() || 'master',
+          diffBase: (cfg.diffBase ?? '').trim() || detectDefaultBase(),
           targetBranch: (cfg.targetBranch ?? '').trim(),
           diffScope: (cfg.diffScope ?? '').trim(),
         },
@@ -1045,7 +1064,7 @@
 
   const baseBranchOptions = $derived.by<string[]>(() => {
     const out: string[] = [];
-    const curBase = (cfg.diffBase ?? 'master').trim() || 'master';
+    const curBase = (cfg.diffBase ?? '').trim() || detectDefaultBase();
     const preferred = [curBase, 'master', 'main', 'develop', 'features'];
     for (const b of preferred) {
       if (b && !out.includes(b) && (b === curBase || git.branches.includes(b))) {
@@ -1223,7 +1242,7 @@
   function askAiAboutTlgp(): void {
     const modeLabel = cfg.tlgpMode === 'upgrade' ? 'Nâng cấp (Upgrade)' : 'Đầy đủ (Full)';
     const targetBr = cfg.targetBranch?.trim() || git.currentBranch || '(HEAD)';
-    const baseBr = cfg.diffBase?.trim() || 'master';
+    const baseBr = cfg.diffBase?.trim() || detectDefaultBase();
     const screenName = activeItem?.name || cfg.sectionTitle || task.title;
     const lines: string[] = [
       `Mình đang soạn Tài liệu Giải pháp (TLGP) cho Feature "${task.title}":`,
@@ -1333,7 +1352,7 @@
           size="xs"
           variant="outline"
           icon={MessageSquare}
-          title="Đưa ngữ cảnh màn hình, khung đánh số & Git delta TLGP sang Antigravity Chat"
+          title={`Đưa ngữ cảnh màn hình, khung đánh số & Git delta TLGP sang ${ui.agentLabel} Chat`}
           onclick={askAiAboutTlgp}
         >
           Hỏi AI
@@ -1446,7 +1465,7 @@
           size="xs"
           variant="outline"
           icon={MessageSquare}
-          title="Đưa ngữ cảnh ảnh & khung đánh số hiện tại sang Antigravity Chat"
+          title={`Đưa ngữ cảnh ảnh & khung đánh số hiện tại sang ${ui.agentLabel} Chat`}
           onclick={askAiAboutTlgp}
         >
           Hỏi AI
@@ -1511,7 +1530,7 @@
                     inputSize="sm"
                     bind:value={cfg.diffBase}
                     onchange={onBranchSelectionChanged}
-                    placeholder="master"
+                    placeholder={detectDefaultBase()}
                   />
                 {/if}
               </Field>
@@ -1695,9 +1714,9 @@
                   mono
                   inputSize="sm"
                   bind:value={cfg.liveAppUrl}
-                  title={cfg.liveAppUrl || 'http://localhost:4200/...'}
+                  title={cfg.liveAppUrl || `${ui.devServerHint}/...`}
                   onchange={saveCfg}
-                  placeholder="http://localhost:4200/..."
+                  placeholder={`${ui.devServerHint}/...`}
                 />
               </Field>
             {:else}
@@ -1852,7 +1871,7 @@
             variant="soft"
             icon={ClipboardCopy}
             loading={copyingPrompt}
-            title="Copy Prompt chuẩn bị sẵn để dán sang IDE / Antigravity"
+            title={`Copy Prompt chuẩn bị sẵn để dán sang IDE / ${ui.agentLabel}`}
             onclick={copyTlgpPrompt}
           >
             Prompt

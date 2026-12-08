@@ -164,7 +164,7 @@ pub fn read_image_dimensions(path: &Path) -> Result<(u32, u32)> {
             }
         }
     }
-    bail!("Khong doc duoc kich thuoc anh: {}", path.display())
+    bail!("Không đọc được kích thước ảnh: {}", path.display())
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, Default)]
@@ -532,7 +532,7 @@ fn serialize_items(items: &[ResolvedSource]) -> Vec<Value> {
 
 fn ingest_local_image(tdir: &Path, manifest: &mut TlgpManifest, src_path: &Path) -> Result<String> {
     if !src_path.exists() {
-        bail!("File anh khong ton tai: {}", src_path.display());
+        bail!("File ảnh không tồn tại: {}", src_path.display());
     }
     let ext = src_path
         .extension()
@@ -633,7 +633,7 @@ pub fn rename_custom_image(tasks_dir: &Path, task: &Value, item_id: &str, name: 
     let tdir = task_dir(tasks_dir, &task_id)?;
     let clean = name.trim();
     if clean.is_empty() {
-        bail!("Ten anh khong duoc de trong");
+        bail!("Tên ảnh không được để trống");
     }
     if let Some(rel_slug) = item_id.strip_prefix("auto::") {
         let slice_dir = tdir.join("tlgp").join(rel_slug);
@@ -684,7 +684,7 @@ pub fn rename_custom_image(tasks_dir: &Path, task: &Value, item_id: &str, name: 
         }
     }
     if !found {
-        bail!("Khong tim thay anh tuy chon: {item_id}");
+        bail!("Không tìm thấy ảnh tùy chọn: {item_id}");
     }
     write_manifest(&tdir, &manifest)?;
     let items = list_media_items(tasks_dir, task)?;

@@ -140,7 +140,7 @@ print("\n".join(out))
     let out = cmd
         .args(["-c", DOCX_EXTRACT_PY, &path_str(path)])
         .output()
-        .map_err(|e| anyhow!("Khong chay duoc {py_bin} de doc file .docx: {e}"))?;
+        .map_err(|e| anyhow!("Không chạy được {py_bin} để đọc file .docx: {e}"))?;
     if !out.status.success() {
         bail!(
             "Khong trich xuat duoc noi dung .docx ({}): {}",
@@ -163,7 +163,7 @@ pub enum DocReadResult {
 /// or `pdftotext` on non-macOS platforms.
 pub fn extract_pdf_as_text(path: &Path) -> Result<String> {
     if !path.is_file() {
-        bail!("Khong tim thay file PDF: {}", path.display());
+        bail!("Không tìm thấy file PDF: {}", path.display());
     }
     #[cfg(target_os = "macos")]
     {
@@ -201,7 +201,7 @@ function run(argv) {
         let out = cmd
             .args(["-l", "JavaScript", "-e", PDF_EXTRACT_JXA, &path_str(path)])
             .output()
-            .map_err(|e| anyhow!("Khong chay duoc osascript/PDFKit de doc file .pdf: {e}"))?;
+            .map_err(|e| anyhow!("Không chạy được osascript/PDFKit để đọc file .pdf: {e}"))?;
         if !out.status.success() {
             bail!(
                 "Khong trich xuat duoc noi dung .pdf ({}): {}",
@@ -218,7 +218,7 @@ function run(argv) {
         let out = cmd
             .args([&path_str(path), "-"])
             .output()
-            .map_err(|e| anyhow!("Khong chay duoc pdftotext de doc file .pdf: {e}"))?;
+            .map_err(|e| anyhow!("Không chạy được pdftotext để đọc file .pdf: {e}"))?;
         if !out.status.success() {
             bail!(
                 "Khong trich xuat duoc noi dung .pdf ({}): {}",
@@ -2131,7 +2131,7 @@ pub fn build_visual_parity_prompt(
         .iter()
         .find(|s| s.get("id").and_then(Value::as_str) == Some(screen_id))
         .or_else(|| screens.first())
-        .ok_or_else(|| anyhow!("Feature chua co man hinh Figma nao de doi chieu."))?;
+        .ok_or_else(|| anyhow!("Feature chưa có màn hình Figma nào để đối chiếu."))?;
     let sid = js::tpl(scr.get("id"));
     let s_dir = screen_dir(tasks_dir, &tid, &sid)?;
     let ref_png = s_dir.join("reference.png");

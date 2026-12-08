@@ -656,7 +656,7 @@ pub fn export_task_assets_deduped(
     )?;
 
     if prepared.is_empty() {
-        bail!("Khong tim thay file asset nao de xuat trong man hinh da chon.");
+        bail!("Không tìm thấy file asset nào để xuất trong màn hình đã chọn.");
     }
 
     let repo_map = if params.reuse_repo_assets {
@@ -804,7 +804,7 @@ pub fn export_task_assets_deduped(
         std::fs::create_dir_all(out_dir)?;
         let abs_file = out_dir.join(&final_name);
         std::fs::write(&abs_file, &item.out_bytes)
-            .map_err(|e| anyhow!("Khong ghi duoc {}: {e}", abs_file.display()))?;
+            .map_err(|e| anyhow!("Không ghi được {}: {e}", abs_file.display()))?;
         written_count += 1;
 
         let rel_file = format!("{}/{}", target_rel.trim_end_matches('/'), final_name);
@@ -834,7 +834,7 @@ pub fn export_task_assets_deduped(
     }
 
     if saved_unique.is_empty() {
-        bail!("Khong co asset nao duoc chon de xuat.");
+        bail!("Không có asset nào được chọn để xuất.");
     }
 
     let summary = json!({

@@ -907,7 +907,7 @@
       </div>
 
       <span
-        title="Chuẩn TLGP Viettel OA tối đa 20 đơn vị thành phần mỗi component/bảng. Nếu > 20, hãy gom nhóm thành Khối con (double-click vào khung để khoanh con)."
+        title="Chuẩn TLGP tối đa 20 đơn vị thành phần mỗi component/bảng. Nếu > 20, hãy gom nhóm thành Khối con (double-click vào khung để khoanh con)."
         class={cx(
           'ml-1 shrink-0 rounded-full border px-2 py-0.5 font-mono text-[10.5px] font-medium tabular-nums',
           countOverLimit

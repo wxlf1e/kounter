@@ -7,6 +7,7 @@
   import Input from '../ui/Input.svelte';
   import Tabs from '../ui/Tabs.svelte';
   import Textarea from '../ui/Textarea.svelte';
+  import { ui } from '../../stores/ui.svelte';
 
   type DocTab = 'tlnv' | 'api' | 'prompt';
 
@@ -76,7 +77,7 @@
     <Textarea
       rows={6}
       value={task.extraPrompt}
-      placeholder="Yêu cầu thêm gửi cho Antigravity (VD: Dựng Angular 20 trong src/app/features/...)…"
+      placeholder={`Yêu cầu thêm gửi cho ${ui.agentLabel} (VD: Dựng Angular 20 trong src/app/features/...)…`}
       aria-label="Yêu cầu bổ sung"
       onchange={(e) => tasks.savePatch({ extraPrompt: e.currentTarget.value })}
     />

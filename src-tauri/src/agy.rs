@@ -1077,10 +1077,10 @@ pub fn start_agy_run(state: &Arc<AppState>, task: &mut Value, opts: RunOptions) 
     }
     let repo_path = js::trim_str(task.get("repoPath"));
     if repo_path.is_empty() {
-        bail!("Chua cau hinh thu muc Repo dich cho Feature nay. Hay chon Repo trong Config hoac Settings.");
+        bail!("Chưa cấu hình thư mục Repo đích cho Feature này. Hãy chọn Repo trong Cài đặt.");
     }
     if !Path::new(&repo_path).is_dir() {
-        bail!("Thu muc Repo dich khong ton tai: {repo_path}");
+        bail!("Thư mục Repo đích không tồn tại: {repo_path}");
     }
     if let Some(other_id) = state.has_active_run_on_repo(&repo_path) {
         bail!("Repo này đang có phiên Antigravity khác đang chạy ({other_id}). Hãy dừng Agent đó trước.");
@@ -1349,7 +1349,7 @@ pub fn start_agy_run(state: &Arc<AppState>, task: &mut Value, opts: RunOptions) 
                     "Khong tim thay Agent CLI `{agent_bin}` (provider: {provider}). Hay mo Settings (⌘,) de chon Agent co san tren may (agy / claude / codex / gemini) hoac dung nut 'Copy Prompt cho Agent ngoai'."
                 )
             } else {
-                format!("Khong the khoi chay Agent `{agent_bin}`: {err}")
+                format!("Không thể khởi chạy Agent `{agent_bin}`: {err}")
             };
             ctx.run_obj().insert("status".into(), json!("FAILED"));
             ctx.run_obj().insert("error".into(), json!(msg));

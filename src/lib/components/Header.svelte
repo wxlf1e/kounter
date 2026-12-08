@@ -205,8 +205,8 @@
     <button
       type="button"
       onclick={() => ui.openAgentDrawer()}
-      title={`Mở Antigravity Console (${modKey}J)`}
-      aria-label="Mở Antigravity Console"
+      title={`Mở ${ui.agentLabel} Console (${modKey}J)`}
+      aria-label={`Mở ${ui.agentLabel} Console`}
       class={cx(
         'inline-flex h-7 shrink-0 items-center justify-center gap-1.5 rounded-full border px-2.5 text-[11px] whitespace-nowrap transition-colors',
         running
@@ -228,7 +228,7 @@
         label="Thao tác Feature"
         items={[
           {
-            label: 'Phiên Antigravity mới',
+            label: `Phiên ${ui.agentLabel} mới`,
             icon: MessageSquarePlus,
             disabled: running,
             onselect: () => tasks.resetConversation(),

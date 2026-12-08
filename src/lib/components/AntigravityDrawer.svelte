@@ -1115,7 +1115,7 @@
       style={`width: ${dockedPaneWidth}px;`}
       class="@container relative z-20 flex h-full shrink-0 border-l border-line bg-bg"
       role="complementary"
-      aria-label="Antigravity Chat"
+      aria-label={`${ui.agentLabel} Chat`}
     >
       <!-- Left Drag-Resize Handle -->
       <button
@@ -1137,7 +1137,7 @@
       <!-- Backdrop -->
       <button
         type="button"
-        aria-label="Đóng Antigravity Chat"
+        aria-label={`Đóng ${ui.agentLabel} Chat`}
         onclick={() => ui.closeAgentDrawer()}
         class="absolute inset-0 bg-overlay/70"
       ></button>
@@ -1147,7 +1147,7 @@
         use:focusTrap={ui.agentDrawerOpen}
         role="dialog"
         aria-modal="true"
-        aria-label="Antigravity Chat"
+        aria-label={`${ui.agentLabel} Chat`}
         tabindex="-1"
         class={cx(
           '@container relative z-10 flex h-full max-w-full animate-drawer-in flex-col overflow-hidden border-l border-line bg-bg',
@@ -1165,10 +1165,10 @@
       <header class="flex h-12 shrink-0 items-center justify-between gap-2 border-b border-line/70 bg-bg px-3 @min-[520px]:gap-3 @min-[520px]:px-5">
         <div class="flex min-w-0 items-center gap-2.5">
           {#if running}
-            <BrailleSpinner label="Antigravity đang xử lý" />
+            <BrailleSpinner label={`${ui.agentLabel} đang xử lý`} />
           {/if}
           <h3 class="font-title truncate text-[16px] text-fg-strong">
-            Antigravity
+            {ui.agentLabel}
           </h3>
           {#if task?.title}
             <span class="hidden truncate text-[12px] text-muted @min-[560px]:inline">/ {task.title}</span>
@@ -1344,14 +1344,14 @@
           class="absolute inset-0 overflow-y-auto"
           role="log"
           aria-live="polite"
-          aria-label="Hội thoại Antigravity"
+          aria-label={`Hội thoại ${ui.agentLabel}`}
         >
           {#if runs.length === 0 && !running}
             <!-- Minimal LearnHarness Empty State -->
             <div class="mx-auto flex h-full max-w-[44rem] flex-col items-center justify-center gap-5 px-3 pb-36 text-center @min-[480px]:px-6">
               <div class="flex flex-col items-center gap-2">
                 <h4 class="font-title text-[24px] leading-tight text-fg-strong">
-                  Antigravity
+                  {ui.agentLabel}
                 </h4>
                 {#if task?.conversationId}
                   <div class="inline-flex flex-wrap items-center justify-center gap-2 rounded-lg border border-line bg-surface px-3 py-1.5 font-mono text-[11px] text-fg">
@@ -1873,10 +1873,10 @@
                       data-autofocus
                       rows="1"
                       spellcheck="false"
-                      aria-label="Nhắn cho Antigravity"
+                      aria-label={`Nhắn cho ${ui.agentLabel}`}
                       placeholder={running
                         ? 'Gõ để xếp hàng tin kế tiếp, hoặc bấm ■ để dừng…'
-                        : 'Nhắn cho Antigravity (/ lệnh, @ file, ⌘V ảnh)…'}
+                        : `Nhắn cho ${ui.agentLabel} (/ lệnh, @ file, ⌘V ảnh)…`}
                       class="lh-input max-h-48 min-h-9 w-full min-w-0 resize-none overflow-y-hidden bg-transparent px-2.5 py-2 text-fg-strong placeholder:text-muted @min-[540px]:min-h-10 @min-[540px]:flex-1"
                     ></textarea>
 

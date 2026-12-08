@@ -38,6 +38,7 @@
   import Dialog from './ui/Dialog.svelte';
   import Input from './ui/Input.svelte';
   import Select, { type SelectOption } from './ui/Select.svelte';
+  import { ui } from '../stores/ui.svelte';
 
   interface Props {
     open: boolean;
@@ -217,7 +218,7 @@
 
   function defaultOrigin(): string {
     if (chromeStatus?.devServerUrl) return chromeStatus.devServerUrl;
-    return 'http://localhost:4200';
+    return ui.devServerHint;
   }
 
   function buildDefaultUrl(scr: Screen): string {
@@ -732,8 +733,8 @@
       if (ok) {
         toasts.success(
           selectedCount > 0
-            ? `Đã gửi ${selectedCount} lỗi CSS đã duyệt cho Antigravity tự Fix!`
-            : 'Đã gửi yêu cầu chỉnh sửa chuẩn Figma cho Antigravity!',
+            ? `Đã gửi ${selectedCount} lỗi CSS đã duyệt cho ${ui.agentLabel} tự Fix!`
+            : `Đã gửi yêu cầu chỉnh sửa chuẩn Figma cho ${ui.agentLabel}!`,
           { category: 'antigravity', title: 'AI Fix CSS Live' },
         );
         onclose();
@@ -927,7 +928,7 @@
             mono
             inputSize="sm"
             bind:value={liveUrl}
-            placeholder="http://localhost:4200/..."
+            placeholder={`${ui.devServerHint}/...`}
             aria-label="URL cần chụp thủ công"
             onkeydown={(e) => {
               if (e.key === 'Enter' && !isImeComposing(e)) void captureLiveByUrl();
@@ -1296,7 +1297,7 @@
       loading={sendingAiFix}
       disabled={!canSendFix}
       onclick={sendToAiFix}
-      title="Gửi đúng danh sách lỗi CSS bạn đã tick cho Antigravity tự sửa trực tiếp trong code"
+      title={`Gửi đúng danh sách lỗi CSS bạn đã tick cho ${ui.agentLabel} tự sửa trực tiếp trong code`}
     >
       {fixButtonLabel()}
     </Button>

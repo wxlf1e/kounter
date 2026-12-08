@@ -40,6 +40,7 @@
     previewMeta: string;
     showScriptCode: boolean;
     dryRunTargetRef?: string;
+    baseBranchRef?: string;
     dryRunRunning?: boolean;
     dryRunResult?: VdiDryRunResult | null;
     dryRunError?: string | null;
@@ -70,6 +71,7 @@
     previewMeta,
     showScriptCode,
     dryRunTargetRef = '',
+    baseBranchRef = '',
     dryRunRunning = false,
     dryRunResult = null,
     dryRunError = null,
@@ -113,6 +115,18 @@
     if (isActive && step.total > 1) return `Copy mảnh ${step.index}`;
     return 'Copy';
   }
+
+  // Quick target presets derived from this repo's real base branch (no project-specific branch names).
+  const dryRunPresets = $derived.by<{ label: string; val: string }[]>(() => {
+    const out: { label: string; val: string }[] = [{ label: 'Tự động (mốc trước gói)', val: '' }];
+    const base = baseBranchRef.trim();
+    if (base) {
+      out.push({ label: base, val: base });
+      const remote = base.startsWith('origin/') ? '' : `origin/${base}`;
+      if (remote) out.push({ label: remote, val: remote });
+    }
+    return out;
+  });
 </script>
 
 <div class="flex min-h-0 flex-1 flex-col bg-bg">
@@ -338,7 +352,7 @@
 
             <div class="flex flex-wrap items-center gap-1 text-[10px] text-muted">
               <span>Mốc thử:</span>
-              {#each [{ label: 'Tự động (mốc trước gói)', val: '' }, { label: 'origin/features', val: 'origin/features' }, { label: 'origin/master', val: 'origin/master' }] as preset (preset.label)}
+              {#each dryRunPresets as preset (preset.label)}
                 <button
                   type="button"
                   aria-pressed={dryRunTargetRef.trim() === preset.val}
@@ -385,7 +399,7 @@
                     <pre class="max-h-24 overflow-auto rounded bg-bg/70 px-2 py-1 font-mono text-[10px] whitespace-pre-wrap text-fg">{dryRunResult.error}</pre>
                     {#if dryRunResult.error.includes('Shared target file missing on VDI')}
                       <p class="text-[10.5px] leading-snug text-fg">
-                        Gợi ý: Gói này là bản cập nhật lẻ (incremental) nên file đích chưa có trên nhánh <code class="font-mono">{dryRunResult.targetRef}</code>. Hãy chọn mốc <strong>Tự động (mốc trước gói)</strong> hoặc đóng gói toàn bộ nhánh nếu muốn thử trên <code class="font-mono">origin/features</code>.
+                        Gợi ý: Gói này là bản cập nhật lẻ (incremental) nên file đích chưa có trên nhánh <code class="font-mono">{dryRunResult.targetRef}</code>. Hãy chọn mốc <strong>Tự động (mốc trước gói)</strong> hoặc đóng gói toàn bộ nhánh nếu muốn thử trên <code class="font-mono">{dryRunResult.targetRef}</code>.
                       </p>
                     {/if}
                   {/if}

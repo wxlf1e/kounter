@@ -336,7 +336,7 @@ fn build_commit_segments(
         let valid = validate_git_ref(raw, "Commit SHA")?;
         let spec = format!("{valid}^{{commit}}");
         let full = git::run_str(repo, &["rev-parse", "--verify", &spec])
-            .with_context(|| format!("Khong tim thay commit \"{valid}\" trong repo."))?
+            .with_context(|| format!("Không tìm thấy commit \"{valid}\" trong repo."))?
             .trim()
             .to_string();
         if seen.insert(full.clone()) {
@@ -473,13 +473,13 @@ fn build_commit_segments(
 fn validate_git_ref(r: &str, label: &str) -> Result<String> {
     let trimmed = r.trim();
     if trimmed.is_empty() {
-        bail!("{label} khong duoc de trong.");
+        bail!("{label} không được để trống.");
     }
     if trimmed.starts_with('-') {
-        bail!("{label} khong hop le (khong duoc bat dau bang dau '-'): {trimmed}");
+        bail!("{label} không hợp lệ (không được bắt đầu bằng dấu '-'): {trimmed}");
     }
     if trimmed.chars().any(|c| c.is_control() || c.is_whitespace()) {
-        bail!("{label} chua ky tu khong hop le: {trimmed}");
+        bail!("{label} chứa ký tự không hợp lệ: {trimmed}");
     }
     Ok(trimmed.to_string())
 }
@@ -488,7 +488,7 @@ fn detect_clean_base(repo: &Path, explicit_base: &str) -> Result<CleanBase> {
     if !explicit_base.trim().is_empty() {
         let cand = validate_git_ref(explicit_base, "Nhanh nen (baseRef)")?;
         if !git::ref_exists(repo, &cand) {
-            bail!("Khong tim thay nhanh/ref goc \"{cand}\" trong repo.");
+            bail!("Không tìm thấy nhánh/ref gốc \"{cand}\" trong repo.");
         }
         let mb = git::run_str(repo, &["merge-base", "HEAD", &cand])?
             .trim()
@@ -628,10 +628,10 @@ fn resolve_scope(repo: &Path, opts: &VdiOptions) -> Result<ScopeInfo> {
                 validate_git_ref(b_raw, "Ref dich")?
             };
             if !git::ref_exists(repo, &a) {
-                bail!("Khong tim thay ref bat dau \"{a}\" trong repo.");
+                bail!("Không tìm thấy ref bắt đầu \"{a}\" trong repo.");
             }
             if !git::ref_exists(repo, &target) {
-                bail!("Khong tim thay ref dich \"{target}\" trong repo.");
+                bail!("Không tìm thấy ref đích \"{target}\" trong repo.");
             }
             return Ok(ScopeInfo {
                 scope: scope.into(),
@@ -644,7 +644,7 @@ fn resolve_scope(repo: &Path, opts: &VdiOptions) -> Result<ScopeInfo> {
         }
         let single_ref = validate_git_ref(custom, "Commit ref")?;
         if !git::ref_exists(repo, &single_ref) {
-            bail!("Khong tim thay commit \"{single_ref}\" trong repo.");
+            bail!("Không tìm thấy commit \"{single_ref}\" trong repo.");
         }
         return Ok(ScopeInfo {
             scope: scope.into(),
@@ -1482,10 +1482,10 @@ fn classify_entry_into_tiers(
 /// `{ ok, scope, counts, files, outputs:[{fileName,absPath,sizeBytes,content}], selfTestPassed }`.
 pub fn pack_vdi_scripts(repo: &Path, opts: &VdiOptions) -> Result<Value> {
     if repo.as_os_str().is_empty() || !repo.exists() {
-        bail!("Thu muc repo khong ton tai.");
+        bail!("Thư mục repo không tồn tại.");
     }
     if !repo.join(".git").exists() {
-        bail!("Thu muc hien tai khong phai git repository.");
+        bail!("Thư mục hiện tại không phải git repository.");
     }
 
     let filter = FilterOpts {
@@ -1517,7 +1517,7 @@ pub fn pack_vdi_scripts(repo: &Path, opts: &VdiOptions) -> Result<Value> {
             let entries = collect_changed_entries(repo, &single_scope, &filter)?;
             if entries.is_empty() {
                 bail!(
-                    "Khong co file thay doi nao trong pham vi \"{}\".",
+                    "Không có file thay đổi nào trong phạm vi \"{}\".",
                     single_scope.label
                 );
             }
@@ -1548,7 +1548,7 @@ pub fn pack_vdi_scripts(repo: &Path, opts: &VdiOptions) -> Result<Value> {
             }
             if per_file.is_empty() {
                 bail!(
-                    "Khong co file thay doi nao trong pham vi \"{}\".",
+                    "Không có file thay đổi nào trong phạm vi \"{}\".",
                     overall_scope.label
                 );
             }
@@ -1709,7 +1709,7 @@ pub fn pack_vdi_scripts(repo: &Path, opts: &VdiOptions) -> Result<Value> {
         let entries = collect_changed_entries(repo, &scope, &filter)?;
         if entries.is_empty() {
             bail!(
-                "Khong co file thay doi nao trong pham vi \"{}\".",
+                "Không có file thay đổi nào trong phạm vi \"{}\".",
                 scope.label
             );
         }
@@ -1730,7 +1730,7 @@ pub fn pack_vdi_scripts(repo: &Path, opts: &VdiOptions) -> Result<Value> {
 
     let total = tier1a.len() + tier1b.len() + tier2.len() + tier3.len() + deletes.len();
     if total == 0 {
-        bail!("Khong co noi dung diff thuc su can dong goi (chi thay doi CRLF/whitespace).");
+        bail!("Không có nội dung diff thực sự cần đóng gói (chỉ thay đổi CRLF/whitespace).");
     }
 
     // Ensure .git/info/exclude ignores vdi-apply*.ps1

@@ -21,7 +21,7 @@ fn vdi_file_name(v: Option<&Value>, fallback: &str) -> Result<String> {
         .map(|s| s.to_string_lossy().to_string())
         .unwrap_or_default();
     if !RE_VDI_FILE.is_match(&name) {
-        bail!("Ten file .ps1 khong hop le");
+        bail!("Tên file .ps1 không hợp lệ");
     }
     Ok(name)
 }
@@ -291,7 +291,7 @@ pub(crate) async fn handle_locked(ctx: &mut TaskRouteCtx<'_>) -> Result<Option<A
             let file_name = vdi_file_name(q.as_ref(), "vdi-apply.ps1")?;
             let full = Path::new(&repo_path).join(&file_name);
             if !full.exists() {
-                return Ok(Some(ApiResponse::not_found(&format!("Khong tim thay {file_name}"))));
+                return Ok(Some(ApiResponse::not_found(&format!("Không tìm thấy {file_name}"))));
             }
             let content = String::from_utf8_lossy(&std::fs::read(&full)?).to_string();
             Ok(Some(ApiResponse::ok(json!({
@@ -307,7 +307,7 @@ pub(crate) async fn handle_locked(ctx: &mut TaskRouteCtx<'_>) -> Result<Option<A
             let file_name = vdi_file_name(body.get("fileName"), "")?;
             let full = Path::new(&repo_path).join(&file_name);
             if !full.exists() {
-                bail!("Khong tim thay {file_name}");
+                bail!("Không tìm thấy {file_name}");
             }
             let content = std::fs::read(&full)?;
             pbcopy(&content)?;

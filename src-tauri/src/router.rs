@@ -131,7 +131,7 @@ async fn route(
             rp = path_str(&default_repo);
         }
         if rp.is_empty() || !Path::new(&rp).is_dir() {
-            bail!("Chua chon thu muc Repo hop le de chuyen nhanh.");
+            bail!("Chưa chọn thư mục Repo hợp lệ để chuyển nhánh.");
         }
         // Pre-switch safety gate: refuse switching branch while Antigravity is actively editing this repo.
         let target_norm = path_str(&util::resolve_abs(&rp));
@@ -527,10 +527,10 @@ async fn route(
             "tasksDir" => (tasks_dir.clone(), false),
             "defaultRepo" => (default_repo.clone(), false),
             "figmaPlugin" => (util::ensure_figma_plugin_extracted()?, true),
-            _ => bail!("Target khong hop le (chi ho tro tasksDir | defaultRepo | figmaPlugin)"),
+            _ => bail!("Target không hợp lệ (chỉ hỗ trợ tasksDir | defaultRepo | figmaPlugin)"),
         };
         if path_to_open.as_os_str().is_empty() || !path_to_open.exists() {
-            bail!("Thu muc hoac tep chua ton tai: {}", path_to_open.display());
+            bail!("Thư mục hoặc tệp chưa tồn tại: {}", path_to_open.display());
         }
         open_in_file_manager(&path_to_open, reveal)?;
         return Ok(Some(ApiResponse::ok(json!({ "ok": true, "path": path_str(&path_to_open) }))));
@@ -662,7 +662,7 @@ async fn route(
             let home_dir = dirs::home_dir();
             let is_home_root = home_dir.as_deref() == Some(repo_root.as_path());
             if repo_root.as_os_str().is_empty() || !repo_root.is_dir() || is_home_root {
-                bail!("Chua chon thu muc Repo hop le. Hay mo Kounter -> Cai dat de chon thu muc du an truoc khi luu asset.");
+                bail!("Chưa chọn thư mục Repo hợp lệ. Hãy mở Kounter → Cài đặt để chọn thư mục dự án trước khi lưu asset.");
             }
 
             let detected = detect_repo_asset_dirs(&repo_root);
@@ -716,9 +716,9 @@ async fn route(
                         s.clone()
                     } else if let Some(Value::String(b64)) = asset.get("base64") {
                         String::from_utf8(js::decode_base64(b64))
-                            .map_err(|_| anyhow!("SVG \"{safe}\" khong hop le UTF-8"))?
+                            .map_err(|_| anyhow!("SVG \"{safe}\" không hợp lệ UTF-8"))?
                     } else {
-                        bail!("Asset \"{safe}\" thieu du lieu svg/base64");
+                        bail!("Asset \"{safe}\" thiếu dữ liệu svg/base64");
                     };
                     let opt = crate::svg_export::optimize_svg(&raw_svg, &safe, &svg_opts);
                     (
@@ -732,7 +732,7 @@ async fn route(
                     let b64 = asset
                         .get("base64")
                         .and_then(Value::as_str)
-                        .ok_or_else(|| anyhow!("Asset \"{safe}\" thieu base64"))?;
+                        .ok_or_else(|| anyhow!("Asset \"{safe}\" thiếu base64"))?;
                     let raw = js::decode_base64(b64);
                     let w = asset.get("width").and_then(Value::as_f64);
                     let h = asset.get("height").and_then(Value::as_f64);
@@ -967,7 +967,7 @@ async fn route(
             let screen_id = c[2].to_string();
             let base_q = query.get("baseId").map(|s| s.trim().to_string()).unwrap_or_default();
             let Some(task) = read_task(&tasks_dir, &task_id)? else {
-                return Ok(Some(ApiResponse::not_found("Feature khong ton tai")));
+                return Ok(Some(ApiResponse::not_found("Feature không tồn tại")));
             };
             let screens = task.get("screens").and_then(Value::as_array);
             let var_scr = screens.and_then(|a| {
@@ -1017,7 +1017,7 @@ async fn route(
         let task_mu = state.task_lock_for(&task_id);
         let guard = task_mu.lock().await;
         let Some(mut task) = read_task(&tasks_dir, &task_id)? else {
-            return Ok(Some(ApiResponse::not_found("Feature khong ton tai")));
+            return Ok(Some(ApiResponse::not_found("Feature không tồn tại")));
         };
         let idx = task
             .get("screens")
@@ -1213,7 +1213,7 @@ async fn route(
         }
         ("GET", "/repo-files") => {
             let Some(repo_path) = state.resolve_task_repo_fast(&task_id)? else {
-                return Ok(Some(ApiResponse::not_found("Feature khong ton tai")));
+                return Ok(Some(ApiResponse::not_found("Feature không tồn tại")));
             };
             let q = query.get("q").cloned().unwrap_or_default();
             let limit = query.get("limit").and_then(|v| v.parse::<usize>().ok()).unwrap_or(20);
@@ -1227,7 +1227,7 @@ async fn route(
         }
         ("GET", "/changed-files-diff") => {
             let Some(repo_path) = state.resolve_task_repo_fast(&task_id)? else {
-                return Ok(Some(ApiResponse::not_found("Feature khong ton tai")));
+                return Ok(Some(ApiResponse::not_found("Feature không tồn tại")));
             };
             let summary_only = query
                 .get("summary")
@@ -1261,7 +1261,7 @@ async fn route(
         }
         ("GET", "/repo-tree") => {
             let Some(repo_path) = state.resolve_task_repo_fast(&task_id)? else {
-                return Ok(Some(ApiResponse::not_found("Feature khong ton tai")));
+                return Ok(Some(ApiResponse::not_found("Feature không tồn tại")));
             };
             if repo_path.is_empty() || !Path::new(&repo_path).is_dir() {
                 return Ok(Some(ApiResponse::ok(json!({ "ok": true, "dir": "", "entries": [] }))));
@@ -1282,10 +1282,10 @@ async fn route(
         }
         ("GET", "/repo-file") => {
             let Some(repo_path) = state.resolve_task_repo_fast(&task_id)? else {
-                return Ok(Some(ApiResponse::not_found("Feature khong ton tai")));
+                return Ok(Some(ApiResponse::not_found("Feature không tồn tại")));
             };
             if repo_path.is_empty() || !Path::new(&repo_path).is_dir() {
-                bail!("Chua chon thu muc Repo dich cho Feature nay.");
+                bail!("Chưa chọn thư mục Repo đích cho Feature này. Hãy chọn Repo trong Cài đặt.");
             }
             let rel = query.get("path").cloned().unwrap_or_default();
             let rp = PathBuf::from(&repo_path);
@@ -1299,10 +1299,10 @@ async fn route(
         }
         ("POST", "/repo-file") => {
             let Some(repo_path) = state.resolve_task_repo_fast(&task_id)? else {
-                return Ok(Some(ApiResponse::not_found("Feature khong ton tai")));
+                return Ok(Some(ApiResponse::not_found("Feature không tồn tại")));
             };
             if repo_path.is_empty() || !Path::new(&repo_path).is_dir() {
-                bail!("Chua chon thu muc Repo dich cho Feature nay.");
+                bail!("Chưa chọn thư mục Repo đích cho Feature này. Hãy chọn Repo trong Cài đặt.");
             }
             let rel = js::trim_str(body.get("path"));
             let content = body.get("content").and_then(Value::as_str).unwrap_or("").to_string();
@@ -1336,10 +1336,10 @@ async fn route(
         }
         ("POST", "/revert-file") => {
             let Some(repo_path) = state.resolve_task_repo_fast(&task_id)? else {
-                return Ok(Some(ApiResponse::not_found("Feature khong ton tai")));
+                return Ok(Some(ApiResponse::not_found("Feature không tồn tại")));
             };
             if repo_path.is_empty() || !Path::new(&repo_path).is_dir() {
-                bail!("Chua chon thu muc Repo dich cho Feature nay.");
+                bail!("Chưa chọn thư mục Repo đích cho Feature này. Hãy chọn Repo trong Cài đặt.");
             }
             let rel = js::trim_str(body.get("path"));
             let rp = PathBuf::from(&repo_path);
@@ -1354,10 +1354,10 @@ async fn route(
         }
         ("POST", "/git-quick-commit") => {
             let Some(repo_path) = state.resolve_task_repo_fast(&task_id)? else {
-                return Ok(Some(ApiResponse::not_found("Feature khong ton tai")));
+                return Ok(Some(ApiResponse::not_found("Feature không tồn tại")));
             };
             if repo_path.is_empty() || !Path::new(&repo_path).is_dir() {
-                bail!("Chua chon thu muc Repo dich cho Feature nay.");
+                bail!("Chưa chọn thư mục Repo đích cho Feature này. Hãy chọn Repo trong Cài đặt.");
             }
             let paths: Vec<String> = body
                 .get("paths")
@@ -1387,7 +1387,7 @@ async fn route(
         }
         ("GET", "") => {
             let Some(task_snap) = read_task(&tasks_dir, &task_id)? else {
-                return Ok(Some(ApiResponse::not_found("Feature khong ton tai")));
+                return Ok(Some(ApiResponse::not_found("Feature không tồn tại")));
             };
             let rp = js::or_str(task_snap.get("repoPath"), "");
             state.set_task_repo_cache(&task_id, Some(&rp));
@@ -1399,7 +1399,7 @@ async fn route(
     let task_mu = state.task_lock_for(&task_id);
     let guard = task_mu.clone().lock_owned().await;
     let Some(mut task) = read_task(&tasks_dir, &task_id)? else {
-        return Ok(Some(ApiResponse::not_found("Feature khong ton tai")));
+        return Ok(Some(ApiResponse::not_found("Feature không tồn tại")));
     };
     let repo_path = js::or_str(task.get("repoPath"), "");
     state.set_task_repo_cache(&task_id, Some(&repo_path));
@@ -1506,7 +1506,7 @@ async fn route(
         ("POST", "/acp-resume") => {
             let cid = js::trim_str(body.get("conversationId"));
             if cid.is_empty() {
-                bail!("Thieu conversationId de resume.");
+                bail!("Thiếu conversationId để tiếp tục phiên chat.");
             }
             state.acp_manager.close_session(&task_id);
             let runs = task.get("runs").and_then(Value::as_array);
@@ -1639,7 +1639,7 @@ async fn route(
 
         ("POST", "/export-screen-assets") => {
             if repo_path.is_empty() || !Path::new(&repo_path).is_dir() {
-                bail!("Thu muc Repo dich khong ton tai. Hay chon Repo truoc khi xuat Assets.");
+                bail!("Thư mục Repo đích không tồn tại. Hãy chọn Repo trước khi xuất Assets.");
             }
             let req_screen_id = js::trim_str(body.get("screenId"));
             let raw_icon_dir = js::trim_str(body.get("iconDir"));
@@ -1949,7 +1949,7 @@ async fn route(
         ("POST", "/scan-repo") => {
             drop(guard);
             if repo_path.is_empty() || !Path::new(&repo_path).is_dir() {
-                bail!("Thu muc Repo dich khong ton tai. Hay chon Repo truoc khi quet ngu canh.");
+                bail!("Thư mục Repo đích không tồn tại. Hãy chọn Repo trước khi quét ngữ cảnh.");
             }
             let td = tasks_dir.clone();
             let rp = repo_path.clone();
@@ -1974,7 +1974,7 @@ async fn route(
             drop(guard);
             let raw_abs = js::trim_str(body.get("absPath"));
             if raw_abs.is_empty() {
-                bail!("Duong dan khong duoc de trong");
+                bail!("Đường dẫn không được để trống");
             }
             let abs = util::resolve_abs(&raw_abs);
             let mut allowed: Vec<PathBuf> = vec![
@@ -2003,7 +2003,7 @@ async fn route(
                 canon_abs == cr || canon_abs.starts_with(&cr)
             });
             if !is_allowed || !abs.exists() {
-                bail!("Duong dan khong hop le hoac khong ton tai");
+                bail!("Đường dẫn không hợp lệ hoặc không tồn tại");
             }
             let reveal = js::truthy(body.get("reveal"));
             blocking(move || open_in_file_manager(&abs, reveal)).await?;
@@ -2195,7 +2195,7 @@ fn trigger_app_self_update() -> Result<()> {
 
     #[cfg(all(unix, not(target_os = "macos")))]
     {
-        bail!("Tu dong cap nhat chua ho tro tren he dieu hanh nay. Hay tai truc tiep tu GitHub Releases.");
+        bail!("Tự động cập nhật chưa hỗ trợ trên hệ điều hành này. Hãy tải trực tiếp từ GitHub Releases.");
     }
 }
 
@@ -2236,7 +2236,7 @@ fn open_in_file_manager(target: &Path, reveal: bool) -> Result<()> {
             // Note: `explorer.exe` sometimes exits with code 1 even when it opens successfully.
             let stderr = String::from_utf8_lossy(&out.stderr);
             if !stderr.trim().is_empty() {
-                bail!("Khong mo duoc Explorer: {stderr}");
+                bail!("Không mở được Explorer: {stderr}");
             }
         }
         return Ok(());
@@ -2293,7 +2293,7 @@ fn sanitize_rel_dir(raw: &str, field_name: &str) -> Result<String> {
             .components()
             .any(|c| matches!(c, std::path::Component::ParentDir | std::path::Component::Prefix(_)))
     {
-        bail!("{field_name} khong hop le (phai la duong dan tuong doi trong repo)");
+        bail!("{field_name} không hợp lệ (phải là đường dẫn tương đối trong repo)");
     }
     Ok(clean)
 }

@@ -33,6 +33,8 @@
   interface NavPillar {
     id: TabId;
     label: string;
+    /** Plain-language explanation shown on hover (expands acronyms for new users). */
+    tip?: string;
     icon: KounterIconName;
     hint: string;
     badge?: string | number;
@@ -74,12 +76,14 @@
     {
       id: 'bizflow',
       label: 'Hiểu nghiệp vụ',
+      tip: 'Gộp Tài liệu Nghiệp vụ (TLNV), tài liệu API và Figma thành sổ tay tra cứu nhanh',
       icon: 'bizflow',
       hint: `${modKey}2`,
     },
     {
       id: 'vdi',
       label: 'Đóng gói VDI',
+      tip: 'Đóng gói code mới thành script để chép sang máy VDI không có mạng',
       icon: 'vdi',
       hint: `${modKey}3`,
     },
@@ -103,6 +107,7 @@
     {
       id: 'tlgp',
       label: 'Tài liệu TLGP',
+      tip: 'TLGP = Tài liệu Giải pháp (thiết kế kỹ thuật): chụp màn hình, đánh số thành phần, xuất Word',
       icon: 'tlgp',
       hint: `${modKey}6`,
     },
@@ -240,7 +245,7 @@
             type="button"
             disabled={!selected}
             onclick={() => ui.setTab(item.id)}
-            title={`${item.label} (${item.hint})`}
+            title={item.tip ? `${item.label} (${item.hint}) — ${item.tip}` : `${item.label} (${item.hint})`}
             aria-current={isActive ? 'page' : undefined}
             class={cx(
               'group flex w-full items-center gap-2 rounded-md px-2 py-1.5 text-left text-[12px] transition-colors disabled:opacity-40',
@@ -298,7 +303,7 @@
                   type="button"
                   disabled={!selected}
                   onclick={() => ui.setTab(item.id)}
-                  title={`${item.label} (${item.hint})`}
+                  title={item.tip ? `${item.label} (${item.hint}) — ${item.tip}` : `${item.label} (${item.hint})`}
                   aria-current={isActive ? 'page' : undefined}
                   class={cx(
                     'group flex w-full items-center gap-2 rounded-md px-2 py-1.5 text-left text-[12px] transition-colors disabled:opacity-40',

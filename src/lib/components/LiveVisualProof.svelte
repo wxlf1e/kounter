@@ -11,6 +11,7 @@
   } from '../liveProof';
   import type { LiveAuditCheck } from '../types';
   import { cx } from '../utils';
+  import { ui } from '../stores/ui.svelte';
   import LiveElementCrop from './LiveElementCrop.svelte';
   import Button from './ui/Button.svelte';
 
@@ -345,7 +346,7 @@
               variant="primary"
               icon={Wrench}
               onclick={() => onfixsingle(selectedCheck)}
-              title="Gửi riêng lỗi này cho Antigravity sửa ngay"
+              title={`Gửi riêng lỗi này cho ${ui.agentLabel} sửa ngay`}
             >
               Fix riêng lỗi này
             </Button>

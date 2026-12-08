@@ -276,7 +276,7 @@
 
   function defaultOrigin(): string {
     if (chromeStatus?.devServerUrl) return chromeStatus.devServerUrl;
-    return 'http://localhost:4200';
+    return ui.devServerHint;
   }
 
   function buildDefaultUrl(scr: Screen): string {
@@ -800,7 +800,7 @@
         feedbackNote,
       });
       if (ok) {
-        toasts.success(`Đã gửi lỗi "${check.label}" cho Antigravity sửa ngay!`, {
+        toasts.success(`Đã gửi lỗi "${check.label}" cho ${ui.agentLabel} sửa ngay!`, {
           category: 'antigravity',
           title: 'Fix riêng 1 lỗi',
         });
@@ -1008,8 +1008,8 @@
       if (ok) {
         toasts.success(
           selectedCount > 0
-            ? `Đã gửi ${selectedCount} lỗi CSS đã duyệt cho Antigravity tự Fix!`
-            : 'Đã gửi yêu cầu chỉnh sửa chuẩn Figma cho Antigravity!',
+            ? `Đã gửi ${selectedCount} lỗi CSS đã duyệt cho ${ui.agentLabel} tự Fix!`
+            : `Đã gửi yêu cầu chỉnh sửa chuẩn Figma cho ${ui.agentLabel}!`,
           { category: 'antigravity', title: 'AI Fix CSS Live' },
         );
       }
@@ -1195,7 +1195,7 @@
   {#if headlessMode && chromeStatus && !chromeStatus.hasHeadlessProfile && chromeStatus.source !== 'kounter-chrome'}
     <div class="flex shrink-0 flex-wrap items-center justify-between gap-2 border-b border-info/35 bg-surface/65 px-3.5 py-1.5 text-[11px]">
       <p class="min-w-0 flex-1 text-fg">
-        Chế độ <strong class="font-medium">Chrome Headless</strong> đã bật. Nếu trang web cần đăng nhập Viettel OA, bấm <strong class="font-medium">Đăng nhập 1 lần</strong> để lưu phiên vào profile riêng của Kounter (từ sau chạy ngầm 100%).
+        Chế độ <strong class="font-medium">Chrome Headless</strong> đã bật. Nếu app của bạn cần đăng nhập, bấm <strong class="font-medium">Đăng nhập 1 lần</strong> để lưu phiên vào profile riêng của Kounter (từ sau chạy ngầm 100%).
       </p>
       <Button size="xs" variant="primary" icon={Globe} loading={launchingChrome} onclick={launchKounterChrome}>
         Đăng nhập 1 lần
@@ -1229,7 +1229,7 @@
             mono
             inputSize="sm"
             bind:value={liveUrl}
-            placeholder="https://localhost:4200/..."
+            placeholder={`${ui.devServerHint}/...`}
             aria-label="URL cần soi thủ công"
             onkeydown={(e) => {
               if (e.key === 'Enter' && !isImeComposing(e)) void captureLiveByUrl();
@@ -1846,7 +1846,7 @@
       variant="outline"
       icon={MessageSquare}
       onclick={askInChat}
-      title="Đưa danh sách lỗi Live CSS sang Antigravity Chat để phân tích hoặc trao đổi trước khi sửa"
+      title={`Đưa danh sách lỗi Live CSS sang ${ui.agentLabel} Chat để phân tích hoặc trao đổi trước khi sửa`}
     >
       Hỏi Chat
     </Button>
@@ -1857,7 +1857,7 @@
       loading={sendingAiFix}
       disabled={!canSendFix}
       onclick={sendToAiFix}
-      title="Gửi đúng danh sách lỗi CSS đã tick cho Antigravity tự sửa trong code"
+      title={`Gửi đúng danh sách lỗi CSS đã tick cho ${ui.agentLabel} tự sửa trong code`}
     >
       {fixButtonLabel()}
     </Button>

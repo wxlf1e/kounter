@@ -117,7 +117,7 @@
 
   const shortcuts = [
     { keys: [modKey, '1…6'], label: 'Chuyển nhanh Fix Bug / Nghiệp vụ / VDI / Figma / Live / TLGP' },
-    { keys: [modKey, 'J'], label: 'Mở / đóng Antigravity Chat (Split Pane / Drawer)' },
+    { keys: [modKey, 'J'], label: `Mở / đóng ${ui.agentLabel} Chat (Split Pane / Drawer)` },
     { keys: ['Ctrl', '`'], label: 'Mở / ẩn Terminal nhúng phía dưới' },
     { keys: [modKey, 'K'], label: 'Tìm kiếm & chạy lệnh nhanh (hoặc nhấn /)' },
     { keys: [modKey, 'B'], label: 'Ẩn / hiện thanh bên' },
@@ -315,6 +315,7 @@
       draftDefaultEffort = sRes.settings?.defaultEffort || '';
       detectedAgents = sRes.detectedAgents ?? [];
       activeAgent = sRes.activeAgent ?? null;
+      ui.activeAgentProvider = activeAgent?.provider ?? '';
       ui.envCheck = envRes;
       void agent.loadCapabilities(false);
       void loadExtensionsAndRemote();
@@ -387,7 +388,10 @@
       });
       ui.appInfo = { ...(await getAppInfo()), defaultRepoPath: res.effectiveDefaultRepo };
       if (res.detectedAgents) detectedAgents = res.detectedAgents;
-      if (res.activeAgent !== undefined) activeAgent = res.activeAgent;
+      if (res.activeAgent !== undefined) {
+        activeAgent = res.activeAgent;
+        ui.activeAgentProvider = res.activeAgent?.provider ?? '';
+      }
       if (isBulk) {
         const listRes = await api<{ ok: boolean; tasks: Task[] }>('/api/tasks').catch(() => null);
         if (listRes?.tasks) {

@@ -208,7 +208,7 @@
   {:else if files.length === 0}
     <div class="flex flex-1 flex-col items-center justify-center gap-2 p-8 text-center text-muted">
       <FileCode2 size={24} class="opacity-45" />
-      <p class="font-mono text-[12px]">Chưa có file nào được chỉnh sửa bởi Antigravity trong repo này.</p>
+      <p class="font-mono text-[12px]">Chưa có file nào được chỉnh sửa bởi {ui.agentLabel} trong repo này.</p>
     </div>
   {:else}
     <div class="flex min-h-0 flex-1 flex-col overflow-hidden md:flex-row">

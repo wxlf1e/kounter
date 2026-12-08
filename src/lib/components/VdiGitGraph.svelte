@@ -27,8 +27,9 @@
     { value: '', label: 'Base: Tự động' },
     { value: 'origin/master', label: 'origin/master' },
     { value: 'master', label: 'master' },
+    { value: 'origin/main', label: 'origin/main' },
+    { value: 'main', label: 'main' },
     { value: 'origin/develop', label: 'origin/develop' },
-    { value: 'origin/features', label: 'origin/features' },
   ];
 
   interface Props {
@@ -347,6 +348,14 @@
       .replace(/\s+months?\s+ago/i, 'mo')
       .replace(/\s+years?\s+ago/i, 'y');
   }
+
+  // Keep a previously chosen / repo-specific base (e.g. a team branch) visible even if it is not a generic preset.
+  const baseRefOptions = $derived.by<SelectOption[]>(() => {
+    const extra = [baseRef.trim(), (graph?.baseRef ?? '').trim()].filter(
+      (v, i, arr) => v && arr.indexOf(v) === i && !BASE_REF_OPTIONS.some((o) => o.value === v),
+    );
+    return [...BASE_REF_OPTIONS, ...extra.map((v) => ({ value: v, label: v }))];
+  });
 </script>
 
 <svelte:window onpointerup={endDragPick} onpointercancel={endDragPick} />
@@ -379,7 +388,7 @@
         minMenuWidth={160}
         class="w-[144px]"
         ariaLabel="Nhánh gốc so sánh"
-        options={BASE_REF_OPTIONS}
+        options={baseRefOptions}
         value={baseRef}
         onvaluechange={(val) => onBaseRefChange(val)}
       />

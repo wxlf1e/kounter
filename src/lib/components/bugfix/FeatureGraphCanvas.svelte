@@ -1424,7 +1424,7 @@
               size="xs"
               variant="outline"
               icon={MessageSquare}
-              title="Đưa ngữ cảnh node này sang Antigravity Chat"
+              title={`Đưa ngữ cảnh node này sang ${ui.agentLabel} Chat`}
               onclick={() => askChatAboutNode(selectedNode)}
             >
               Hỏi AI

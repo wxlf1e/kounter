@@ -38,6 +38,15 @@ function extractFilePath(raw: string): string | undefined {
   return m2?.[1];
 }
 
+/** Lowercases and strips Vietnamese diacritics so matchers work for both accented and legacy unaccented messages. */
+function foldVi(text: string): string {
+  return text
+    .toLowerCase()
+    .normalize('NFD')
+    .replace(/[\u0300-\u036f]/g, '')
+    .replace(/đ/g, 'd');
+}
+
 function hasVietnameseDiacritics(text: string): boolean {
   return /[àáảãạăằắẳẵặâầấẩẫậèéẻẽẹêềếểễệìíỉĩịòóỏõọôồốổỗộơờớởỡợùúủũụưừứửữựỳýỷỹỵđ]/i.test(text);
 }
@@ -57,14 +66,15 @@ export function humanizeError(err: unknown): FriendlyError {
     };
   }
 
-  const lower = raw.toLowerCase();
+  const folded = foldVi(raw);
+  const has = (needle: string): boolean => folded.includes(foldVi(needle));
   const filePath = extractFilePath(raw);
   const fileTag = filePath ? `tệp ${filePath}` : 'một tệp trong phạm vi';
 
   // 1. VDI self-test content verification mismatch
   if (
-    lower.includes('content verification mismatch') ||
-    lower.includes('không khớp sau khi chạy thử áp bản vá')
+    has('content verification mismatch') ||
+    has('không khớp sau khi chạy thử áp bản vá')
   ) {
     return {
       title: 'Kiểm thử đóng gói VDI không khớp nội dung',
@@ -77,10 +87,10 @@ export function humanizeError(err: unknown): FriendlyError {
 
   // 2. VDI binary / SHA-256 mismatch
   if (
-    lower.includes('binary verification mismatch') ||
-    lower.includes('sha-256 checksum mismatch') ||
-    lower.includes('reassembled binary sha-256 mismatch') ||
-    lower.includes('tệp nhị phân') && lower.includes('không khớp')
+    has('binary verification mismatch') ||
+    has('sha-256 checksum mismatch') ||
+    has('reassembled binary sha-256 mismatch') ||
+    has('tệp nhị phân') && has('không khớp')
   ) {
     return {
       title: 'Kiểm tra toàn vẹn tệp thất bại (SHA-256)',
@@ -93,10 +103,10 @@ export function humanizeError(err: unknown): FriendlyError {
 
   // 3. VDI unmatched hunk / patch conflict / non-contiguous commits
   if (
-    lower.includes('unmatched hunk') ||
-    lower.includes('patch does not apply') ||
-    lower.includes('commit trung gian') ||
-    lower.includes('unexpected line deletion')
+    has('unmatched hunk') ||
+    has('patch does not apply') ||
+    has('commit trung gian') ||
+    has('unexpected line deletion')
   ) {
     return {
       title: 'Xung đột ngữ cảnh khi áp bản vá VDI',
@@ -108,7 +118,7 @@ export function humanizeError(err: unknown): FriendlyError {
   }
 
   // 4. VDI idempotency check failed
-  if (lower.includes('idempotency') || lower.includes('chạy lại lần 2')) {
+  if (has('idempotency') || has('chạy lại lần 2')) {
     return {
       title: 'Kiểm thử chạy lặp VDI chưa đạt',
       message: 'Khi chạy thử bản vá lần thứ 2, script vẫn tiếp tục sửa đổi tệp thay vì giữ nguyên.',
@@ -119,7 +129,7 @@ export function humanizeError(err: unknown): FriendlyError {
   }
 
   // 5. VDI EOL / colleague safety regression
-  if (lower.includes('eol regression') || lower.includes('bị đổi sang crlf')) {
+  if (has('eol regression') || has('bị đổi sang crlf')) {
     return {
       title: 'Lỗi sai định dạng xuống dòng (CRLF/LF)',
       message: `Tệp JSON ${filePath ?? ''} bị chuyển sang CRLF trong bước chạy thử.`,
@@ -128,7 +138,7 @@ export function humanizeError(err: unknown): FriendlyError {
       filePath,
     };
   }
-  if (lower.includes('colleague key missing') || lower.includes('safety regression')) {
+  if (has('colleague key missing') || has('safety regression')) {
     return {
       title: 'Đã chặn ghi để bảo vệ code đồng nghiệp',
       message: `Phát hiện nguy cơ ghi đè khóa dữ liệu của đồng nghiệp trong ${fileTag}.`,
@@ -139,7 +149,7 @@ export function humanizeError(err: unknown): FriendlyError {
   }
 
   // 6. VDI dirty working tree / uncommitted edits
-  if (lower.includes('uncommitted local edits') || lower.includes('dirty working tree')) {
+  if (has('uncommitted local edits') || has('dirty working tree')) {
     return {
       title: 'Có thay đổi chưa commit trên tệp đích',
       message: 'Tệp cần áp bản vá đang có chỉnh sửa chưa lưu (uncommitted) trên repo.',
@@ -151,10 +161,10 @@ export function humanizeError(err: unknown): FriendlyError {
 
   // 7. VDI empty diff / nothing to pack
   if (
-    lower.includes('khong co file thay doi') ||
-    lower.includes('khong co noi dung diff') ||
-    lower.includes('không có file thay đổi') ||
-    lower.includes('no changed files')
+    has('khong co file thay doi') ||
+    has('khong co noi dung diff') ||
+    has('không có file thay đổi') ||
+    has('no changed files')
   ) {
     return {
       title: 'Không có thay đổi nào để đóng gói',
@@ -167,10 +177,10 @@ export function humanizeError(err: unknown): FriendlyError {
 
   // 8. Git repo missing / invalid
   if (
-    lower.includes('not a git repository') ||
-    lower.includes('khong phai git repository') ||
-    lower.includes('thu muc repo khong ton tai') ||
-    lower.includes('chưa chọn repo')
+    has('not a git repository') ||
+    has('khong phai git repository') ||
+    has('thu muc repo khong ton tai') ||
+    has('chưa chọn repo')
   ) {
     return {
       title: 'Thư mục Repo không hợp lệ hoặc chưa cấu hình',
@@ -183,11 +193,11 @@ export function humanizeError(err: unknown): FriendlyError {
 
   // 9. Git revision / branch not found
   if (
-    lower.includes('unknown revision') ||
-    lower.includes('ambiguous argument') ||
-    lower.includes('bad revision') ||
-    lower.includes('not a valid object name') ||
-    lower.includes('cannot resolve base')
+    has('unknown revision') ||
+    has('ambiguous argument') ||
+    has('bad revision') ||
+    has('not a valid object name') ||
+    has('cannot resolve base')
   ) {
     return {
       title: 'Không tìm thấy nhánh hoặc commit Git',
@@ -200,8 +210,8 @@ export function humanizeError(err: unknown): FriendlyError {
 
   // 10. Chrome remote debugging / CDP connection
   if (
-    lower.includes('remote debugging') ||
-    lower.includes('chrome') && (lower.includes('connect') || lower.includes('9222') || lower.includes('target') || lower.includes('devtools') || lower.includes('websocket'))
+    has('remote debugging') ||
+    has('chrome') && (has('connect') || has('9222') || has('target') || has('devtools') || has('websocket'))
   ) {
     return {
       title: 'Chưa kết nối được với trình duyệt Chrome',
@@ -214,13 +224,13 @@ export function humanizeError(err: unknown): FriendlyError {
 
   // 11. Google Docs OAuth / Auth error
   if (
-    lower.includes('oauth') ||
-    lower.includes('invalid_grant') ||
-    lower.includes('unauthorized') ||
-    lower.includes('401') ||
-    lower.includes('403') && lower.includes('doc') ||
-    lower.includes('unauthenticated') ||
-    lower.includes('insufficient authentication scopes')
+    has('oauth') ||
+    has('invalid_grant') ||
+    has('unauthorized') ||
+    has('401') ||
+    has('403') && has('doc') ||
+    has('unauthenticated') ||
+    has('insufficient authentication scopes')
   ) {
     return {
       title: 'Lỗi xác thực hoặc thiếu quyền Google Docs',
@@ -233,12 +243,12 @@ export function humanizeError(err: unknown): FriendlyError {
 
   // 12. Network / Local server bridge unreachable
   if (
-    lower.includes('failed to fetch') ||
-    lower.includes('networkerror') ||
-    lower.includes('econnrefused') ||
-    lower.includes('socket hang up') ||
-    lower.includes('load failed') ||
-    lower.includes('connection refused')
+    has('failed to fetch') ||
+    has('networkerror') ||
+    has('econnrefused') ||
+    has('socket hang up') ||
+    has('load failed') ||
+    has('connection refused')
   ) {
     return {
       title: 'Không kết nối được tới dịch vụ cục bộ',
@@ -251,11 +261,11 @@ export function humanizeError(err: unknown): FriendlyError {
 
   // 13. JSON parse / syntax error
   if (
-    lower.includes('json.parse') ||
-    lower.includes('unexpected token') ||
-    lower.includes('unexpected end of json') ||
-    lower.includes('expected value at line') ||
-    lower.includes('invalid json')
+    has('json.parse') ||
+    has('unexpected token') ||
+    has('unexpected end of json') ||
+    has('expected value at line') ||
+    has('invalid json')
   ) {
     return {
       title: 'Dữ liệu JSON bị lỗi cú pháp',
@@ -270,10 +280,10 @@ export function humanizeError(err: unknown): FriendlyError {
 
   // 14. Missing file / path
   if (
-    lower.includes('enoent') ||
-    lower.includes('no such file or directory') ||
-    lower.includes('cannot find the file') ||
-    lower.includes('os error 2')
+    has('enoent') ||
+    has('no such file or directory') ||
+    has('cannot find the file') ||
+    has('os error 2')
   ) {
     return {
       title: 'Không tìm thấy tệp hoặc thư mục',
@@ -288,11 +298,11 @@ export function humanizeError(err: unknown): FriendlyError {
 
   // 15. Permission denied / file locked
   if (
-    lower.includes('eacces') ||
-    lower.includes('eperm') ||
-    lower.includes('permission denied') ||
-    lower.includes('os error 13') ||
-    lower.includes('ebusy')
+    has('eacces') ||
+    has('eperm') ||
+    has('permission denied') ||
+    has('os error 13') ||
+    has('ebusy')
   ) {
     return {
       title: 'Không có quyền truy cập hoặc tệp đang bị khóa',
@@ -306,7 +316,7 @@ export function humanizeError(err: unknown): FriendlyError {
   }
 
   // 16. Timeout
-  if (lower.includes('timed out') || lower.includes('timeout') || lower.includes('etimedout')) {
+  if (has('timed out') || has('timeout') || has('etimedout')) {
     return {
       title: 'Thao tác quá thời gian chờ',
       message: 'Tiến trình nền hoặc kết nối mạng phản hồi quá chậm nên đã tự hủy.',
@@ -318,11 +328,11 @@ export function humanizeError(err: unknown): FriendlyError {
 
   // 17. Missing CLI / Node / Python tool
   if (
-    lower.includes('command not found') ||
-    lower.includes('not installed') ||
-    lower.includes('node') && lower.includes('not found') ||
-    lower.includes('python') && (lower.includes('not found') || lower.includes('no module named')) ||
-    lower.includes('no agent cli')
+    has('command not found') ||
+    has('not installed') ||
+    has('node') && has('not found') ||
+    has('python') && (has('not found') || has('no module named')) ||
+    has('no agent cli')
   ) {
     return {
       title: 'Thiếu công cụ môi trường trên máy',

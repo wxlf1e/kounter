@@ -148,7 +148,7 @@ pub fn run_engine_in_sandbox(ps_text: &str, sandbox_dir: &Path) -> Result<String
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
         .output()
-        .with_context(|| format!("Khong chay duoc Node.js ({})", node.display()))?;
+        .with_context(|| format!("Không chạy được Node.js ({})", node.display()))?;
     let stdout = String::from_utf8_lossy(&out.stdout).into_owned();
     let stderr = String::from_utf8_lossy(&out.stderr).into_owned();
     if !out.status.success() {

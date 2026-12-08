@@ -634,7 +634,7 @@
         size="xs"
         variant="outline"
         icon={MessageSquare}
-        title="Gửi ngữ cảnh nhánh, commit & trạng thái đóng gói VDI sang Antigravity Chat"
+        title={`Gửi ngữ cảnh nhánh, commit & trạng thái đóng gói VDI sang ${ui.agentLabel} Chat`}
         onclick={askAiAboutVdi}
       >
         Hỏi AI
@@ -785,6 +785,7 @@
       {previewMeta}
       {showScriptCode}
       {dryRunTargetRef}
+      baseBranchRef={baseRef.trim() || gitGraph?.baseRef || ''}
       {dryRunRunning}
       {dryRunResult}
       {dryRunError}

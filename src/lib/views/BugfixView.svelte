@@ -947,7 +947,7 @@
 
       agent.set(
         task.id,
-        `Đang chạy Antigravity (${strat === 'fast' ? `Fast · effort=${effort}` : strat}) sửa ${validIds.length} bug (${validIds.join(', ')})…\n\n`,
+        `Đang chạy ${ui.agentLabel} (${strat === 'fast' ? `Fast · effort=${effort}` : strat}) sửa ${validIds.length} bug (${validIds.join(', ')})…\n\n`,
         true,
       );
       ui.openAgentDrawer();
@@ -1356,7 +1356,7 @@
         {#if pasteOpen}
           <div class="flex shrink-0 flex-col gap-2 border-b border-line bg-surface p-3">
             <div class="flex items-center justify-between">
-              <span class="text-[11.5px] font-medium text-fg-strong">Dán 1 hoặc nhiều bug từ Tester (HT: / MM: / Excel TSV)</span>
+              <span class="text-[11.5px] font-medium text-fg-strong">Dán 1 hoặc nhiều bug từ Tester (HT = Hiện tại, MM = Mong muốn, hoặc bảng Excel)</span>
               {#if bugs.length > 0}
                 <button
                   type="button"

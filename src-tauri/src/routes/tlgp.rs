@@ -94,7 +94,7 @@ pub(crate) async fn handle_locked(ctx: &mut TaskRouteCtx<'_>) -> Result<Option<A
             let rs = body
                 .get("renderStyle")
                 .cloned()
-                .ok_or_else(|| anyhow!("Thieu renderStyle"))?;
+                .ok_or_else(|| anyhow!("Thiếu renderStyle"))?;
             let data = blocking(move || {
                 crate::tlgp_embedded::apply_style_to_all_items(&tasks_dir, &t, &rs)
             })
@@ -122,7 +122,7 @@ pub(crate) async fn handle_locked(ctx: &mut TaskRouteCtx<'_>) -> Result<Option<A
             let ws = body
                 .get("workspace")
                 .cloned()
-                .ok_or_else(|| anyhow!("Thieu du lieu workspace"))?;
+                .ok_or_else(|| anyhow!("Thiếu dữ liệu workspace"))?;
             let data = blocking(move || {
                 crate::tlgp_embedded::save_workspace_only(&tasks_dir, &t, &screen_id, &image_path, &ws)
             })
@@ -158,7 +158,7 @@ pub(crate) async fn handle_locked(ctx: &mut TaskRouteCtx<'_>) -> Result<Option<A
             let spec = body
                 .get("spec")
                 .cloned()
-                .ok_or_else(|| anyhow!("Thieu du lieu spec"))?;
+                .ok_or_else(|| anyhow!("Thiếu dữ liệu spec"))?;
             let data = blocking(move || {
                 crate::tlgp_embedded::save_spec_json(&tasks_dir, &t, &screen_id, &image_path, &spec)
             })

@@ -218,7 +218,7 @@ async fn router_smoke() {
     // VDI guards + listing + preflight & history fields
     let (st, data) = call(&state, "GET", &format!("/api/tasks/{task_id}/vdi-content?fileName=evil.sh"), json!({})).await;
     assert_eq!(st, 500);
-    assert_eq!(data, json!({"ok": false, "error": "Ten file .ps1 khong hop le"}));
+    assert_eq!(data, json!({"ok": false, "error": "Tên file .ps1 không hợp lệ"}));
     let (st, _) = call(&state, "GET", &format!("/api/tasks/{task_id}/vdi-content"), json!({})).await;
     assert_eq!(st, 404);
     std::fs::write(repo.join("vdi-apply.ps1"), "Write-Host 'xin chào'").unwrap();
@@ -323,7 +323,7 @@ async fn router_smoke() {
     // open-path outside allowed roots is rejected.
     let (st, data) = call(&state, "POST", &format!("/api/tasks/{task_id}/open-path"), json!({"absPath": "/etc/hosts"})).await;
     assert_eq!(st, 500);
-    assert_eq!(data["error"], "Duong dan khong hop le hoac khong ton tai");
+    assert_eq!(data["error"], "Đường dẫn không hợp lệ hoặc không tồn tại");
 
     // Settings & environment diagnostics endpoints
     let (st, data) = call(&state, "GET", "/api/settings", json!({})).await;
@@ -339,7 +339,7 @@ async fn router_smoke() {
     let (st, data) = call(&state, "POST", &format!("/api/tasks/{task_id}/run"), json!({"mode": "plan"})).await;
     assert_eq!(st, 500, "{data}");
     assert_eq!(data["ok"], false);
-    assert!(data["error"].as_str().unwrap_or("").contains("Thu muc Repo dich khong ton tai"), "{data}");
+    assert!(data["error"].as_str().unwrap_or("").contains("Thư mục Repo đích không tồn tại"), "{data}");
     let (st, _) = call(&state, "POST", &format!("/api/tasks/{task_id}/stop"), json!({})).await;
     assert_eq!(st, 200);
     let _ = events;
@@ -347,7 +347,7 @@ async fn router_smoke() {
     // Unknown task / route
     let (st, data) = call(&state, "GET", "/api/tasks/feat-nope/tlgp-info", json!({})).await;
     assert_eq!(st, 404);
-    assert_eq!(data, json!({"ok": false, "error": "Feature khong ton tai"}));
+    assert_eq!(data, json!({"ok": false, "error": "Feature không tồn tại"}));
     let (st, _) = call(&state, "GET", &format!("/api/tasks/{task_id}/unknown"), json!({})).await;
     assert_eq!(st, 404);
 

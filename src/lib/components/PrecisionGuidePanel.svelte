@@ -836,7 +836,7 @@
   {:else}
     <div class="flex flex-wrap items-start justify-between gap-2">
       <div>
-        <h3 class="text-[13.5px] font-semibold text-fg-strong">Bước 6 · Chạy Antigravity &amp; Chốt 100% từng màn</h3>
+        <h3 class="text-[13.5px] font-semibold text-fg-strong">Bước 6 · Chạy {ui.agentLabel} &amp; Chốt 100% từng màn</h3>
         <p class="mt-0.5 text-[11px] text-muted">
           {#if task.activeWaveLabel}
             Đang chọn: <b class="text-lavender">{task.activeWaveLabel}</b>
@@ -852,7 +852,7 @@
 
     <div class="flex flex-wrap items-center gap-2">
       <Button variant="primary" size="sm" icon={ClipboardCopy} loading={copyingContext} onclick={() => void guardedRun('copy')}>
-        Copy Context cho Antigravity
+        Copy Context cho {ui.agentLabel}
       </Button>
       <Button variant="soft" size="sm" icon={Camera} disabled={screens.length === 0} onclick={onopenparityall}>
         Soi Live Toàn Bộ
