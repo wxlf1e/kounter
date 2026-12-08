@@ -9,14 +9,12 @@
     ClipboardCopy,
     CornerDownRight,
     Cpu,
-    ExternalLink,
     FileCheck2,
     FileOutput,
     FileText,
     FolderOpen,
     FolderSearch,
     GitBranch,
-    Globe,
     History,
     Image as ImageIcon,
     ImagePlus,
@@ -42,7 +40,6 @@
   import TlgpAdvancedPanel from '../components/tlgp/TlgpAdvancedPanel.svelte';
   import TlgpAnnotatorTab from '../components/tlgp/TlgpAnnotatorTab.svelte';
   import TlgpFilesPanel from '../components/TlgpFilesPanel.svelte';
-  import TlgpGdocsPanel from '../components/tlgp/TlgpGdocsPanel.svelte';
   import Badge from '../components/ui/Badge.svelte';
   import Button from '../components/ui/Button.svelte';
   import EmptyState from '../components/ui/EmptyState.svelte';
@@ -55,7 +52,6 @@
     chooseBrowserFiles,
     copyText,
     hasNativeDialogs,
-    openExternal,
     pickDirectory,
     pickFiles,
     pickSaveFile,
@@ -77,19 +73,15 @@
     TlgpCompileDocxResponse,
     TlgpConfig,
     TlgpDocMode,
-    TlgpGdocsInsertMode,
-    TlgpGdocsInspectResponse,
     TlgpGitDeltaResponse,
     TlgpHistoryEntry,
     TlgpInfoResponse,
     TlgpMediaItem,
     TlgpPillCorner,
-    TlgpPushGdocsResponse,
     TlgpRenderStyle,
     TlgpScaffoldResponse,
     TlgpScreenSpec,
     TlgpSpecNode,
-    TlgpStatus,
     TlgpWorkspace,
     TlgpWorkspaceResponse,
     ToolFile,
@@ -127,20 +119,14 @@
   let suggesting = $state(false);
   let scaffolding = $state(false);
   let compilingDocx = $state(false);
-  let pushingGdocs = $state(false);
-  let inspectingGdocs = $state(false);
-  let authLoading = $state(false);
   let analyzingDelta = $state(false);
   let loadingScopes = $state(false);
   let copyingPrompt = $state(false);
   let gitDelta = $state<TlgpGitDeltaResponse | null>(null);
   let branchScopes = $state<TlgpBranchScopesResponse | null>(null);
-  let gdocsInspect = $state<TlgpGdocsInspectResponse | null>(null);
-  let lastGdocsPush = $state<TlgpPushGdocsResponse | null>(null);
   let renamingItemId = $state<string | null>(null);
   let renameDraft = $state('');
 
-  let status = $state<TlgpStatus | null>(null);
   let git = $state<GitBranchesInfo>({ currentBranch: '', branches: [] });
 
   /** Repo's real default branch (master / main / develop) instead of assuming `master`. */
@@ -198,10 +184,6 @@
       sectionTitle: '',
       moduleTitle: '',
       prevDocRef: '',
-      targetDocUrl: '',
-      targetTabId: '',
-      gdocsInsertMode: 'upsert_module',
-      gdocsCreateBackup: false,
       numberHeadings: false,
       sectionPrefix: '1.4',
       outputPath: '',
@@ -216,11 +198,6 @@
   function normalizeCaptureMode(v: unknown): TlgpCaptureMode {
     if (v === 'live' || v === 'figma') return v;
     return 'auto';
-  }
-
-  function normalizeInsertMode(v: unknown): TlgpGdocsInsertMode {
-    if (v === 'replace_section' || v === 'append_section' || v === 'append') return v;
-    return 'upsert_module';
   }
 
   function cfgFromTask(t: Task): TlgpConfig {
@@ -242,10 +219,6 @@
       sectionTitle: c.sectionTitle ?? '',
       moduleTitle: c.moduleTitle ?? '',
       prevDocRef: c.prevDocRef ?? legacy.prevDocRef ?? '',
-      targetDocUrl: c.targetDocUrl ?? '',
-      targetTabId: c.targetTabId ?? '',
-      gdocsInsertMode: normalizeInsertMode(c.gdocsInsertMode),
-      gdocsCreateBackup: c.gdocsCreateBackup === true,
       numberHeadings: false,
       sectionPrefix: c.sectionPrefix || legacy.sectionRoot || '1.4',
       outputPath: c.outputPath ?? '',
@@ -269,10 +242,6 @@
       sectionTitle: cfg.sectionTitle.trim(),
       moduleTitle: cfg.moduleTitle.trim(),
       prevDocRef: cfg.prevDocRef.trim(),
-      targetDocUrl: cfg.targetDocUrl.trim(),
-      targetTabId: (cfg.targetTabId ?? '').trim(),
-      gdocsInsertMode: 'upsert_module',
-      gdocsCreateBackup: cfg.gdocsCreateBackup === true,
       numberHeadings: false,
       sectionPrefix: cfg.sectionPrefix.trim() || '1.4',
       outputPath: cfg.outputPath.trim(),
@@ -342,7 +311,6 @@
     try {
       const data = await api<TlgpInfoResponse>(`/api/tasks/${reqTaskId}/tlgp-info`);
       if (reqTaskId !== taskId) return;
-      status = data.status ?? null;
       git = data.git ?? { currentBranch: '', branches: [] };
       files = data.files ?? [];
       autoAnnotated = data.autoAnnotated ?? [];
@@ -686,10 +654,6 @@
   }
 
   async function runAgentTlgp(action: 'plan' | 'compile'): Promise<void> {
-    if (action === 'compile' && cfg.tlgpMode === 'upgrade' && !cfg.targetDocUrl.trim()) {
-      toasts.error('Hãy dán link Google Docs đích trước khi chạy chế độ Nâng cấp.');
-      return;
-    }
     await flushPendingWorkspaceSave();
     const effectiveScope: ExportScope = mediaItems.length > 1 ? exportScope : 'single';
     const preferManual = subMode !== 'auto';
@@ -745,160 +709,6 @@
       toasts.error(errMessage(err));
     } finally {
       analyzingDelta = false;
-    }
-  }
-
-  function gdocsBadgeTone(): 'success' | 'warning' {
-    return status?.gdocsAuthenticated ? 'success' : 'warning';
-  }
-
-  async function loginGdocs(): Promise<void> {
-    authLoading = true;
-    try {
-      const res = await api<{
-        ok: boolean;
-        alreadyAuthenticated?: boolean;
-        authUrl?: string;
-        browserOpened?: boolean;
-        message?: string;
-        status?: TlgpStatus;
-      }>('/api/tlgp/gdocs-auth', { method: 'POST', body: {} });
-      if (res.status) status = { ...status, ...res.status };
-      if (res.alreadyAuthenticated) {
-        ui.gdocsAuthUrl = '';
-        toasts.success('Google Docs CLI (`gdocs`) đã đăng nhập sẵn sàng.');
-      } else {
-        if (res.authUrl) {
-          ui.gdocsAuthUrl = res.authUrl;
-          if (!res.browserOpened) {
-            void openExternal(res.authUrl);
-          }
-        }
-        toasts.show(res.message ?? 'Đã mở trình duyệt đăng nhập Google Docs.');
-      }
-      void refreshInfo();
-    } catch (err) {
-      toasts.error(errMessage(err));
-    } finally {
-      authLoading = false;
-    }
-  }
-
-  async function logoutGdocs(): Promise<void> {
-    authLoading = true;
-    try {
-      const res = await api<{ ok: boolean; status?: TlgpStatus }>('/api/tlgp/gdocs-logout', {
-        method: 'POST',
-        body: {},
-      });
-      if (res.status) status = { ...status, ...res.status };
-      gdocsInspect = null;
-      toasts.show('Đã đăng xuất tài khoản Google Docs CLI.');
-    } catch (err) {
-      toasts.error(errMessage(err));
-    } finally {
-      authLoading = false;
-    }
-  }
-
-  async function inspectTargetDoc(): Promise<void> {
-    const url = cfg.targetDocUrl.trim();
-    if (!url) {
-      toasts.error('Hãy nhập link hoặc DOC_ID Google Docs đích trước.');
-      return;
-    }
-    inspectingGdocs = true;
-    try {
-      const res = await api<TlgpGdocsInspectResponse>('/api/tlgp/gdocs-inspect', {
-        method: 'POST',
-        body: { targetDocUrl: url, tabId: cfg.targetTabId ?? '' },
-      });
-      gdocsInspect = res;
-      if (!cfg.targetTabId && res.tabId) {
-        cfg.targetTabId = res.tabId;
-        saveCfg();
-      }
-      toasts.success(res.title ? `Đã kết nối: ${res.title}` : `Đã đọc cấu trúc tài liệu (${res.docId})`);
-    } catch (err) {
-      toasts.error(errMessage(err));
-    } finally {
-      inspectingGdocs = false;
-    }
-  }
-
-  async function pushToGdocsInstant(allowOverwriteComments = false): Promise<void> {
-    const url = cfg.targetDocUrl.trim();
-    if (!url) {
-      toasts.error('Hãy nhập Link hoặc DOC_ID Google Docs đích trước khi đẩy.');
-      return;
-    }
-    const mode = cfg.gdocsInsertMode ?? 'upsert_module';
-    if (mode === 'replace_section' && !allowOverwriteComments) {
-      const existingMods = gdocsInspect?.existingModules ?? [];
-      const modSummary =
-        existingMods.length > 0
-          ? `toàn bộ ${existingMods.length} phân hệ đang có (${existingMods.join(', ')})`
-          : `toàn bộ nội dung bên dưới Mục ${cfg.sectionPrefix || '1.4'} (bao gồm mọi phân hệ đồng nghiệp đã đẩy trước đó)`;
-      const okReplace = await ui.confirm({
-        title: `Thay toàn bộ Mục ${cfg.sectionPrefix || '1.4'}?`,
-        message: `Chế độ "Thay Mục ${cfg.sectionPrefix || '1.4'}" sẽ XÓA ${modSummary}.\n\nNên dùng chế độ "Chèn / cập nhật Phân hệ" để giữ nguyên phân hệ của đồng nghiệp. Bạn vẫn chắc chắn muốn thay toàn bộ?`,
-        confirmLabel: `Thay Mục ${cfg.sectionPrefix || '1.4'}`,
-        danger: true,
-      });
-      if (!okReplace) return;
-    }
-    pushingGdocs = true;
-    try {
-      await flushPendingWorkspaceSave();
-      await tasks.saveTlgpConfig(collect());
-      const effectiveScope: ExportScope = mediaItems.length > 1 ? exportScope : 'single';
-      const res = await api<TlgpPushGdocsResponse>(`/api/tasks/${taskId}/tlgp-push-gdocs`, {
-        method: 'POST',
-        body: {
-          ...collect(),
-          tabId: cfg.targetTabId ?? '',
-          insertMode: mode,
-          createBackup: cfg.gdocsCreateBackup === true,
-          numberHeadings: cfg.numberHeadings === true,
-          allowOverwriteComments,
-          scope: effectiveScope,
-          autoFillDefaults: true,
-        },
-      });
-      lastGdocsPush = res;
-      if (res.items) mediaItems = res.items;
-      if (res.history) tlgpHistory = res.history;
-      imgBust = String(Date.now());
-      renderDirty = false;
-      const waitedNote = res.lockWaitedCycles && res.lockWaitedCycles > 0 ? ' (đã tự xếp hàng chờ đồng nghiệp)' : '';
-      let tocNote = '';
-      if (res.tocRefreshed) {
-        tocNote = ' Đã tự tải lại Mục lục.';
-      } else if (res.tocNeedsRefresh) {
-        tocNote = ' Nhớ bấm ↻ trên Mục lục của tài liệu.';
-      }
-      toasts.success(
-        `Đã ghi ${res.sectionCount ?? 0} mục, ${res.tableCount ?? 0} bảng, ${res.uploadedImages ?? 0} ảnh lên Google Docs${waitedNote}!${tocNote}`,
-      );
-      void refreshInfo();
-    } catch (err) {
-      const msg = errMessage(err);
-      if (!allowOverwriteComments && (msg.includes('bình luận chưa đóng') || msg.toLowerCase().includes('open comment'))) {
-        pushingGdocs = false;
-        const okOverride = await ui.confirm({
-          title: 'Phát hiện comment đang mở trên Google Docs',
-          message: `${msg}\n\nBạn có muốn cho phép ghi đè lên vùng chứa bình luận chưa đóng này và đẩy lại ngay không?`,
-          confirmLabel: 'Cho phép ghi đè & Đẩy lại',
-          danger: true,
-        });
-        if (okOverride) {
-          await pushToGdocsInstant(true);
-        }
-        return;
-      }
-      toasts.error(msg);
-    } finally {
-      pushingGdocs = false;
     }
   }
 
@@ -1029,8 +839,6 @@
         cfg = cfgFromTask(task);
         gitDelta = null;
         branchScopes = null;
-        gdocsInspect = null;
-        lastGdocsPush = null;
         files = [];
         autoAnnotated = [];
         verifyGridRelPath = null;
@@ -1156,17 +964,7 @@
 
   const diffBaseOptions = $derived<SelectOption[]>(baseBranchOptions.map((b) => ({ value: b, label: b })));
 
-  const gdocsTabOptions = $derived<SelectOption[]>([
-    { value: '', label: 'Tab mặc định' },
-    ...(gdocsInspect?.tabs ?? []).map((t) => ({ value: t.tabId, label: t.title })),
-  ]);
-
-  const gdocsInsertModeOptions = $derived<SelectOption[]>([
-    { value: 'upsert_module', label: 'Chèn / cập nhật Phân hệ (trước Nghiệp vụ ảnh hưởng)' },
-    { value: 'append_section', label: `Chèn cuối Mục ${cfg.sectionPrefix || '1.4'} (trước Nghiệp vụ ảnh hưởng)` },
-    { value: 'replace_section', label: `Thay Mục ${cfg.sectionPrefix || '1.4'} (giữ Nghiệp vụ ảnh hưởng)` },
-    { value: 'append', label: 'Nối cuối tài liệu' },
-  ]);
+  const wordHistory = $derived(tlgpHistory.filter((h) => h.kind !== 'gdocs'));
 
   const allAnnotatedGroups = $derived(
     mediaItems.filter((m) => (m.annotatedRelPaths?.length ?? 0) > 0),
@@ -1275,7 +1073,6 @@
         `- Delta Git: ${s.newComponentsCount} component mới, ${s.modifiedComponentsCount} sửa, ${s.apiChangesCount} API thay đổi`,
       );
     }
-    if (cfg.targetDocUrl?.trim()) lines.push(`- Google Docs đích: ${cfg.targetDocUrl.trim()}`);
     if (cfg.extraNote?.trim()) lines.push(`- Ghi chú bổ sung: ${cfg.extraNote.trim()}`);
     lines.push(
       '',
@@ -1496,25 +1293,7 @@
               </button>
             </div>
 
-            {#if cfg.tlgpMode === 'upgrade'}
-              <!-- Upgrade Mode: ONLY the Google Docs target link -->
-              <TlgpGdocsPanel
-                bind:cfg
-                {status}
-                {authLoading}
-                {gdocsInspect}
-                {lastGdocsPush}
-                badgeTone={gdocsBadgeTone()}
-                onsavecfg={saveCfg}
-                onlogin={loginGdocs}
-              />
-
-              <p class="text-[11px] leading-relaxed text-muted">
-                Tự lấy thay đổi trên nhánh <code class="font-mono text-fg">{cfg.targetBranch || git.currentBranch || 'hiện tại'}</code>,
-                chèn ngay trên mục “Chi tiết các nghiệp vụ ảnh hưởng”, Google Docs tự đánh số và tự tải lại Mục lục.
-              </p>
-            {:else}
-              <!-- Create New Mode: Module Title + Capture Source -->
+            <!-- Both modes: Module Title + Capture Source → .docx theo mẫu TLGP -->
               <Field label="Tên phân hệ">
                 <Input
                   inputSize="sm"
@@ -1579,9 +1358,14 @@
               {/if}
 
               <p class="text-[11px] leading-relaxed text-muted">
-                Nhánh <code class="font-mono text-fg">{cfg.targetBranch || git.currentBranch || 'hiện tại'}</code> · Tự chụp màn hình, vẽ khung đánh số và xuất file Word <code class="font-mono">.docx</code>.
+                {#if cfg.tlgpMode === 'upgrade'}
+                  Chỉ viết phần thay đổi trên nhánh <code class="font-mono text-fg">{cfg.targetBranch || git.currentBranch || 'hiện tại'}</code>
+                  so với <code class="font-mono text-fg">{cfg.diffBase || detectDefaultBase()}</code> (đánh dấu [Thêm mới] / Phạm vi nâng cấp)
+                {:else}
+                  Viết đầy đủ màn hình trên nhánh <code class="font-mono text-fg">{cfg.targetBranch || git.currentBranch || 'hiện tại'}</code>
+                {/if}
+                · Xuất file Word <code class="font-mono">.docx</code> đúng mẫu TLGP.
               </p>
-            {/if}
 
             {#if branchScopes && !branchScopes.isCheckedOut && isLiveCapture}
               <p class="rounded-[4px] border border-warning/35 bg-warning-soft px-2.5 py-1.5 text-[10.5px] leading-snug text-warning">
@@ -1594,15 +1378,11 @@
           <TlgpAdvancedPanel
             bind:cfg
             {git}
-            {status}
-            taskTitle={task.title || ''}
-            {authLoading}
             {targetBranchOptions}
             diffBaseOptions={baseBranchOptions.length > 0 ? diffBaseOptions : []}
             defaultBase={detectDefaultBase()}
             onsavecfg={saveCfg}
             onbranchchange={() => onBranchSelectionChanged()}
-            onlogoutgdocs={logoutGdocs}
           />
         </div>
 
@@ -1615,7 +1395,7 @@
             disabled={running}
             onclick={() => void runAgentTlgp('compile')}
           >
-            {cfg.tlgpMode === 'upgrade' ? 'Cập nhật TLGP lên Google Docs' : 'Tạo TLGP mới'}
+            {cfg.tlgpMode === 'upgrade' ? 'Viết TLGP nâng cấp' : 'Tạo TLGP mới'}
           </Button>
         </div>
       </section>
@@ -1665,19 +1445,7 @@
           <div class="flex shrink-0 items-center gap-1">
             {#if resultTab === 'gallery'}
               {#if annotatedItemsCount > 0}
-                {#if cfg.tlgpMode === 'upgrade' && cfg.targetDocUrl.trim()}
-                  <Button
-                    size="xs"
-                    variant="soft"
-                    icon={Globe}
-                    loading={pushingGdocs}
-                    title="Đẩy lại bộ khung hiện tại lên Google Docs đích"
-                    onclick={() => void pushToGdocsInstant(false)}
-                  >
-                    Đẩy Google Docs
-                  </Button>
-                {:else}
-                  <Button
+                <Button
                     size="xs"
                     variant="soft"
                     icon={FileOutput}
@@ -1687,7 +1455,6 @@
                   >
                     Xuất .docx
                   </Button>
-                {/if}
               {/if}
               <Button size="xs" variant="ghost" icon={RefreshCw} loading={infoLoading} onclick={refreshInfo} aria-label="Làm mới kết quả" title="Làm mới kết quả" />
             {/if}
@@ -1702,7 +1469,7 @@
                 <p class="text-[13px] font-medium text-fg-strong">Chưa có ảnh đánh số nào</p>
                 <p class="mt-1 max-w-sm text-[11.5px] leading-relaxed text-muted">
                   {#if cfg.tlgpMode === 'upgrade'}
-                    Dán link Google Docs đích rồi bấm <strong class="font-medium text-fg">Cập nhật TLGP lên Google Docs</strong> để tự chụp, đánh số và cập nhật vào tài liệu.
+                    Bấm <strong class="font-medium text-fg">Viết TLGP nâng cấp</strong> để tự chụp phần thay đổi, vẽ khung đánh số và xuất file Word <code class="font-mono">.docx</code>.
                   {:else}
                     Bấm <strong class="font-medium text-fg">Tạo TLGP mới</strong> để tự chụp giao diện, vẽ khung đánh số và xuất file Word <code class="font-mono">.docx</code>.
                   {/if}
@@ -1808,60 +1575,37 @@
             <div class="flex flex-col gap-3">
               <TlgpFilesPanel {files} loading={infoLoading} error={infoError} onrefresh={refreshInfo} />
 
-              {#if tlgpHistory.length > 0}
+              {#if wordHistory.length > 0}
                 <details class="group border-t border-line pt-2.5">
                   <summary class="flex cursor-pointer list-none items-center justify-between gap-2 text-[11.5px] font-medium text-muted select-none hover:text-fg-strong">
                     <span class="inline-flex items-center gap-1.5">
                       <History size={12} aria-hidden="true" />
-                      Lịch sử đẩy Google Docs &amp; xuất Word ({tlgpHistory.length})
+                      Lịch sử xuất Word ({wordHistory.length})
                     </span>
                     <ChevronDown size={12.5} aria-hidden="true" class="transition-transform group-open:rotate-180" />
                   </summary>
                   <div class="mt-2 divide-y divide-line rounded-md border border-line bg-surface/40">
-                    {#each tlgpHistory.slice(0, 10) as h (h.id)}
+                    {#each wordHistory.slice(0, 10) as h (h.id)}
                       <div class="flex items-center justify-between gap-2 px-3 py-2 text-[11px]">
                         <div class="min-w-0 flex-1">
                           <div class="flex items-center gap-2">
-                            <span class="shrink-0 font-mono text-[10px] text-muted">
-                              {h.kind === 'gdocs' ? 'GDocs' : 'Word'}
-                            </span>
                             <span class="truncate font-medium text-fg-strong">{h.moduleTitle || h.title}</span>
                           </div>
                           <div class="truncate text-[10px] text-muted">
                             {formatDateTime(h.timestamp)}
-                            {#if h.kind === 'gdocs'}
-                              · {h.tableCount ?? 0} bảng · {h.uploadedImages ?? 0} ảnh
-                            {:else if h.screenCount}
+                            {#if h.screenCount}
                               · {h.screenCount} màn
                             {/if}
                           </div>
                         </div>
                         <div class="flex shrink-0 items-center gap-1">
-                          {#if h.webUrl}
-                            <button
-                              type="button"
-                              onclick={() => void openExternal(h.webUrl ?? '')}
-                              class="inline-flex h-6 items-center gap-1 rounded-[4px] border border-line bg-bg px-2 text-[10.5px] text-fg hover:border-line-strong"
-                            >
-                              Mở Doc <ExternalLink size={9.5} aria-hidden="true" />
-                            </button>
-                          {:else if h.outputPath}
+                          {#if h.outputPath}
                             <button
                               type="button"
                               onclick={() => tasks.openPath(h.outputPath ?? '', false)}
                               class="inline-flex h-6 items-center gap-1 rounded-[4px] border border-line bg-bg px-2 text-[10.5px] text-fg hover:border-line-strong"
                             >
                               Mở file
-                            </button>
-                          {/if}
-                          {#if h.backupWebUrl}
-                            <button
-                              type="button"
-                              onclick={() => void openExternal(h.backupWebUrl ?? '')}
-                              title="Mở bản sao lưu Google Docs"
-                              class="inline-flex h-6 items-center gap-1 rounded-[4px] border border-line bg-bg px-2 text-[10.5px] text-success hover:border-success/50"
-                            >
-                              Backup
                             </button>
                           {/if}
                         </div>

@@ -1438,7 +1438,7 @@ pub fn prepare_specs_for_export(
             .unwrap_or(false);
         if !root_has_children {
             bail!(
-                "Ảnh \"{}\" chưa có khung thành phần nào. Hãy khoanh ít nhất 1 khung trước khi đẩy Google Docs.",
+                "Ảnh \"{}\" chưa có khung thành phần nào. Hãy khoanh ít nhất 1 khung trước khi xuất .docx.",
                 src.screen_name
             );
         }

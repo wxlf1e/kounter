@@ -1,7 +1,6 @@
 <script lang="ts">
-  import { ChevronDown, LogOut } from '@lucide/svelte';
-  import type { GitBranchesInfo, TlgpConfig, TlgpStatus } from '../../types';
-  import Button from '../ui/Button.svelte';
+  import { ChevronDown } from '@lucide/svelte';
+  import type { GitBranchesInfo, TlgpConfig } from '../../types';
   import Field from '../ui/Field.svelte';
   import Input from '../ui/Input.svelte';
   import Select, { type SelectOption } from '../ui/Select.svelte';
@@ -10,29 +9,21 @@
   interface Props {
     cfg: TlgpConfig;
     git: GitBranchesInfo;
-    status: TlgpStatus | null;
-    taskTitle: string;
-    authLoading: boolean;
     targetBranchOptions: SelectOption[];
     diffBaseOptions: SelectOption[];
     defaultBase: string;
     onsavecfg: () => void;
     onbranchchange: () => void;
-    onlogoutgdocs: () => void | Promise<void>;
   }
 
   let {
     cfg = $bindable(),
     git,
-    status,
-    taskTitle,
-    authLoading,
     targetBranchOptions,
     diffBaseOptions,
     defaultBase,
     onsavecfg,
     onbranchchange,
-    onlogoutgdocs,
   }: Props = $props();
 </script>
 
@@ -89,17 +80,6 @@
       </Field>
     </div>
 
-    {#if cfg.tlgpMode === 'upgrade'}
-      <Field label="Tên phân hệ (để trống tự lấy tên Feature)">
-        <Input
-          inputSize="sm"
-          bind:value={cfg.moduleTitle}
-          onchange={onsavecfg}
-          placeholder={taskTitle || 'VD: Quản lý nhân sự'}
-        />
-      </Field>
-    {/if}
-
     <Field label="Ghi chú thêm cho AI">
       <Textarea
         rows={2}
@@ -108,26 +88,5 @@
         placeholder="VD: Tập trung các rule validate và luồng tương tác chính…"
       />
     </Field>
-
-    {#if cfg.tlgpMode === 'upgrade' && (cfg.targetDocUrl.trim() || status?.gdocsAuthenticated)}
-      <div class="flex flex-wrap items-center justify-between gap-2 border-t border-line pt-2">
-        {#if cfg.targetDocUrl.trim()}
-          <label class="flex cursor-pointer items-center gap-2 text-[11px] text-muted select-none">
-            <input
-              type="checkbox"
-              bind:checked={cfg.gdocsCreateBackup}
-              onchange={onsavecfg}
-              class="h-3.5 w-3.5 accent-fg-strong"
-            />
-            Sao lưu Google Docs trước khi ghi
-          </label>
-        {/if}
-        {#if status?.gdocsAuthenticated}
-          <Button size="xs" variant="ghost" icon={LogOut} loading={authLoading} onclick={() => void onlogoutgdocs()}>
-            Đổi tài khoản Google
-          </Button>
-        {/if}
-      </div>
-    {/if}
   </div>
 </details>

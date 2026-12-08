@@ -693,20 +693,54 @@ fn parity_standalone_scaffold_and_docx_compiler_match_python() {
         String::from_utf8_lossy(&py_comp.stderr)
     );
 
+    // The Rust `.docx` is the team TLGP template (cover, TOC, sections 1–2…) with the feature
+    // block filled in, so only that block is compared with the legacy Python output: same
+    // headings (numbers stripped — Rust writes explicit 1.4.1.x numbers like the template),
+    // same paragraphs, same feature tables and the same generated images.
     let inspect_py = r#"
-import docx, json, sys
+import docx, json, re, sys
+NUM = re.compile(r"^[0-9]+(?:\.[0-9]+)*\s+")
+FEATURE_HEADERS = (["STT", "Tên", "Loại Control", "Bắt buộc", "Độ dài tối đa", "Chỉnh sửa", "Mô tả"], ["Hành động của tác nhân", "Phản ứng của hệ thống"])
 
-def dump_docx(path):
+def norm(p):
+    return {"style": (p.style.name if p.style else "").lower(), "text": NUM.sub("", p.text.strip()).rstrip(":")}
+
+def generated_images(d):
+    n = 0
+    for s in d.inline_shapes:
+        rid = s._inline.graphic.graphicData.pic.blipFill.blip.embed
+        if "kounter_image" in str(d.part.related_parts[rid].partname):
+            n += 1
+    return n
+
+def feature_tables(d):
+    return [[[c.text for c in r.cells] for r in t.rows] for t in d.tables if [c.text for c in t.rows[0].cells] in FEATURE_HEADERS]
+
+def dump_rust(path):
     d = docx.Document(path)
-    paras = [{"style": p.style.name if p.style else "", "text": p.text} for p in d.paragraphs if p.text.strip()]
-    tables = [[[c.text for c in r.cells] for r in t.rows] for t in d.tables]
-    inline_shapes = len(d.inline_shapes)
-    return {"paras": paras, "tables": tables, "inline_shapes": inline_shapes}
+    paras, inside = [], False
+    for p in d.paragraphs:
+        if not p.text.strip():
+            continue
+        style = p.style.name.lower()
+        if style == "heading 2" and "Chi tiết các chức năng yêu cầu" in p.text:
+            inside = True
+            continue
+        if inside and style == "heading 3" and p.text.startswith("1.4.2"):
+            break
+        if inside:
+            paras.append(norm(p))
+    return {"paras": paras, "tables": feature_tables(d), "images": generated_images(d)}
 
-a = dump_docx(sys.argv[1])
-b = dump_docx(sys.argv[2])
+def dump_python(path):
+    d = docx.Document(path)
+    paras = [norm(p) for p in d.paragraphs if p.text.strip() and p.style.name.lower() != "heading 2"]
+    return {"paras": paras, "tables": feature_tables(d), "images": len(d.inline_shapes)}
+
+a = dump_rust(sys.argv[1])
+b = dump_python(sys.argv[2])
 assert a == b, f"DOCX mismatch!\nRUST:   {json.dumps(a, ensure_ascii=False)}\nPYTHON: {json.dumps(b, ensure_ascii=False)}"
-print("DOCX_PARITY_OK", a["inline_shapes"], len(a["tables"]))
+print("DOCX_PARITY_OK", a["images"], len(a["tables"]))
 "#;
     let cmp_out = Command::new(&py)
         .args(["-c", inspect_py, rs_docx.to_str().unwrap(), py_docx.to_str().unwrap()])
@@ -931,13 +965,18 @@ fn parity_auto_gen_optimizer_and_outputs_match_python() {
     // Verify Rust `.docx` opens cleanly in `python-docx` with exact tables and inline image count!
     let check_docx_py = r#"
 import docx, sys
+FEATURE_HEADERS = (["STT", "Tên", "Loại Control", "Bắt buộc", "Độ dài tối đa", "Chỉnh sửa", "Mô tả"], ["Hành động của tác nhân", "Phản ứng của hệ thống"])
+def feature_tables(d):
+    return [[[c.text for c in r.cells] for r in t.rows] for t in d.tables if [c.text for c in t.rows[0].cells] in FEATURE_HEADERS]
+def generated_images(d):
+    return sum(1 for s in d.inline_shapes if "kounter_image" in str(d.part.related_parts[s._inline.graphic.graphicData.pic.blipFill.blip.embed].partname))
 rs_d = docx.Document(sys.argv[1])
 py_d = docx.Document(sys.argv[2])
-rs_tbls = [[[c.text for c in r.cells] for r in t.rows] for t in rs_d.tables]
-py_tbls = [[[c.text for c in r.cells] for r in t.rows] for t in py_d.tables]
+rs_tbls = feature_tables(rs_d)
+py_tbls = feature_tables(py_d)
 assert rs_tbls == py_tbls, f"Tables mismatch:\nRS: {rs_tbls}\nPY: {py_tbls}"
-assert len(rs_d.inline_shapes) == len(py_d.inline_shapes), f"Images: {len(rs_d.inline_shapes)} vs {len(py_d.inline_shapes)}"
-print("AUTO_GEN_DOCX_PARITY_OK", len(rs_tbls), len(rs_d.inline_shapes))
+assert generated_images(rs_d) == len(py_d.inline_shapes), f"Images: {generated_images(rs_d)} vs {len(py_d.inline_shapes)}"
+print("AUTO_GEN_DOCX_PARITY_OK", len(rs_tbls), generated_images(rs_d))
 "#;
     let check_out = Command::new(&py)
         .args([

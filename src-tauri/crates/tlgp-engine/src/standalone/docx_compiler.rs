@@ -1,13 +1,16 @@
-//! Native Rust TLGP 2 Word (`.docx`) Compiler (1:1 port of `cmd_compile` in `tlgp_standalone_engine.py`).
+//! Native Rust TLGP Word (`.docx`) compiler.
 //!
-//! Zero `python-docx` / `Pillow` dependency: builds a standards-compliant OOXML `.docx`
-//! archive directly using `flate2` + `crc32fast` + `image`, matching Viettel OA TLGP 2
-//! A4 margins, Times New Roman styles, multilevel heading numbering, centered DrawingML PNGs,
-//! 7-column UI tables, and 2-column interaction tables.
+//! Zero `python-docx` / `Pillow` dependency: fills the embedded team template
+//! (`assets/tlgp_template/`, unpacked from `CMS_OA_MTYCTD_ Quản lý nhân sự.docx`) — cover page,
+//! change log, TOC, signature page, sections 1–2, headers/footers and styles stay exactly as in
+//! the template — and writes the generated "1.4.1" feature block (Heading 3/4/5 with explicit
+//! numbers, full-width PNGs, 7-column UI tables and 2-column interaction tables) in the same
+//! paragraph/table formatting the template uses.
 
 use crate::gdocs_push::builder::{collect_dfs_components, parse_bool};
 use crate::gdocs_push::util::{format_prefixed_title, strip_leading_numbering, INTERACTION_HEADERS, UI_HEADERS};
 use anyhow::{anyhow, Result};
+use chrono::Datelike;
 use flate2::write::DeflateEncoder;
 use flate2::Compression;
 use once_cell::sync::Lazy;
@@ -21,9 +24,6 @@ pub const MAX_UNITS_WARN: usize = 20;
 
 static DIGITS_RE: Lazy<Regex> = Lazy::new(|| Regex::new(r"\d+").unwrap());
 
-// Exact column widths matching `tlgp_standalone_engine.py`: Inches * 1440 twips
-const UI_WIDTHS_TWIPS: [u32; 7] = [648, 1944, 1224, 936, 1080, 936, 2779];
-const INTER_WIDTHS_TWIPS: [u32; 2] = [3600, 5947];
 
 fn value_as_str(v: Option<&Value>) -> String {
     match v {
@@ -109,23 +109,20 @@ pub fn validate_spec(spec: &Value) -> (Vec<String>, Vec<String>) {
     (errors, warnings)
 }
 
-fn parse_section_prefix_starts(prefix: &str) -> [u32; 5] {
+/// `sectionPrefix` → number of the module heading (Heading 3) inside the template.
+/// `1.4` (default) → `1.4.1`; an explicit 3-part prefix such as `1.4.3` is used as-is.
+fn module_number_from_prefix(prefix: &str) -> String {
     let nums: Vec<u32> = DIGITS_RE
         .find_iter(prefix)
         .filter_map(|m| m.as_str().parse::<u32>().ok())
         .filter(|&n| n > 0)
         .collect();
-    let mut starts = [1, 4, 1, 1, 1];
-    if let Some(&n0) = nums.first() {
-        starts[0] = n0;
+    match nums.as_slice() {
+        [] => "1.4.1".to_string(),
+        [a] => format!("{a}.4.1"),
+        [a, b] => format!("{a}.{b}.1"),
+        [a, b, c, ..] => format!("{a}.{b}.{c}"),
     }
-    if let Some(&n1) = nums.get(1) {
-        starts[1] = n1;
-    }
-    if let Some(&n2) = nums.get(2) {
-        starts[2] = n2;
-    }
-    starts
 }
 
 fn xml_escape(s: &str) -> String {
@@ -145,23 +142,105 @@ fn xml_escape(s: &str) -> String {
     out
 }
 
-fn push_run_xml(out: &mut String, text: &str, size_pt: f64, bold: bool, italic: bool, hex_rgb: &str) {
-    let sz_half_pt = (size_pt * 2.0).round() as u32;
+// ---------------------------------------------------------------------------
+// Embedded TLGP template (`assets/tlgp_template/`).
+//
+// Unpacked from the team's reference file `CMS_OA_MTYCTD_ Quản lý nhân sự.docx`: cover page,
+// change log, TOC, signature page, sections 1–2, headers/footers, styles and numbering are kept
+// byte-for-byte. Only the sample feature block under "1.4 Chi tiết các chức năng yêu cầu" was
+// replaced by the `{{KOUNTER_TLGP_FEATURES}}` marker, plus these markers:
+//   `{{KOUNTER_COVER_TITLE}}` (was `<<TÊN CHỨC NĂNG>>`), `{{KOUNTER_YEAR}}` (cover year),
+//   `{{KOUNTER_TOC_MODULE}}` (static TOC line of the module heading).
+// The Google Docs round-trip `customXML` part and unused sample images were dropped, and
+// `w:updateFields` was added to `settings.xml` so Word refreshes the TOC page numbers on open.
+// ---------------------------------------------------------------------------
+
+macro_rules! tpl_part {
+    ($p:literal) => {
+        include_bytes!(concat!(env!("CARGO_MANIFEST_DIR"), "/assets/tlgp_template/", $p))
+    };
+}
+
+/// Template parts copied verbatim into every generated `.docx`.
+const TEMPLATE_STATIC_PARTS: &[(&str, &[u8])] = &[
+    ("[Content_Types].xml", tpl_part!("[Content_Types].xml")),
+    ("_rels/.rels", tpl_part!("_rels/.rels")),
+    ("word/fontTable.xml", tpl_part!("word/fontTable.xml")),
+    ("word/footer1.xml", tpl_part!("word/footer1.xml")),
+    ("word/footer2.xml", tpl_part!("word/footer2.xml")),
+    ("word/header1.xml", tpl_part!("word/header1.xml")),
+    ("word/header2.xml", tpl_part!("word/header2.xml")),
+    ("word/header3.xml", tpl_part!("word/header3.xml")),
+    ("word/numbering.xml", tpl_part!("word/numbering.xml")),
+    ("word/settings.xml", tpl_part!("word/settings.xml")),
+    ("word/styles.xml", tpl_part!("word/styles.xml")),
+    ("word/theme/theme1.xml", tpl_part!("word/theme/theme1.xml")),
+];
+const TEMPLATE_MEDIA_PARTS: &[(&str, &[u8])] = &[("word/media/image2.png", tpl_part!("word/media/image2.png"))];
+const TEMPLATE_DOCUMENT_XML: &str = include_str!(concat!(
+    env!("CARGO_MANIFEST_DIR"),
+    "/assets/tlgp_template/word/document.xml"
+));
+const TEMPLATE_DOCUMENT_RELS: &str = include_str!(concat!(
+    env!("CARGO_MANIFEST_DIR"),
+    "/assets/tlgp_template/word/_rels/document.xml.rels"
+));
+
+const MARKER_FEATURES: &str = "<w:p><w:r><w:t>{{KOUNTER_TLGP_FEATURES}}</w:t></w:r></w:p>";
+const MARKER_COVER_TITLE: &str = "{{KOUNTER_COVER_TITLE}}";
+const MARKER_YEAR: &str = "{{KOUNTER_YEAR}}";
+const MARKER_TOC_MODULE: &str = "{{KOUNTER_TOC_MODULE}}";
+/// Bookmark the template's static TOC line already links to (`w:hyperlink w:anchor`).
+const TOC_MODULE_ANCHOR: &str = "_heading=h.qrchv45p3dbo";
+
+// Exact column widths (twips) of the template tables (`tblW` = 9320).
+const UI_WIDTHS_TWIPS: [u32; 7] = [680, 1880, 1200, 960, 1080, 960, 2560];
+const INTER_WIDTHS_TWIPS: [u32; 2] = [3510, 5810];
+const TABLE_WIDTH_TWIPS: u32 = 9320;
+
+// Image box of the template: full text width (6.47") and at most 8.2" tall.
+const IMG_MAX_W_EMU: f64 = 5_914_080.0;
+const IMG_MAX_H_EMU: f64 = 7_498_080.0;
+
+/// Paragraph properties shared by every body line of the feature block in the template.
+const BODY_PPR: &str = r#"<w:pPr><w:tabs><w:tab w:val="left" w:leader="none" w:pos="792"/></w:tabs><w:spacing w:after="60" w:before="40" w:lineRule="auto"/><w:ind w:left="0"/><w:rPr/></w:pPr>"#;
+const TAB_792: &str = r#"<w:tabs><w:tab w:val="left" w:leader="none" w:pos="792"/></w:tabs>"#;
+const CELL_BORDERS: &str = r#"<w:tcBorders><w:top w:color="7f7f7f" w:space="0" w:sz="6" w:val="single"/><w:left w:color="7f7f7f" w:space="0" w:sz="6" w:val="single"/><w:bottom w:color="7f7f7f" w:space="0" w:sz="6" w:val="single"/><w:right w:color="7f7f7f" w:space="0" w:sz="6" w:val="single"/></w:tcBorders>"#;
+const CELL_MARGINS: &str = r#"<w:tcMar><w:top w:w="90.0" w:type="dxa"/><w:left w:w="110.0" w:type="dxa"/><w:bottom w:w="90.0" w:type="dxa"/><w:right w:w="110.0" w:type="dxa"/></w:tcMar>"#;
+
+/// Text runs exactly like the template: inherited font, `w:rtl=0`, optional bold/italic/grey/size.
+#[derive(Clone, Copy, Default)]
+struct RunFmt {
+    bold: bool,
+    italic: bool,
+    grey: bool,
+    /// Half-points (`w:sz`), `None` = inherit the paragraph style.
+    size: Option<u32>,
+}
+
+fn rpr_inner(f: RunFmt) -> String {
+    let mut out = String::new();
+    if f.bold {
+        out.push_str(r#"<w:b w:val="1"/><w:bCs w:val="1"/>"#);
+    }
+    if f.italic {
+        out.push_str(r#"<w:i w:val="1"/><w:iCs w:val="1"/>"#);
+    }
+    if f.grey {
+        out.push_str(r#"<w:color w:val="666666"/>"#);
+    }
+    if let Some(sz) = f.size {
+        out.push_str(&format!(r#"<w:sz w:val="{sz}"/><w:szCs w:val="{sz}"/>"#));
+    }
+    out
+}
+
+fn push_run_xml(out: &mut String, text: &str, f: RunFmt) {
     let clean = text.replace("\r\n", "\n").replace('\r', "\n");
     out.push_str("<w:r><w:rPr>");
-    out.push_str(r#"<w:rFonts w:ascii="Times New Roman" w:hAnsi="Times New Roman" w:cs="Times New Roman" w:eastAsia="Times New Roman"/>"#);
-    if bold {
-        out.push_str("<w:b/>");
-    }
-    if italic {
-        out.push_str("<w:i/>");
-    }
-    out.push_str(&format!(r#"<w:color w:val="{hex_rgb}"/>"#));
-    out.push_str(&format!(r#"<w:sz w:val="{sz_half_pt}"/><w:szCs w:val="{sz_half_pt}"/>"#));
-    out.push_str("</w:rPr>");
-
-    let lines: Vec<&str> = clean.split('\n').collect();
-    for (idx, line) in lines.iter().enumerate() {
+    out.push_str(&rpr_inner(f));
+    out.push_str(r#"<w:rtl w:val="0"/></w:rPr>"#);
+    for (idx, line) in clean.split('\n').enumerate() {
         if idx > 0 {
             out.push_str("<w:br/>");
         }
@@ -183,211 +262,383 @@ struct DocxBuilder {
     media: Vec<MediaEntry>,
     table_count: usize,
     next_drawing_id: u32,
+    next_bookmark_id: u32,
+    /// e.g. `1.4.1` — prefix of every Heading 4/5 number below the module heading.
+    module_number: String,
+    module_title: String,
+    section_idx: u32,
+    sub_idx: u32,
 }
 
 impl DocxBuilder {
-    fn new() -> Self {
+    fn new(section_prefix: &str) -> Self {
         Self {
             body_xml: String::with_capacity(32_768),
             media: Vec::new(),
             table_count: 0,
-            next_drawing_id: 1,
+            // Template ids stay below 100; keep generated ids clear of them.
+            next_drawing_id: 1000,
+            next_bookmark_id: 9000,
+            module_number: module_number_from_prefix(section_prefix),
+            module_title: String::new(),
+            section_idx: 0,
+            sub_idx: 0,
         }
     }
 
-    fn add_heading(&mut self, text: &str, level: u8, pt_size: f64) {
-        let lvl = level.clamp(1, 5);
-        let ilvl = lvl.saturating_sub(1);
-        let before_twips = if lvl <= 4 { 200 } else { 120 }; // 10pt or 6pt
-        let after_twips = 80; // 4pt
+    fn push_heading(&mut self, style: &str, spacing: &str, ind: &str, size: u32, text: &str, bookmark: Option<&str>) {
         self.body_xml.push_str("<w:p><w:pPr>");
-        self.body_xml.push_str(&format!(r#"<w:pStyle w:val="Heading{lvl}"/>"#));
-        self.body_xml.push_str("<w:keepNext/>");
+        self.body_xml.push_str(&format!(r#"<w:pStyle w:val="{style}"/>"#));
+        self.body_xml.push_str(TAB_792);
+        self.body_xml.push_str(spacing);
+        self.body_xml.push_str(ind);
         self.body_xml.push_str(&format!(
-            r#"<w:numPr><w:ilvl w:val="{ilvl}"/><w:numId w:val="99"/></w:numPr>"#
+            r#"<w:rPr><w:sz w:val="{size}"/><w:szCs w:val="{size}"/></w:rPr></w:pPr>"#
         ));
-        self.body_xml.push_str(&format!(
-            r#"<w:spacing w:before="{before_twips}" w:after="{after_twips}"/>"#
-        ));
-        self.body_xml.push_str("</w:pPr>");
-        let clean = strip_leading_numbering(text);
-        push_run_xml(&mut self.body_xml, &clean, pt_size, true, false, "000000");
+        if let Some(name) = bookmark {
+            let id = self.next_bookmark_id;
+            self.next_bookmark_id += 1;
+            self.body_xml.push_str(&format!(
+                r#"<w:bookmarkStart w:colFirst="0" w:colLast="0" w:name="{}" w:id="{id}"/><w:bookmarkEnd w:id="{id}"/>"#,
+                xml_escape(name)
+            ));
+        }
+        push_run_xml(&mut self.body_xml, text, RunFmt { size: Some(size), ..Default::default() });
         self.body_xml.push_str("</w:p>");
     }
 
+    /// Heading 3 `1.4.1 <Phân hệ>` (14pt+1, 12pt before / 6pt after).
+    fn add_module_heading(&mut self, title: &str) {
+        let clean = strip_leading_numbering(title);
+        self.module_title = clean.clone();
+        let text = format!("{} {}", self.module_number, clean);
+        self.push_heading(
+            "Heading3",
+            r#"<w:spacing w:after="120" w:before="240" w:lineRule="auto"/>"#,
+            r#"<w:ind w:left="0"/>"#,
+            30,
+            &text,
+            Some(TOC_MODULE_ANCHOR),
+        );
+    }
+
+    /// Heading 4 `1.4.1.N <Component/Màn hình …>`.
+    fn add_section_heading(&mut self, title: &str) {
+        self.section_idx += 1;
+        self.sub_idx = 0;
+        let text = format!("{}.{} {}", self.module_number, self.section_idx, strip_leading_numbering(title));
+        self.push_heading(
+            "Heading4",
+            r#"<w:spacing w:after="80" w:lineRule="auto"/>"#,
+            r#"<w:ind w:left="0"/>"#,
+            28,
+            &text,
+            None,
+        );
+    }
+
+    /// Heading 5 `1.4.1.N.k <label>:`.
+    fn add_sub_heading(&mut self, label: &str) {
+        self.sub_idx += 1;
+        let text = format!(
+            "{}.{}.{} {}:",
+            self.module_number,
+            self.section_idx,
+            self.sub_idx,
+            label.trim_end_matches(':')
+        );
+        self.push_heading(
+            "Heading5",
+            r#"<w:spacing w:after="80" w:before="160" w:lineRule="auto"/>"#,
+            r#"<w:ind w:left="0" w:firstLine="0"/>"#,
+            28,
+            &text,
+            None,
+        );
+    }
+
+    /// `**Vai trò nghiệp vụ:** value` line.
     fn add_labeled_para(&mut self, label_txt: &str, val_txt: &str) {
-        self.body_xml.push_str(r#"<w:p><w:pPr><w:spacing w:before="40" w:after="80"/></w:pPr>"#);
-        push_run_xml(&mut self.body_xml, label_txt, 12.0, true, false, "000000");
-        push_run_xml(&mut self.body_xml, val_txt, 12.0, false, false, "000000");
+        self.body_xml.push_str("<w:p>");
+        self.body_xml.push_str(BODY_PPR);
+        push_run_xml(&mut self.body_xml, label_txt.trim_end(), RunFmt { bold: true, ..Default::default() });
+        push_run_xml(&mut self.body_xml, &format!(" {}", val_txt.trim()), RunFmt::default());
         self.body_xml.push_str("</w:p>");
     }
 
-    fn add_plain_line(&mut self, txt: &str, size_pt: f64, italic: bool, hex_rgb: &str) {
-        self.body_xml.push_str(r#"<w:p><w:pPr><w:spacing w:before="20" w:after="60"/></w:pPr>"#);
-        push_run_xml(&mut self.body_xml, txt, size_pt, false, italic, hex_rgb);
+    /// Italic grey 11pt note line, e.g. `(Không có luồng sự kiện tương tác)`.
+    fn add_note_line(&mut self, txt: &str) {
+        let f = RunFmt { italic: true, grey: true, size: Some(22), ..Default::default() };
+        self.body_xml.push_str("<w:p><w:pPr>");
+        self.body_xml.push_str(TAB_792);
+        self.body_xml.push_str(r#"<w:spacing w:after="60" w:before="40" w:lineRule="auto"/><w:ind w:left="0"/><w:rPr>"#);
+        self.body_xml.push_str(&rpr_inner(f));
+        self.body_xml.push_str("</w:rPr></w:pPr>");
+        push_run_xml(&mut self.body_xml, txt, f);
         self.body_xml.push_str("</w:p>");
     }
 
-    fn add_centered_png(&mut self, img_path: &Path) -> Result<()> {
+    fn add_empty_para(&mut self) {
+        self.body_xml.push_str("<w:p>");
+        self.body_xml.push_str(BODY_PPR);
+        self.body_xml.push_str(r#"<w:r><w:rPr><w:rtl w:val="0"/></w:rPr></w:r></w:p>"#);
+    }
+
+    /// Left-aligned inline PNG at full text width (like the template), capped at 8.2" tall.
+    fn add_image(&mut self, img_path: &Path) -> Result<()> {
         let bytes = std::fs::read(img_path)?;
-        let (iw, ih) = read_png_dimensions(&bytes).or_else(|| {
-            image::open(img_path).ok().map(|im| (im.width(), im.height()))
-        }).unwrap_or((1200, 720));
-
-        let max_w_in = 6.5_f64;
-        let max_h_in = 8.2_f64;
-        let aspect = (ih as f64) / (iw.max(1) as f64);
-        let target_w_in = max_w_in.min(max_h_in / aspect.max(0.01));
-        let target_h_in = target_w_in * aspect;
-
-        let cx = (target_w_in * 914_400.0).round().max(1.0) as u64;
-        let cy = (target_h_in * 914_400.0).round().max(1.0) as u64;
+        let (iw, ih) = read_png_dimensions(&bytes)
+            .or_else(|| image::open(img_path).ok().map(|im| (im.width(), im.height())))
+            .unwrap_or((1200, 720));
+        let aspect = (ih.max(1) as f64) / (iw.max(1) as f64);
+        let mut w = IMG_MAX_W_EMU;
+        let mut h = w * aspect;
+        if h > IMG_MAX_H_EMU {
+            h = IMG_MAX_H_EMU;
+            w = h / aspect;
+        }
+        let cx = w.round().max(1.0) as u64;
+        let cy = h.round().max(1.0) as u64;
 
         let media_idx = self.media.len() + 1;
-        let rel_id = format!("rId{}", 10 + media_idx);
-        let zip_path = format!("word/media/image{media_idx}.png");
+        let rel_id = format!("rId{}", 1000 + media_idx);
+        let file_name = format!("kounter_image{media_idx}.png");
         let draw_id = self.next_drawing_id;
         self.next_drawing_id += 1;
-
         self.media.push(MediaEntry {
             rel_id: rel_id.clone(),
-            zip_path,
+            zip_path: format!("word/media/{file_name}"),
             bytes,
         });
 
-        self.body_xml.push_str(
-            r#"<w:p><w:pPr><w:jc w:val="center"/><w:spacing w:before="80" w:after="120"/></w:pPr><w:r><w:drawing>"#,
-        );
+        self.body_xml.push_str("<w:p>");
+        self.body_xml.push_str(BODY_PPR);
+        self.body_xml.push_str("<w:r><w:rPr/><w:drawing>");
         self.body_xml.push_str(&format!(
-            r#"<wp:inline distT="0" distB="0" distL="0" distR="0"><wp:extent cx="{cx}" cy="{cy}"/><wp:effectExtent l="0" t="0" r="0" b="0"/><wp:docPr id="{draw_id}" name="Picture {draw_id}"/><wp:cNvGraphicFramePr><a:graphicFrameLocks xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main" noChangeAspect="1"/></wp:cNvGraphicFramePr><a:graphic xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main"><a:graphicData uri="http://schemas.openxmlformats.org/drawingml/2006/picture"><pic:pic xmlns:pic="http://schemas.openxmlformats.org/drawingml/2006/picture"><pic:nvPicPr><pic:cNvPr id="{draw_id}" name="image{media_idx}.png"/><pic:cNvPicPr/></pic:nvPicPr><pic:blipFill><a:blip r:embed="{rel_id}"/><a:stretch><a:fillRect/></a:stretch></pic:blipFill><pic:spPr><a:xfrm><a:off x="0" y="0"/><a:ext cx="{cx}" cy="{cy}"/></a:xfrm><a:prstGeom prst="rect"><a:avLst/></a:prstGeom></pic:spPr></pic:pic></a:graphicData></a:graphic></wp:inline>"#
+            r#"<wp:inline distB="114300" distT="114300" distL="114300" distR="114300"><wp:extent cx="{cx}" cy="{cy}"/><wp:effectExtent b="0" l="0" r="0" t="0"/><wp:docPr id="{draw_id}" name="{file_name}"/><a:graphic><a:graphicData uri="http://schemas.openxmlformats.org/drawingml/2006/picture"><pic:pic><pic:nvPicPr><pic:cNvPr id="0" name="{file_name}"/><pic:cNvPicPr preferRelativeResize="0"/></pic:nvPicPr><pic:blipFill><a:blip r:embed="{rel_id}"/><a:srcRect b="0" l="0" r="0" t="0"/><a:stretch><a:fillRect/></a:stretch></pic:blipFill><pic:spPr><a:xfrm><a:off x="0" y="0"/><a:ext cx="{cx}" cy="{cy}"/></a:xfrm><a:prstGeom prst="rect"/><a:ln/></pic:spPr></pic:pic></a:graphicData></a:graphic></wp:inline>"#
         ));
         self.body_xml.push_str("</w:drawing></w:r></w:p>");
         Ok(())
     }
 
-    fn add_table(
-        &mut self,
-        headers: &[&str],
-        widths_twips: &[u32],
-        rows: &[Vec<String>],
-        center_data_cols: &[usize],
-    ) {
+    /// Bordered table exactly like the template (`Table2` = 7-column UI table, `Table3` = 2-column flow).
+    fn add_table(&mut self, style_id: &str, headers: &[&str], widths_twips: &[u32], rows: &[Vec<String>], center_data_cols: &[usize]) {
         self.table_count += 1;
-        let total_w: u32 = widths_twips.iter().sum();
         self.body_xml.push_str("<w:tbl><w:tblPr>");
-        self.body_xml.push_str(r#"<w:tblStyle w:val="TableGrid"/>"#);
-        self.body_xml.push_str(&format!(r#"<w:tblW w:w="{total_w}" w:type="dxa"/>"#));
-        self.body_xml.push_str(r#"<w:jc w:val="center"/>"#);
-        self.body_xml.push_str(
-            r#"<w:tblBorders><w:top w:val="single" w:sz="4" w:space="0" w:color="7F7F7F"/><w:left w:val="single" w:sz="4" w:space="0" w:color="7F7F7F"/><w:bottom w:val="single" w:sz="4" w:space="0" w:color="7F7F7F"/><w:right w:val="single" w:sz="4" w:space="0" w:color="7F7F7F"/><w:insideH w:val="single" w:sz="4" w:space="0" w:color="7F7F7F"/><w:insideV w:val="single" w:sz="4" w:space="0" w:color="7F7F7F"/></w:tblBorders>"#,
-        );
-        self.body_xml.push_str(r#"<w:tblLayout w:type="fixed"/>"#);
-        self.body_xml.push_str("</w:tblPr><w:tblGrid>");
+        self.body_xml.push_str(&format!(r#"<w:tblStyle w:val="{style_id}"/>"#));
+        self.body_xml.push_str(&format!(r#"<w:tblW w:w="{TABLE_WIDTH_TWIPS}.0" w:type="dxa"/><w:jc w:val="left"/>"#));
+        self.body_xml.push_str(r#"<w:tblBorders><w:top w:color="000000" w:space="0" w:sz="8" w:val="single"/><w:left w:color="000000" w:space="0" w:sz="8" w:val="single"/><w:bottom w:color="000000" w:space="0" w:sz="8" w:val="single"/><w:right w:color="000000" w:space="0" w:sz="8" w:val="single"/><w:insideH w:color="000000" w:space="0" w:sz="8" w:val="single"/><w:insideV w:color="000000" w:space="0" w:sz="8" w:val="single"/></w:tblBorders>"#);
+        self.body_xml.push_str(r#"<w:tblLayout w:type="fixed"/><w:tblLook w:val="0600"/></w:tblPr><w:tblGrid>"#);
         for &w in widths_twips {
             self.body_xml.push_str(&format!(r#"<w:gridCol w:w="{w}"/>"#));
         }
         self.body_xml.push_str("</w:tblGrid>");
 
-        // Header row
-        self.body_xml.push_str("<w:tr><w:trPr><w:tblHeader/></w:trPr>");
-        for (c, &hdr) in headers.iter().enumerate() {
-            let w = widths_twips.get(c).copied().unwrap_or(1000);
-            self.push_cell(hdr, w, true, true, Some("F2F2F2"));
+        self.body_xml.push_str(r#"<w:tr><w:trPr><w:cantSplit w:val="0"/><w:tblHeader w:val="0"/></w:trPr>"#);
+        for &hdr in headers {
+            self.push_cell(hdr, true, true, "f2f2f2");
         }
         self.body_xml.push_str("</w:tr>");
 
-        // Data rows
         for row in rows {
-            self.body_xml.push_str("<w:tr>");
+            self.body_xml.push_str(r#"<w:tr><w:trPr><w:cantSplit w:val="0"/><w:tblHeader w:val="0"/></w:trPr>"#);
             for (c, val) in row.iter().enumerate() {
-                let w = widths_twips.get(c).copied().unwrap_or(1000);
-                let center = center_data_cols.contains(&c);
-                self.push_cell(val, w, false, center, None);
+                self.push_cell(val, false, center_data_cols.contains(&c), "auto");
             }
             self.body_xml.push_str("</w:tr>");
         }
         self.body_xml.push_str("</w:tbl>");
     }
 
-    fn push_cell(&mut self, text: &str, width_twips: u32, bold: bool, center: bool, shade: Option<&str>) {
+    fn push_cell(&mut self, text: &str, bold: bool, center: bool, fill: &str) {
         self.body_xml.push_str("<w:tc><w:tcPr>");
-        self.body_xml.push_str(&format!(r#"<w:tcW w:w="{width_twips}" w:type="dxa"/>"#));
-        if let Some(fill) = shade {
-            self.body_xml.push_str(&format!(r#"<w:shd w:val="clear" w:color="auto" w:fill="{fill}"/>"#));
-        }
-        self.body_xml.push_str(r#"<w:vAlign w:val="center"/>"#);
-        self.body_xml.push_str("</w:tcPr><w:p><w:pPr>");
-        self.body_xml.push_str(r#"<w:spacing w:before="40" w:after="40"/>"#);
+        self.body_xml.push_str(CELL_BORDERS);
+        self.body_xml.push_str(&format!(r#"<w:shd w:fill="{fill}" w:val="clear"/>"#));
+        self.body_xml.push_str(CELL_MARGINS);
+        self.body_xml.push_str(r#"<w:vAlign w:val="top"/></w:tcPr><w:p><w:pPr><w:spacing w:after="40" w:before="40" w:line="240" w:lineRule="auto"/><w:ind w:left="0"/>"#);
         if center {
             self.body_xml.push_str(r#"<w:jc w:val="center"/>"#);
         }
-        self.body_xml.push_str("</w:pPr>");
-        push_run_xml(&mut self.body_xml, text, 11.0, bold, false, "000000");
+        let f = RunFmt { bold, ..Default::default() };
+        self.body_xml.push_str("<w:rPr>");
+        self.body_xml.push_str(&rpr_inner(f));
+        self.body_xml.push_str("</w:rPr></w:pPr>");
+        push_run_xml(&mut self.body_xml, text, f);
         self.body_xml.push_str("</w:p></w:tc>");
     }
 
-    fn render_section(
-        &mut self,
-        node: &Value,
-        title: &str,
-        spec_dir: &Path,
-        spec_raw: &Value,
-        nodes_map: &HashMap<String, Value>,
-        is_screen: bool,
-    ) {
-        self.add_heading(title, 4, 14.0);
-        self.add_heading("Thông tin chung về chức năng", 5, 13.0);
-        self.add_labeled_para("Vai trò nghiệp vụ: ", value_as_str(node.get("description")).trim());
+    fn add_ui_table(&mut self, rows: &[Vec<String>]) {
+        self.add_table("Table2", &UI_HEADERS, &UI_WIDTHS_TWIPS, rows, &[0]);
+    }
 
-        let change_summary = value_as_str(node.get("changeSummary")).trim().to_string();
-        if !change_summary.is_empty() {
-            self.add_labeled_para("Phạm vi nâng cấp: ", &change_summary);
-        }
-
-        let node_loc = value_as_str(node.get("screenLocation")).trim().to_string();
-        let explicit_loc = if !node_loc.is_empty() {
-            node_loc
-        } else if is_screen {
-            value_as_str(spec_raw.get("screenLocation")).trim().to_string()
+    fn add_interaction_block(&mut self, inters: &[Vec<String>]) {
+        self.add_sub_heading("Xử lý luồng sự kiện tương tác");
+        if inters.is_empty() {
+            self.add_note_line("(Không có luồng sự kiện tương tác)");
         } else {
-            String::new()
-        };
-        if !explicit_loc.is_empty() && explicit_loc != title {
-            self.add_labeled_para("Vị trí màn hình: ", &explicit_loc);
+            self.add_table("Table3", &INTERACTION_HEADERS, &INTER_WIDTHS_TWIPS, inters, &[]);
+            self.add_empty_para();
+        }
+    }
+
+    /// One Heading 4 block: info → screen image + UI table → interaction table.
+    #[allow(clippy::too_many_arguments)]
+    fn render_block(
+        &mut self,
+        title: &str,
+        description: &str,
+        change_summary: &str,
+        location: &str,
+        image_paths: &[PathBuf],
+        ui_rows: Option<&[Vec<String>]>,
+        inters: &[Vec<String>],
+    ) {
+        self.add_section_heading(title);
+        self.add_sub_heading("Thông tin chung về chức năng");
+        self.add_labeled_para("Vai trò nghiệp vụ:", description);
+        if !change_summary.trim().is_empty() {
+            self.add_labeled_para("Phạm vi nâng cấp:", change_summary);
+        }
+        if !location.trim().is_empty() {
+            self.add_labeled_para("Vị trí màn hình:", location);
         }
 
-        self.add_heading("Mô tả các thành phần trên màn hình", 5, 13.0);
+        self.add_sub_heading("Mô tả các thành phần trên màn hình");
         let mut inserted_img = false;
-        if let Some(imgs) = node.get("annotatedImages").and_then(Value::as_array) {
-            for rel_img in imgs {
-                let rel_s = value_as_str(Some(rel_img)).trim().to_string();
-                if rel_s.is_empty() {
-                    continue;
-                }
-                let p = Path::new(&rel_s);
-                let img_abs = if p.is_absolute() {
-                    p.to_path_buf()
-                } else {
-                    spec_dir.join(p)
-                };
-                if img_abs.is_file() && self.add_centered_png(&img_abs).is_ok() {
-                    inserted_img = true;
-                }
+        for p in image_paths {
+            if p.is_file() && self.add_image(p).is_ok() {
+                inserted_img = true;
             }
         }
         if !inserted_img {
-            self.add_plain_line(
-                "[Placeholder: Input ảnh minh họa màn hình tại đây]",
-                11.0,
-                true,
-                "666666",
-            );
+            self.add_note_line("[Placeholder: Input ảnh minh họa màn hình tại đây]");
         }
+        if let Some(rows) = ui_rows {
+            self.add_empty_para();
+            self.add_ui_table(rows);
+            self.add_empty_para();
+        }
+        self.add_interaction_block(inters);
+    }
 
-        if let Some(child_ids) = node.get("childrenIds").and_then(Value::as_array) {
-            if !child_ids.is_empty() {
-                let mut rows: Vec<Vec<String>> = Vec::with_capacity(child_ids.len());
-                for (r_idx, cid_v) in child_ids.iter().enumerate() {
+    fn build_docx_bytes(&self) -> Result<Vec<u8>> {
+        let doc = TEMPLATE_DOCUMENT_XML;
+        if !doc.contains(MARKER_FEATURES) {
+            return Err(anyhow!("Mẫu TLGP nhúng sẵn bị hỏng: thiếu vị trí chèn mục 1.4.1."));
+        }
+        let cover_title = if self.module_title.trim().is_empty() {
+            "&lt;&lt;TÊN CHỨC NĂNG&gt;&gt;".to_string()
+        } else {
+            xml_escape(&self.module_title.to_uppercase())
+        };
+        let toc_line = xml_escape(&format!("{} {}", self.module_number, self.module_title).trim().to_string());
+        let year = chrono::Local::now().year().to_string();
+        let document_xml = doc
+            .replacen(MARKER_FEATURES, &self.body_xml, 1)
+            .replacen(MARKER_COVER_TITLE, &cover_title, 1)
+            .replacen(MARKER_YEAR, &year, 1)
+            .replacen(MARKER_TOC_MODULE, &toc_line, 1);
+
+        let mut media_rels = String::new();
+        for m in &self.media {
+            let target = m.zip_path.strip_prefix("word/").unwrap_or(&m.zip_path);
+            media_rels.push_str(&format!(
+                r#"<Relationship Id="{}" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/image" Target="{}"/>"#,
+                m.rel_id, target
+            ));
+        }
+        let doc_rels = TEMPLATE_DOCUMENT_RELS.replacen("</Relationships>", &format!("{media_rels}</Relationships>"), 1);
+
+        let mut zip = MiniZipWriter::new();
+        for (name, bytes) in TEMPLATE_STATIC_PARTS {
+            zip.add_deflated(name, bytes)?;
+        }
+        zip.add_deflated("word/_rels/document.xml.rels", doc_rels.as_bytes())?;
+        zip.add_deflated("word/document.xml", document_xml.as_bytes())?;
+        for (name, bytes) in TEMPLATE_MEDIA_PARTS {
+            zip.add_stored(name, bytes);
+        }
+        for m in &self.media {
+            // PNG is already zlib-compressed; storing avoids wasted CPU and keeps files valid.
+            zip.add_stored(&m.zip_path, &m.bytes);
+        }
+        Ok(zip.finish())
+    }
+}
+
+fn yes_no(v: bool) -> String {
+    if v { "Có".to_string() } else { "Không".to_string() }
+}
+
+fn max_length_cell(v: Option<&Value>) -> String {
+    match v {
+        None | Some(Value::Null) => String::new(),
+        other => value_as_str(other),
+    }
+}
+
+fn interaction_rows(v: Option<&Value>) -> Vec<Vec<String>> {
+    v.and_then(Value::as_array)
+        .map(|arr| {
+            arr.iter()
+                .filter(|it| it.is_object())
+                .filter_map(|it| {
+                    let a = value_as_str(it.get("action"));
+                    let r = value_as_str(it.get("reaction"));
+                    if a.trim().is_empty() && r.trim().is_empty() {
+                        None
+                    } else {
+                        Some(vec![a, r])
+                    }
+                })
+                .collect()
+        })
+        .unwrap_or_default()
+}
+
+fn image_paths(v: Option<&Value>, base_dir: &Path) -> Vec<PathBuf> {
+    v.and_then(Value::as_array)
+        .map(|arr| {
+            arr.iter()
+                .map(|rel| value_as_str(Some(rel)).trim().to_string())
+                .filter(|s| !s.is_empty())
+                .map(|s| {
+                    let p = Path::new(&s);
+                    if p.is_absolute() { p.to_path_buf() } else { base_dir.join(p) }
+                })
+                .collect()
+        })
+        .unwrap_or_default()
+}
+
+fn render_spec_section(
+    doc: &mut DocxBuilder,
+    node: &Value,
+    title: &str,
+    spec_dir: &Path,
+    spec_raw: &Value,
+    nodes_map: &HashMap<String, Value>,
+    is_screen: bool,
+) {
+    let node_loc = value_as_str(node.get("screenLocation")).trim().to_string();
+    let explicit_loc = if !node_loc.is_empty() {
+        node_loc
+    } else if is_screen {
+        value_as_str(spec_raw.get("screenLocation")).trim().to_string()
+    } else {
+        String::new()
+    };
+    let location = if explicit_loc == title { String::new() } else { explicit_loc };
+
+    let ui_rows: Option<Vec<Vec<String>>> = node
+        .get("childrenIds")
+        .and_then(Value::as_array)
+        .filter(|ids| !ids.is_empty())
+        .map(|child_ids| {
+            child_ids
+                .iter()
+                .enumerate()
+                .map(|(r_idx, cid_v)| {
                     let cid = value_as_str(Some(cid_v));
                     let ch = nodes_map.get(&cid);
                     let has_kids = ch
@@ -404,155 +655,28 @@ impl DocxBuilder {
                         let s = value_as_str(ch.and_then(|c| c.get("label")));
                         if s.is_empty() { format!("Node {cid}") } else { s }
                     };
-                    let ml = match ch.and_then(|c| c.get("maxLength")) {
-                        None | Some(Value::Null) => String::new(),
-                        other => value_as_str(other),
-                    };
-                    rows.push(vec![
+                    vec![
                         (r_idx + 1).to_string(),
                         lbl,
                         ct,
-                        if parse_bool(ch.and_then(|c| c.get("required"))) {
-                            "Có".to_string()
-                        } else {
-                            "Không".to_string()
-                        },
-                        ml,
-                        if parse_bool(ch.and_then(|c| c.get("editable"))) {
-                            "Có".to_string()
-                        } else {
-                            "Không".to_string()
-                        },
+                        yes_no(parse_bool(ch.and_then(|c| c.get("required")))),
+                        max_length_cell(ch.and_then(|c| c.get("maxLength"))),
+                        yes_no(parse_bool(ch.and_then(|c| c.get("editable")))),
                         value_as_str(ch.and_then(|c| c.get("description"))),
-                    ]);
-                }
-                self.add_table(&UI_HEADERS, &UI_WIDTHS_TWIPS, &rows, &[0, 3, 4, 5]);
-            }
-        }
+                    ]
+                })
+                .collect()
+        });
 
-        self.add_heading("Xử lý luồng sự kiện tương tác", 5, 13.0);
-        let inters: Vec<Vec<String>> = node
-            .get("interactions")
-            .and_then(Value::as_array)
-            .map(|arr| {
-                arr.iter()
-                    .filter_map(|it| {
-                        if !it.is_object() {
-                            return None;
-                        }
-                        let a = value_as_str(it.get("action"));
-                        let r = value_as_str(it.get("reaction"));
-                        if a.trim().is_empty() && r.trim().is_empty() {
-                            None
-                        } else {
-                            Some(vec![a, r])
-                        }
-                    })
-                    .collect()
-            })
-            .unwrap_or_default();
-
-        if !inters.is_empty() {
-            self.add_table(&INTERACTION_HEADERS, &INTER_WIDTHS_TWIPS, &inters, &[]);
-        } else {
-            self.add_plain_line("(Không có luồng sự kiện tương tác)", 11.0, true, "666666");
-        }
-    }
-
-    fn build_docx_bytes(&self, starts: [u32; 5]) -> Result<Vec<u8>> {
-        let content_types = r#"<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
-<Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types">
-  <Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/>
-  <Default Extension="xml" ContentType="application/xml"/>
-  <Default Extension="png" ContentType="image/png"/>
-  <Override PartName="/word/document.xml" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.document.main+xml"/>
-  <Override PartName="/word/styles.xml" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.styles+xml"/>
-  <Override PartName="/word/numbering.xml" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.numbering+xml"/>
-</Types>"#;
-
-        let root_rels = r#"<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
-<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">
-  <Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/officeDocument" Target="word/document.xml"/>
-</Relationships>"#;
-
-        let mut doc_rels = String::from(
-            r#"<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
-<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">
-  <Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/styles" Target="styles.xml"/>
-  <Relationship Id="rId2" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/numbering" Target="numbering.xml"/>
-"#,
-        );
-        for m in &self.media {
-            let target = m.zip_path.strip_prefix("word/").unwrap_or(&m.zip_path);
-            doc_rels.push_str(&format!(
-                "  <Relationship Id=\"{}\" Type=\"http://schemas.openxmlformats.org/officeDocument/2006/relationships/image\" Target=\"{}\"/>\n",
-                m.rel_id, target
-            ));
-        }
-        doc_rels.push_str("</Relationships>");
-
-        let styles_xml = r#"<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
-<w:styles xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main">
-  <w:docDefaults>
-    <w:rPrDefault><w:rPr>
-      <w:rFonts w:ascii="Times New Roman" w:hAnsi="Times New Roman" w:cs="Times New Roman" w:eastAsia="Times New Roman"/>
-      <w:color w:val="000000"/>
-      <w:sz w:val="24"/><w:szCs w:val="24"/>
-    </w:rPr></w:rPrDefault>
-  </w:docDefaults>
-  <w:style w:type="paragraph" w:default="1" w:styleId="Normal">
-    <w:name w:val="Normal"/>
-    <w:rPr>
-      <w:rFonts w:ascii="Times New Roman" w:hAnsi="Times New Roman" w:cs="Times New Roman" w:eastAsia="Times New Roman"/>
-      <w:color w:val="000000"/>
-      <w:sz w:val="24"/><w:szCs w:val="24"/>
-    </w:rPr>
-  </w:style>
-  <w:style w:type="paragraph" w:styleId="Heading1"><w:name w:val="heading 1"/><w:basedOn w:val="Normal"/><w:pPr><w:outlineLvl w:val="0"/></w:pPr><w:rPr><w:b/><w:sz w:val="34"/><w:szCs w:val="34"/></w:rPr></w:style>
-  <w:style w:type="paragraph" w:styleId="Heading2"><w:name w:val="heading 2"/><w:basedOn w:val="Normal"/><w:pPr><w:outlineLvl w:val="1"/></w:pPr><w:rPr><w:b/><w:sz w:val="32"/><w:szCs w:val="32"/></w:rPr></w:style>
-  <w:style w:type="paragraph" w:styleId="Heading3"><w:name w:val="heading 3"/><w:basedOn w:val="Normal"/><w:pPr><w:outlineLvl w:val="2"/></w:pPr><w:rPr><w:b/><w:sz w:val="30"/><w:szCs w:val="30"/></w:rPr></w:style>
-  <w:style w:type="paragraph" w:styleId="Heading4"><w:name w:val="heading 4"/><w:basedOn w:val="Normal"/><w:pPr><w:outlineLvl w:val="3"/></w:pPr><w:rPr><w:b/><w:sz w:val="28"/><w:szCs w:val="28"/></w:rPr></w:style>
-  <w:style w:type="paragraph" w:styleId="Heading5"><w:name w:val="heading 5"/><w:basedOn w:val="Normal"/><w:pPr><w:outlineLvl w:val="4"/></w:pPr><w:rPr><w:b/><w:sz w:val="26"/><w:szCs w:val="26"/></w:rPr></w:style>
-  <w:style w:type="table" w:styleId="TableGrid"><w:name w:val="Table Grid"/></w:style>
-</w:styles>"#;
-
-        let numbering_xml = format!(
-            r#"<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
-<w:numbering xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main">
-  <w:abstractNum w:abstractNumId="99">
-    <w:multiLevelType w:val="multilevel"/>
-    <w:lvl w:ilvl="0"><w:start w:val="{}"/><w:numFmt w:val="decimal"/><w:lvlText w:val="%1"/><w:lvlJc w:val="left"/><w:pPr><w:ind w:left="432" w:hanging="432"/></w:pPr></w:lvl>
-    <w:lvl w:ilvl="1"><w:start w:val="{}"/><w:numFmt w:val="decimal"/><w:lvlText w:val="%1.%2"/><w:lvlJc w:val="left"/><w:pPr><w:ind w:left="576" w:hanging="576"/></w:pPr></w:lvl>
-    <w:lvl w:ilvl="2"><w:start w:val="{}"/><w:numFmt w:val="decimal"/><w:lvlText w:val="%1.%2.%3"/><w:lvlJc w:val="left"/><w:pPr><w:ind w:left="720" w:hanging="720"/></w:pPr></w:lvl>
-    <w:lvl w:ilvl="3"><w:start w:val="1"/><w:numFmt w:val="decimal"/><w:lvlText w:val="%1.%2.%3.%4"/><w:lvlJc w:val="left"/><w:pPr><w:ind w:left="864" w:hanging="864"/></w:pPr></w:lvl>
-    <w:lvl w:ilvl="4"><w:start w:val="1"/><w:numFmt w:val="decimal"/><w:lvlText w:val="%1.%2.%3.%4.%5"/><w:lvlJc w:val="left"/><w:pPr><w:ind w:left="0" w:firstLine="0"/></w:pPr></w:lvl>
-  </w:abstractNum>
-  <w:num w:numId="99"><w:abstractNumId w:val="99"/></w:num>
-</w:numbering>"#,
-            starts[0], starts[1], starts[2]
-        );
-
-        let document_xml = format!(
-            r#"<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
-<w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships" xmlns:wp="http://schemas.openxmlformats.org/drawingml/2006/wordprocessingDrawing" xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main" xmlns:pic="http://schemas.openxmlformats.org/drawingml/2006/picture">
-<w:body>{}<w:sectPr><w:pgSz w:w="11909" w:h="16834"/><w:pgMar w:top="1152" w:right="1181" w:bottom="1152" w:left="1181" w:header="720" w:footer="720" w:gutter="0"/></w:sectPr></w:body>
-</w:document>"#,
-            self.body_xml
-        );
-
-        let mut zip = MiniZipWriter::new();
-        zip.add_deflated("[Content_Types].xml", content_types.as_bytes())?;
-        zip.add_deflated("_rels/.rels", root_rels.as_bytes())?;
-        zip.add_deflated("word/_rels/document.xml.rels", doc_rels.as_bytes())?;
-        zip.add_deflated("word/styles.xml", styles_xml.as_bytes())?;
-        zip.add_deflated("word/numbering.xml", numbering_xml.as_bytes())?;
-        zip.add_deflated("word/document.xml", document_xml.as_bytes())?;
-        for m in &self.media {
-            // PNG is already zlib-compressed; storing avoids wasted CPU and keeps files valid.
-            zip.add_stored(&m.zip_path, &m.bytes);
-        }
-        Ok(zip.finish())
-    }
+    doc.render_block(
+        title,
+        value_as_str(node.get("description")).trim(),
+        value_as_str(node.get("changeSummary")).trim(),
+        &location,
+        &image_paths(node.get("annotatedImages"), spec_dir),
+        ui_rows.as_deref(),
+        &interaction_rows(node.get("interactions")),
+    );
 }
 
 fn read_png_dimensions(bytes: &[u8]) -> Option<(u32, u32)> {
@@ -670,7 +794,7 @@ impl MiniZipWriter {
     }
 }
 
-/// Compile 1+ `spec.json` files into a Viettel OA TLGP 2 `.docx` file natively in Rust.
+/// Compile 1+ `spec.json` files into the team TLGP template (`.docx`) natively in Rust.
 pub fn compile_specs_to_docx(out_path: &Path, spec_files: &[PathBuf]) -> Result<Value> {
     if spec_files.is_empty() {
         return Ok(json!({
@@ -708,39 +832,34 @@ pub fn compile_specs_to_docx(out_path: &Path, spec_files: &[PathBuf]) -> Result<
         }));
     }
 
-    let first_spec = &loaded[0].1;
-    let prefix = {
-        let p = value_as_str(first_spec.get("sectionPrefix"));
-        if p.trim().is_empty() { "1.4".to_string() } else { p }
+    let Some((_, first_spec)) = loaded.first() else {
+        return Ok(json!({ "valid": false, "errors": ["Không có spec.json nào để biên dịch .docx."], "warnings": [] }));
     };
-    let starts = parse_section_prefix_starts(&prefix);
-
-    let mut doc = DocxBuilder::new();
-    let sec_title = value_as_str(first_spec.get("sectionTitle")).trim().to_string();
-    let mod_title = value_as_str(first_spec.get("moduleTitle")).trim().to_string();
-    if !sec_title.is_empty() {
-        doc.add_heading(&sec_title, 2, 16.0);
-    }
-    if !mod_title.is_empty() {
-        doc.add_heading(&mod_title, 3, 15.0);
-    }
+    let prefix = value_as_str(first_spec.get("sectionPrefix"));
+    let mut doc = DocxBuilder::new(&prefix);
+    // "1.4 Chi tiết các chức năng yêu cầu" (Heading 2) already lives in the template.
+    let mod_title = {
+        let t = value_as_str(first_spec.get("moduleTitle")).trim().to_string();
+        if t.is_empty() { "Phân hệ".to_string() } else { t }
+    };
+    doc.add_module_heading(&mod_title);
 
     for (spec_dir, spec_raw) in &loaded {
         let (sub_components, screen_node, nodes_map) = collect_dfs_components(spec_raw);
         for comp in sub_components {
             let title = format_prefixed_title(&value_as_str(comp.get("label")), "Component");
-            doc.render_section(&comp, &title, spec_dir, spec_raw, &nodes_map, false);
+            render_spec_section(&mut doc, &comp, &title, spec_dir, spec_raw, &nodes_map, false);
         }
         if let Some(screen) = screen_node {
             let title = format_prefixed_title(&value_as_str(screen.get("label")), "Màn hình");
-            doc.render_section(&screen, &title, spec_dir, spec_raw, &nodes_map, true);
+            render_spec_section(&mut doc, &screen, &title, spec_dir, spec_raw, &nodes_map, true);
         }
     }
 
     if let Some(parent) = out_path.parent() {
         std::fs::create_dir_all(parent)?;
     }
-    let bytes = doc.build_docx_bytes(starts)?;
+    let bytes = doc.build_docx_bytes()?;
     std::fs::write(out_path, bytes)?;
     let abs_out = out_path.canonicalize().unwrap_or_else(|_| out_path.to_path_buf());
 
@@ -754,8 +873,7 @@ pub fn compile_specs_to_docx(out_path: &Path, spec_files: &[PathBuf]) -> Result<
     }))
 }
 
-/// Compile `auto_gen` `processed_sections` directly into a Viettel OA TLGP 2 `.docx`
-/// (1:1 match with `tlgp_auto_generate.py::_compile_docx`).
+/// Compile `auto_gen` `processed_sections` directly into the team TLGP template (`.docx`).
 pub fn compile_processed_sections_to_docx(
     module_title: &str,
     sections: &[Value],
@@ -763,92 +881,46 @@ pub fn compile_processed_sections_to_docx(
     docx_path: &Path,
     section_prefix: &str,
 ) -> Result<()> {
-    let starts = parse_section_prefix_starts(if section_prefix.trim().is_empty() {
-        "1.4"
-    } else {
-        section_prefix
-    });
-
-    let mut doc = DocxBuilder::new();
-    doc.add_heading(module_title, 3, 15.0);
+    let mut doc = DocxBuilder::new(section_prefix);
+    doc.add_module_heading(module_title);
 
     for sec in sections {
-        let title = value_as_str(sec.get("title"));
-        let desc = value_as_str(sec.get("description"));
-        let change_summary = value_as_str(sec.get("changeSummary"));
-
-        doc.add_heading(&title, 4, 14.0);
-        doc.add_heading("Thông tin chung về chức năng", 5, 13.0);
-        doc.add_labeled_para("Vai trò nghiệp vụ: ", &desc);
-        if !change_summary.is_empty() {
-            doc.add_labeled_para("Phạm vi nâng cấp: ", &change_summary);
-        }
-
-        doc.add_heading("Mô tả các thành phần trên màn hình", 5, 13.0);
-        if let Some(imgs) = sec.get("annotatedImages").and_then(Value::as_array) {
-            for rel_v in imgs {
-                let rel_s = value_as_str(Some(rel_v));
-                if rel_s.is_empty() {
-                    continue;
-                }
-                let img_abs = out_dir.join(&rel_s);
-                if img_abs.is_file() {
-                    let _ = doc.add_centered_png(&img_abs);
-                }
-            }
-        }
-
         let items = sec
             .get("items")
             .and_then(Value::as_array)
             .cloned()
             .unwrap_or_default();
-        let mut rows: Vec<Vec<String>> = Vec::with_capacity(items.len());
-        for (r_idx, it) in items.iter().enumerate() {
-            let ml = match it.get("maxLength") {
-                None | Some(Value::Null) => String::new(),
-                other => value_as_str(other),
-            };
-            rows.push(vec![
-                (r_idx + 1).to_string(),
-                value_as_str(it.get("label")),
-                value_as_str(it.get("controlType")),
-                if it.get("required").and_then(Value::as_bool).unwrap_or(false) {
-                    "Có".to_string()
-                } else {
-                    "Không".to_string()
-                },
-                ml,
-                if it.get("editable").and_then(Value::as_bool).unwrap_or(false) {
-                    "Có".to_string()
-                } else {
-                    "Không".to_string()
-                },
-                value_as_str(it.get("description")),
-            ]);
-        }
-        doc.add_table(&UI_HEADERS, &UI_WIDTHS_TWIPS, &rows, &[0, 3, 4, 5]);
-
-        doc.add_heading("Xử lý luồng sự kiện tương tác", 5, 13.0);
-        let inters: Vec<Vec<String>> = sec
-            .get("interactions")
-            .and_then(Value::as_array)
-            .map(|arr| {
-                arr.iter()
-                    .filter(|it| it.is_object())
-                    .map(|it| vec![value_as_str(it.get("action")), value_as_str(it.get("reaction"))])
-                    .collect()
+        let rows: Vec<Vec<String>> = items
+            .iter()
+            .enumerate()
+            .map(|(r_idx, it)| {
+                vec![
+                    (r_idx + 1).to_string(),
+                    value_as_str(it.get("label")),
+                    value_as_str(it.get("controlType")),
+                    yes_no(it.get("required").and_then(Value::as_bool).unwrap_or(false)),
+                    max_length_cell(it.get("maxLength")),
+                    yes_no(it.get("editable").and_then(Value::as_bool).unwrap_or(false)),
+                    value_as_str(it.get("description")),
+                ]
             })
-            .unwrap_or_default();
-        if !inters.is_empty() {
-            doc.add_table(&INTERACTION_HEADERS, &INTER_WIDTHS_TWIPS, &inters, &[]);
-        }
+            .collect();
+
+        doc.render_block(
+            &value_as_str(sec.get("title")),
+            &value_as_str(sec.get("description")),
+            &value_as_str(sec.get("changeSummary")),
+            "",
+            &image_paths(sec.get("annotatedImages"), out_dir),
+            Some(&rows),
+            &interaction_rows(sec.get("interactions")),
+        );
     }
 
     if let Some(parent) = docx_path.parent() {
         std::fs::create_dir_all(parent)?;
     }
-    let bytes = doc.build_docx_bytes(starts)?;
+    let bytes = doc.build_docx_bytes()?;
     std::fs::write(docx_path, bytes)?;
     Ok(())
 }

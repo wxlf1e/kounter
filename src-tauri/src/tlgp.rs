@@ -934,20 +934,6 @@ pub fn build_tlgp_prompt(tasks_dir: &Path, task: &Value, options: &Value) -> Res
         }
     };
     let prev_doc_ref = js::or_str(opt("prevDocRef"), "").trim().to_string();
-    let target_doc_url = js::or_str(opt("targetDocUrl"), "").trim().to_string();
-    let (target_doc_id, url_tab_id) = crate::tlgp_gdocs::extract_google_doc_target(&target_doc_url);
-    let target_tab_id = {
-        let explicit = crate::tlgp_gdocs::normalize_google_doc_tab_id(&js::or_str(opt("targetTabId"), ""));
-        if explicit.is_empty() { url_tab_id } else { explicit }
-    };
-    let gdocs_insert_mode = match js::or_str(opt("gdocsInsertMode"), "upsert_module").trim() {
-        "replace_section" => "replace_section",
-        "append_section" => "append_section",
-        "append" => "append",
-        _ => "upsert_module",
-    };
-    let number_headings = opt("numberHeadings") == Some(&Value::Bool(true));
-    let gdocs_create_backup = opt("gdocsCreateBackup") == Some(&Value::Bool(true));
     let tlgp_mode = match js::or_str(opt("tlgpMode"), "full").trim() {
         "upgrade" => "upgrade",
         _ => "full",
@@ -1046,7 +1032,7 @@ pub fn build_tlgp_prompt(tasks_dir: &Path, task: &Value, options: &Value) -> Res
     };
     let skill_path = skill_path_to_use();
     let skill_ref_line = match &skill_path {
-        Some(sp) => format!("1. Tham khao quy chuan noi dung / git branch / Google Docs tai `{sp}` (neu co MCP `tlgp-tools` thi co the tham khao them `tlgp://spec/writing-guide`; LUU Y: KHONG xuat phan API / bang 6 cot API vao output TLGP)."),
+        Some(sp) => format!("1. Tham khao quy chuan noi dung / git branch / mau TLGP tai `{sp}` (neu co MCP `tlgp-tools` thi co the tham khao them `tlgp://spec/writing-guide`; LUU Y: KHONG xuat phan API / bang 6 cot API vao output TLGP)."),
         None => "1. Tuan thu dung quy chuan TLGP Viettel OA duoc liet ke duoi day (Bottom-Up, toi da hoa <= 20 don vi/component, Times New Roman, bang 7 cot / bang 2 cot tuong tac — KHONG xuat phan API).".to_string(),
     };
     let task_title = js::tpl(task.get("title"));
@@ -1165,7 +1151,7 @@ pub fn build_tlgp_prompt(tasks_dir: &Path, task: &Value, options: &Value) -> Res
         },
         numbering_rule_line,
         "   - OUTPUT THEO FORMAT TLGP CHUAN (`skill_tlgp`):".into(),
-        "     * Tieu de Heading 2 / Heading 3 / Heading 4 / Heading 5 KHONG danh so cung trong text de file Google Docs / Word goc tu dong danh so (Times New Roman Bold Black #000000). Trinh bay theo thu tu Bottom-Up (Component con -> Khoi cha -> Man hinh tong o cuoi cung).".into(),
+        "     * Tieu de Heading 2 / Heading 3 / Heading 4 / Heading 5 KHONG danh so cung trong text — engine Kounter tu danh so 1.4.1.x dung mau TLGP (file .docx da co san bia, muc luc, trang ky). Trinh bay theo thu tu Bottom-Up (Component con -> Khoi cha -> Man hinh tong o cuoi cung).".into(),
         "     * QUY TAC TOI DA HOA DON VI <= 20 / COMPONENT: chia chi tiet nhat co the de dat so luong don vi cao nhat nhung KHONG vuot qua 20 don vi/component. `Divider` (duong ke phan tach) uu tien thap nhat (them neu tong <= 20, bo qua neu vuot 20). Neu component nhieu field (> 20) thi gop Label + Input thanh 1 `TextField` hoac tach Component con.".into(),
         "     * Phan 1 (`Thông tin chung về chức năng`): dung 1 dong **Vai trò nghiệp vụ:** (`description`), khong chen bang 2x2 va khong bat buoc dong Vi tri man hinh.".into(),
         "     * Phan 2 (`Mô tả các thành phần trên màn hình`): anh da danh so STT, bang 7 cot `STT | Tên | Loại Control | Bắt buộc | Độ dài tối đa | Chỉnh sửa | Mô tả` (DIEN DAY DU `Có`/`Không` cho MOI dong; Loai Control chuan: Text, TextField, Button, Checkbox, Tabbar, Select, Datepicker, Switch, Radio, Table, Icon, Image, Divider, Card, Component).".into(),
@@ -1223,14 +1209,6 @@ pub fn build_tlgp_prompt(tasks_dir: &Path, task: &Value, options: &Value) -> Res
         } else {
             format!("- Tieu de Phan he (Heading 3, khong danh so): {module_title}")
         },
-        if target_doc_url.is_empty() {
-            String::new()
-        } else {
-            format!(
-                "- File Google Docs dich den: {target_doc_url} (DOC_ID={}, muc can chen: {section_prefix})",
-                if target_doc_id.is_empty() { "trich xuat tu URL" } else { target_doc_id.as_str() }
-            )
-        },
         format!("- Thu muc scaffold Annotator: {export_dir}"),
         if docx_out_path.is_empty() { String::new() } else { format!("- File .docx dich den: {docx_out_path}") },
     ]);
@@ -1264,10 +1242,7 @@ pub fn build_tlgp_prompt(tasks_dir: &Path, task: &Value, options: &Value) -> Res
                 format!("- {step_inspect}")
             },
             "- Phan tich nhánh git (`git merge-base master <branch>`, `git diff`), HTML/TS/`src/assets/i18n/vi.json`, TLNV, API.".into(),
-            format!(
-                "- Trinh bay Plan chi tiet: cau truc Heading (H2 -> H3 -> H4 -> 3 muc H5 khong danh so), danh sach control theo bang <= 20 dong (canh bao neu component nao > 20 item can tach tren Annotator), noi dung Vai tro nghiep vu / Luong tuong tac (KHONG gom phan API), va ke hoach xuat `.docx`{}",
-                if target_doc_url.is_empty() { "." } else { " + cap nhat Google Docs dich." }
-            ),
+            "- Trinh bay Plan chi tiet: cau truc Heading (H2 -> H3 -> H4 -> 3 muc H5 khong danh so), danh sach control theo bang <= 20 dong (canh bao neu component nao > 20 item can tach tren Annotator), noi dung Vai tro nghiep vu / Luong tuong tac (KHONG gom phan API), va ke hoach xuat `.docx` theo mau TLGP.".into(),
             if extra_note.is_empty() { String::new() } else { format!("Yeu cau bo sung: {extra_note}") },
         ]));
     }
@@ -1294,45 +1269,6 @@ pub fn build_tlgp_prompt(tasks_dir: &Path, task: &Value, options: &Value) -> Res
     let bridge_port = opt("bridgePort").and_then(Value::as_u64).unwrap_or(4789);
     let active_export_dir = if embedded_ready { &embedded_export_dir } else { &export_dir };
     let spec_path = path_str(&util::normalize_path(&Path::new(active_export_dir).join("spec.json")));
-    let gdocs_step = if target_doc_url.is_empty() {
-        String::new()
-    } else {
-        let doc_id_disp = if target_doc_id.is_empty() { "<trich xuat tu URL>" } else { target_doc_id.as_str() };
-        let tab_flag = if target_tab_id.is_empty() {
-            String::new()
-        } else {
-            format!(" --tab \"{}\"", esc_quotes(&target_tab_id))
-        };
-        let multi_specs_gdocs = opt("embeddedSpecs")
-            .and_then(Value::as_array)
-            .cloned()
-            .unwrap_or_default();
-        let push_scope = if embedded_ready && multi_specs_gdocs.len() > 1 { "all" } else { "single" };
-        let push_payload = json!({
-            "targetDocUrl": target_doc_url,
-            "tabId": target_tab_id,
-            "insertMode": gdocs_insert_mode,
-            "sectionPrefix": section_prefix,
-            "sectionTitle": section_title,
-            "moduleTitle": module_title,
-            "numberHeadings": number_headings,
-            "scope": push_scope,
-            "autoFillDefaults": false,
-        });
-        let push_cmd = format!(
-            "curl -s -X POST http://127.0.0.1:{bridge_port}/api/tasks/{id}/tlgp-push-gdocs -H 'Content-Type: application/json' -d '{}'",
-            push_payload.to_string().replace('\'', "'\\''")
-        );
-        [
-            format!("7. CAP NHAT THANG LEN FILE GOOGLE DOCS DICH DEN ({target_doc_url}):"),
-            format!("   - Su dung DOC_ID = \"{doc_id_disp}\" (Tab = \"{}\", Mode = {gdocs_insert_mode}) qua engine Rust native cua Kounter (KHONG chay script Python).", if target_tab_id.is_empty() { "mac dinh" } else { target_tab_id.as_str() }),
-            format!("   - Sau khi dien xong `{spec_path}` (khong con TODO), goi truc tiep Kounter Bridge:\n     `{push_cmd}`"),
-            "   - Engine tu chen ngay tren muc \"Chi tiet cac nghiep vu anh huong\", dung danh so tu dong cua file goc, tu tai lai Muc luc qua Chrome neu da ket noi, va bao loi an toan neu file dich la `.docx`/Office hoac chua dang nhap `gdocs`.".to_string(),
-            format!("   - Kiem tra lai outline bang `gdocs readonly toc \"{doc_id_disp}\"{tab_flag}` sau khi day xong."),
-        ]
-        .join("\n")
-    };
-
     if embedded_ready {
         let multi_specs = opt("embeddedSpecs")
             .and_then(Value::as_array)
@@ -1367,8 +1303,7 @@ pub fn build_tlgp_prompt(tasks_dir: &Path, task: &Value, options: &Value) -> Res
                 format!(
                     "6. Sau khi dien xong tat ca `spec.json`, chay lenh gop va xuat 1 file `.docx` duy nhat cho toan bo cac anh:\n   `{bridge_compile}`\n   (Kiem tra JSON tra ve `ok: true`; neu bao loi schema o man hinh nao thi sua `spec.json` cua man hinh do roi chay lai)."
                 ),
-                gdocs_step,
-                "8. Bao cao ro duong dan file `.docx` tong hop da tao (va trang thai cap nhat Google Docs neu co).".into(),
+                "8. Bao cao ro duong dan file `.docx` tong hop da tao.".into(),
                 if extra_note.is_empty() { String::new() } else { format!("Yeu cau bo sung: {extra_note}") },
             ]));
         }
@@ -1393,8 +1328,7 @@ pub fn build_tlgp_prompt(tasks_dir: &Path, task: &Value, options: &Value) -> Res
             format!(
                 "6. Goi truc tiep Kounter Bridge (engine Rust native) de kiem tra schema va xuat file `.docx` chuan TLGP 2:\n   `{single_compile_cmd}`\n   (Neu bao loi schema thi sua ngay `{spec_path}` va goi lai den khi `ok: true`)."
             ),
-            gdocs_step,
-            "8. Bao cao ro duong dan file `.docx` da tao (va trang thai cap nhat Google Docs neu co).".into(),
+            "8. Bao cao ro duong dan file `.docx` da tao.".into(),
             if extra_note.is_empty() { String::new() } else { format!("Yeu cau bo sung: {extra_note}") },
         ]));
     }
@@ -1450,22 +1384,6 @@ pub fn build_tlgp_prompt(tasks_dir: &Path, task: &Value, options: &Value) -> Res
         } else {
             String::new()
         };
-        let gdocs_flags = if !target_doc_id.is_empty() {
-            let tab_f = if target_tab_id.is_empty() {
-                String::new()
-            } else {
-                format!(" --gdocs-tab \"{}\"", esc_quotes(&target_tab_id))
-            };
-            let backup_f = if gdocs_create_backup { " --create-backup" } else { "" };
-            let num_f = if number_headings { "true" } else { "false" };
-            format!(
-                " --gdocs-id \"{}\" --gdocs-mode {gdocs_insert_mode}{tab_f}{backup_f} --number-headings {num_f}",
-                esc_quotes(&target_doc_id)
-            )
-        } else {
-            String::new()
-        };
-
         let target_url_hint = if !live_app_url.is_empty() {
             live_app_url.clone()
         } else if !branch_live_target {
@@ -1585,21 +1503,11 @@ pub fn build_tlgp_prompt(tasks_dir: &Path, task: &Value, options: &Value) -> Res
 
         let run_prefix = format!("\"{}\" tlgp-auto-generate", esc_quotes(&resolve_kounter_cli_bin()));
         let run_cmd_live = format!(
-            "{run_prefix} --blueprint \"{blueprint_path}\" --capture-plan \"{capture_plan_path}\" --out-dir \"{auto_out_dir}\" --doc-mode {tlgp_mode}{delta_flags}{gdocs_flags}"
+            "{run_prefix} --blueprint \"{blueprint_path}\" --capture-plan \"{capture_plan_path}\" --out-dir \"{auto_out_dir}\" --doc-mode {tlgp_mode}{delta_flags}"
         );
         let run_cmd_static = format!(
-            "{run_prefix} --blueprint \"{blueprint_path}\" --out-dir \"{auto_out_dir}\" --doc-mode {tlgp_mode}{delta_flags}{gdocs_flags}"
+            "{run_prefix} --blueprint \"{blueprint_path}\" --out-dir \"{auto_out_dir}\" --doc-mode {tlgp_mode}{delta_flags}"
         );
-
-        let gdocs_note = if target_doc_url.is_empty() {
-            String::new()
-        } else if !target_doc_id.is_empty() {
-            format!(
-                "8. GOOGLE DOCS DICH DEN ({target_doc_url}): Co `--gdocs-id \"{target_doc_id}\"` trong lenh tren se TU DONG day len Google Docs sau khi sinh `spec.json`: phan he moi duoc chen ngay TREN muc \"Chi tiet cac nghiep vu anh huong\", danh so theo chinh danh so tu dong cua file goc (`gdocsPush.nativeModuleNumber`), va tu dong tai lai Muc luc qua Chrome neu Chrome da ket noi (`gdocsPush.tocRefreshed`). Kiem tra lai outline bang `gdocs readonly toc \"{target_doc_id}\"` (neu `gdocs` bao chua dang nhap hoac Office `.docx` thi DUNG va bao user — khong bypass). Chi khi `gdocsPush.tocRefreshed` != true va `gdocsPush.tocNeedsRefresh` == true moi nhac user bam nut ↻ Cap nhat muc luc tren Google Docs."
-            )
-        } else {
-            gdocs_step
-        };
 
         let run_step_7 = if capture_mode == "figma" {
             format!(
@@ -1648,7 +1556,7 @@ pub fn build_tlgp_prompt(tasks_dir: &Path, task: &Value, options: &Value) -> Res
             "=== CHE DO TU DONG HOA HOAN TOAN TLGP (LIVE CHROME DOM CAPTURE + RUST AUTO-GENERATE ENGINE) ===".into(),
             fast_mode_block,
             format!(
-                "4. QUAN TRONG: Kounter chay 100% bang engine Rust native (`tlgp-auto-generate`: tu dong ve khung do, sinh `.docx`, `spec.json`, phan tich Git Delta, day Google Docs va tu tai lai Muc luc) ket hop `tlgp_live_capture.mjs` (Node.js) trong `{}` de chup Live App. TUYET DOI KHONG doc hay chay bat ky script Python nao, KHONG bat user khoanh tay hay goi MCP `launch_annotator` / `connect_to_annotator`.",
+                "4. QUAN TRONG: Kounter chay 100% bang engine Rust native (`tlgp-auto-generate`: tu dong ve khung do, sinh `.docx`, `spec.json`, phan tich Git Delta, xuat `.docx` dung mau TLGP) ket hop `tlgp_live_capture.mjs` (Node.js) trong `{}` de chup Live App. TUYET DOI KHONG doc hay chay bat ky script Python nao, KHONG bat user khoanh tay hay goi MCP `launch_annotator` / `connect_to_annotator`.",
                 path_str(&tlgp_root)
             ),
             prescan_block,
@@ -1746,8 +1654,7 @@ pub fn build_tlgp_prompt(tasks_dir: &Path, task: &Value, options: &Value) -> Res
                 esc_quotes(&output_name_hint),
             ),
             run_step_7,
-            gdocs_note,
-            "9. Bao cao ro duong dan file `.docx`, `spec.json`, `TLGP_preview.md` va danh sach anh trong `annotated/*.png` vua tao (kem trang thai Google Docs neu co).".into(),
+            "9. Bao cao ro duong dan file `.docx`, `spec.json`, `TLGP_preview.md` va danh sach anh trong `annotated/*.png` vua tao.".into(),
             if extra_note.is_empty() { String::new() } else { format!("Yeu cau bo sung: {extra_note}") },
         ]));
     }
@@ -1767,8 +1674,7 @@ pub fn build_tlgp_prompt(tasks_dir: &Path, task: &Value, options: &Value) -> Res
             "6. Chay `validate_spec` den khi het loi, roi goi `compile_spec(spec_path=\"{spec_path}\"{})` de xuat file `.docx` theo chuan TLGP 2.",
             if docx_out_path.is_empty() { String::new() } else { format!(", output_path=\"{docx_out_path}\"") }
         ),
-        gdocs_step,
-        "8. Bao cao ro duong dan file `.docx` da tao (va trang thai cap nhat Google Docs neu co).".into(),
+        "8. Bao cao ro duong dan file `.docx` da tao.".into(),
         if extra_note.is_empty() { String::new() } else { format!("Yeu cau bo sung: {extra_note}") },
     ]))
 }
@@ -2013,14 +1919,15 @@ mod tests {
         assert!(p.contains("- Man hinh dang viet TLGP: Danh sach (route: /employees)"));
         assert!(p.contains(&format!("- Anh chup man hinh: {ref_png}")));
         assert!(p.contains("- Git branches can tong hop:\n  1. feat/a\n  2. feat/b\n  3. feat/c"));
-        assert!(p.contains("(DOC_ID=1AbC_def-GHIjklMNOpqrSTUvwxYZ, muc can chen: 1.4)"));
         assert!(p.contains(&format!("- Thu muc scaffold Annotator: {export_dir}")));
         assert!(p.contains("- File .docx dich den: /out/TLGP.docx"));
         assert!(p.contains(&format!(
             "4. Ket noi `connect_to_annotator(url=\"http://127.0.0.1:5123\")` -> goi `scaffold_spec(output_dir=\"{export_dir}\", section_prefix=\"1.4\", section_title=\"Muc \\\"X\\\"\", module_title=\"Phan he\", screen_location=\"Danh sach (/employees)\")`."
         )));
         assert!(p.contains(&format!("compile_spec(spec_path=\"{spec_json}\", output_path=\"/out/TLGP.docx\")")));
-        assert!(p.contains("7. CAP NHAT THANG LEN FILE GOOGLE DOCS DICH DEN"));
+        // A legacy `targetDocUrl` saved on old tasks is ignored: TLGP only exports the .docx template.
+        assert!(!p.contains("GOOGLE DOCS"));
+        assert!(!p.contains("1AbC_def-GHIjklMNOpqrSTUvwxYZ"));
         assert!(p.ends_with("Yeu cau bo sung: note"));
         assert!(!p.contains("\n\n\n"));
     }
@@ -2035,7 +1942,7 @@ mod tests {
         assert!(plan.contains("- Kiem tra anh + Figma + Git branches"));
         assert!(plan.contains("- Man hinh dang viet TLGP: Chi tiet \"A\" (route: chua ro)"));
         assert!(plan.contains("- Thu muc scaffold Annotator: /out/dir"));
-        assert!(plan.contains("ke hoach xuat `.docx`."));
+        assert!(plan.contains("ke hoach xuat `.docx` theo mau TLGP."));
         assert!(plan.contains("(Chua chi dinh branch cu the"));
         let ann = build_tlgp_prompt(dir, &task, &json!({"action": "annotator", "imagePath": " /img/a.png "})).unwrap();
         assert_eq!(
@@ -2118,6 +2025,8 @@ mod tests {
         assert!(p.contains("http://localhost:4200/employees"));
         assert!(!p.contains("connect_to_annotator(url="));
         assert!(!p.contains("KHONG tu ve lai anh bang Pillow"));
+        assert!(!p.contains("Google Docs"), "TLGP prompt must only export the .docx template, never push to Google Docs");
+        assert!(!p.contains("--gdocs-id"));
 
         // Verify ONLY Node.js capture helper is materialized and ZERO legacy `.py` files exist in <task>/tlgp/
         let tlgp_root = dir.join(&id).join("tlgp");

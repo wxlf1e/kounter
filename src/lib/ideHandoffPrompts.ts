@@ -22,12 +22,11 @@ export function buildTlgpMcpPrompt(
     `1. Gọi kounter_tlgp(action: "preview_prompt", taskId: "${task.id}") để lấy đúng cấu hình & chỉ dẫn mới nhất từ Kounter.`,
     `2. Thực thi trọn gói bằng engine Rust native của Kounter (figma-agy-studio tlgp-auto-generate) — không dùng script Python.`,
   ];
-  const targetDocUrl = (cfg.targetDocUrl || '').trim();
-  if (isUpgrade && targetDocUrl) {
-    lines.push(
-      `3. Đẩy thẳng lên Google Docs đích (${targetDocUrl}) — tự chèn ngay trên "Chi tiết các nghiệp vụ ảnh hưởng", nối đúng chỉ mục, bảng rộng chuẩn và tự tải lại Mục lục.`,
-    );
-  }
+  lines.push(
+    isUpgrade
+      ? '3. Chỉ viết phần thay đổi so với nhánh gốc ([Thêm mới] / Phạm vi nâng cấp) và xuất file Word .docx đúng mẫu TLGP.'
+      : '3. Xuất file Word .docx đúng mẫu TLGP.',
+  );
   return lines.join('\n');
 }
 

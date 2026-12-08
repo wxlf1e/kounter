@@ -577,10 +577,6 @@ export interface TlgpConfig {
   sectionTitle: string;
   moduleTitle: string;
   prevDocRef: string;
-  targetDocUrl: string;
-  targetTabId?: string;
-  gdocsInsertMode?: TlgpGdocsInsertMode;
-  gdocsCreateBackup?: boolean;
   numberHeadings?: boolean;
   sectionPrefix: string;
   outputPath: string;

@@ -17,8 +17,6 @@ const TASK = {
 };
 
 const BASE_TLGP_CFG: TlgpConfig = {
-  targetDocUrl: '',
-  targetTabId: '',
   insertMode: 'append-end',
   insertHeading: '',
   tlgpMode: 'full',
@@ -38,20 +36,14 @@ const BASE_TLGP_CFG: TlgpConfig = {
 };
 
 describe('ideHandoffPrompts', () => {
-  it('buildTlgpMcpPrompt: upgrade mode includes target Google Doc URL and Rust native rule', () => {
-    const prompt = buildTlgpMcpPrompt(
-      TASK,
-      {
-        ...BASE_TLGP_CFG,
-        tlgpMode: 'upgrade',
-        targetDocUrl: 'https://docs.google.com/document/d/doc123/edit',
-      },
-      'compile',
-    );
+  it('buildTlgpMcpPrompt: upgrade mode writes only the branch changes into the .docx template', () => {
+    const prompt = buildTlgpMcpPrompt(TASK, { ...BASE_TLGP_CFG, tlgpMode: 'upgrade' }, 'compile');
     assert.match(prompt, /kounter_tlgp\(action: "preview_prompt", taskId: "feat-abc-123"\)/);
     assert.match(prompt, /chế độ Nâng cấp/);
     assert.match(prompt, /không dùng script Python/);
-    assert.match(prompt, /https:\/\/docs\.google\.com\/document\/d\/doc123\/edit/);
+    assert.match(prompt, /Chỉ viết phần thay đổi/);
+    assert.match(prompt, /\.docx đúng mẫu TLGP/);
+    assert.doesNotMatch(prompt, /Google Docs/);
   });
 
   it('buildTlgpMcpPrompt: full mode omits target doc push step', () => {

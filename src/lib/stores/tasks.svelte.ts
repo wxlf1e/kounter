@@ -436,9 +436,6 @@ class TasksStore {
     }
     let intro = 'Đang chạy AI Agent tự động chụp ảnh, đánh số ≤ 20 đơn vị & xuất Word (.docx)...\n\n';
     if (action === 'plan') intro = 'Đang chạy AI Agent phân tích màn hình + Git branch & lập Plan TLGP...\n\n';
-    else if (cfg.targetDocUrl) {
-      intro = 'Đang chạy AI Agent tự động đánh số, xuất Word (.docx) & cập nhật Google Docs đích...\n\n';
-    }
     agent.set(task.id, intro, true);
     ui.openAgentDrawer();
     const ok = await this.guard(() =>
