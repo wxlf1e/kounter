@@ -18,8 +18,10 @@ use crate::tasks::{screen_dir, task_dir, task_id_of};
 use crate::tlgp::resolve_docx_python;
 use crate::util::{self, js, path_str};
 
+#[cfg(test)]
 const TLGP_STANDALONE_ENGINE_PY: &str = include_str!("scripts/tlgp_standalone_engine.py");
 
+#[cfg(test)]
 pub fn materialize_standalone_engine(dir: &Path) -> Result<PathBuf> {
     std::fs::create_dir_all(dir)?;
     let script_path = dir.join("tlgp_standalone_engine.py");
@@ -1143,12 +1145,6 @@ fn export_single_source(src: &ResolvedSource, options: &Value) -> Result<(Value,
         String::new()
     };
 
-    let mut engine_dir = src.export_dir.parent().unwrap_or(&src.export_dir);
-    if engine_dir.file_name().and_then(|s| s.to_str()) == Some("editable") {
-        engine_dir = engine_dir.parent().unwrap_or(engine_dir);
-    }
-    let _ = materialize_standalone_engine(engine_dir);
-
     let (updated_ws, spec) = tlgp_engine::standalone::scaffold::scaffold_workspace(
         &tlgp_engine::standalone::scaffold::ScaffoldOptions {
             ws_path: ws_path.clone(),
@@ -1583,7 +1579,6 @@ pub fn compile_docx_direct(
         targets[0].export_dir.join(&default_doc_name)
     };
 
-    let _ = materialize_standalone_engine(&tdir.join("tlgp"));
     let spec_bufs: Vec<PathBuf> = spec_paths.iter().map(PathBuf::from).collect();
     let res_json = tlgp_engine::standalone::docx_compiler::compile_specs_to_docx(
         &final_out_path,
@@ -1748,7 +1743,7 @@ mod tests {
         let legacy_scr_dir = dir.join(&id).join("screens").join("scr-legacy");
         std::fs::create_dir_all(&legacy_scr_dir).unwrap();
         let tlgp_root = dir.join(&id).join("tlgp");
-        let auto_py = crate::tlgp::materialize_tlgp_toolkit(&tlgp_root).unwrap();
+        let auto_py = crate::tlgp::materialize_legacy_py_toolkit_for_test(&tlgp_root).unwrap();
 
         let out_dir = tlgp_root.join("quan-ly-nhan-su");
         std::fs::create_dir_all(&out_dir).unwrap();
@@ -2034,7 +2029,7 @@ mod tests {
         let task = crate::tasks::create_empty_task(dir, Path::new("/repo"), json!("Quản lý")).unwrap();
         let id = task_id_of(&task);
         let tlgp_root = dir.join(&id).join("tlgp");
-        let auto_py = crate::tlgp::materialize_tlgp_toolkit(&tlgp_root).unwrap();
+        let auto_py = crate::tlgp::materialize_legacy_py_toolkit_for_test(&tlgp_root).unwrap();
 
         // Create two PNGs: main screen + widened table capture
         let out_old = tlgp_root.join("quan-ly");

@@ -11,9 +11,18 @@ use crate::prompts::{abs_path_list, compile_tlnv_digest, file_list};
 use crate::tasks::{screen_dir, task_dir, task_id_of};
 use crate::util::{self, js, path_str};
 
+#[cfg(test)]
 const TLGP_GIT_DELTA_PY: &str = include_str!("scripts/tlgp_git_delta.py");
+#[cfg(test)]
 const TLGP_AUTO_GENERATE_PY: &str = include_str!("scripts/tlgp_auto_generate.py");
 const TLGP_LIVE_CAPTURE_MJS: &str = include_str!("scripts/tlgp_live_capture.mjs");
+
+const LEGACY_TLGP_PY_SCRIPTS: &[&str] = &[
+    "tlgp_auto_generate.py",
+    "tlgp_git_delta.py",
+    "tlgp_gdocs_push.py",
+    "tlgp_standalone_engine.py",
+];
 
 static RE_DOCX: Lazy<Regex> = Lazy::new(|| Regex::new(r"(?i)\.docx$").unwrap());
 static RE_DOC_URL: Lazy<Regex> = Lazy::new(|| Regex::new(r"/document/d/([a-zA-Z0-9_-]+)").unwrap());
@@ -97,13 +106,47 @@ fn write_if_changed(path: &Path, content: &str) -> Result<()> {
     Ok(())
 }
 
-/// Materializes the complete sibling Auto-TLGP toolkit into `dir`:
-/// - `tlgp_auto_generate.py` (orchestrator: unit optimizer, red-box PNG renderer, `.docx`, `spec.json`, preview `.md`)
-/// - `tlgp_live_capture.mjs` (zero-dep Chrome CDP headless live screenshot + pixel-exact DOM rect measurer)
-/// - `tlgp_git_delta.py` (git branch/component/API delta analyzer for Upgrade mode)
-/// - `tlgp_gdocs_push.py` (Google Docs direct publisher)
-/// All 4 MUST live in the same directory because `tlgp_auto_generate.py` resolves siblings via `Path(__file__).parent`.
+/// Remove legacy Python helper scripts so AI agents never waste tokens reading or invoking them.
+pub fn cleanup_legacy_tlgp_py_scripts(dir: &Path) {
+    for name in LEGACY_TLGP_PY_SCRIPTS {
+        let _ = std::fs::remove_file(dir.join(name));
+    }
+}
+
+/// Resolve the native Rust Kounter CLI binary (`figma-agy-studio`) for `tlgp-auto-generate`.
+fn resolve_kounter_cli_bin() -> String {
+    if let Ok(exe) = std::env::current_exe() {
+        if let Some(name) = exe.file_name().map(|n| n.to_string_lossy().to_lowercase()) {
+            if name == "figma-agy-studio" || name == "figma-agy-studio.exe" {
+                return path_str(&exe);
+            }
+        }
+    }
+    #[cfg(target_os = "macos")]
+    {
+        let installed = PathBuf::from("/Applications/Kounter.app/Contents/MacOS/figma-agy-studio");
+        if installed.is_file() {
+            return path_str(&installed);
+        }
+    }
+    "figma-agy-studio".to_string()
+}
+
+/// Materializes the Node.js Live Chrome CDP capture helper (`tlgp_live_capture.mjs`) into `dir`
+/// and cleans up any legacy Python scripts left over from older versions. All TLGP processing
+/// (unit optimizer, red-box PNG renderer, `.docx`, `spec.json`, Git delta, Google Docs push)
+/// runs 100% natively in Rust via `figma-agy-studio tlgp-auto-generate`.
 pub fn materialize_tlgp_toolkit(dir: &Path) -> Result<PathBuf> {
+    std::fs::create_dir_all(dir)?;
+    cleanup_legacy_tlgp_py_scripts(dir);
+    let capture_mjs = dir.join("tlgp_live_capture.mjs");
+    write_if_changed(&capture_mjs, TLGP_LIVE_CAPTURE_MJS)?;
+    Ok(capture_mjs)
+}
+
+/// Test-only helper that materializes the legacy Python scripts for parity tests.
+#[cfg(test)]
+pub fn materialize_legacy_py_toolkit_for_test(dir: &Path) -> Result<PathBuf> {
     std::fs::create_dir_all(dir)?;
     let auto_py = dir.join("tlgp_auto_generate.py");
     write_if_changed(&auto_py, TLGP_AUTO_GENERATE_PY)?;
@@ -171,7 +214,8 @@ fn join_non_empty(parts: Vec<String>) -> String {
     parts.into_iter().filter(|s| !s.is_empty()).collect::<Vec<_>>().join("\n")
 }
 
-/// Write the bundled `tlgp_git_delta.py` script into `dir` so both Studio and agents can invoke it.
+/// Test-only helper for writing `tlgp_git_delta.py` in parity tests.
+#[cfg(test)]
 pub fn materialize_git_delta_script(dir: &Path) -> Result<PathBuf> {
     std::fs::create_dir_all(dir)?;
     let script_path = dir.join("tlgp_git_delta.py");
@@ -382,7 +426,8 @@ pub fn run_git_delta_analysis(
         bail!("Thư mục repo không tồn tại: {}", repo.display());
     }
     let tlgp_dir = task_dir(tasks_dir, task_id)?.join("tlgp");
-    let _ = materialize_git_delta_script(&tlgp_dir);
+    std::fs::create_dir_all(&tlgp_dir)?;
+    cleanup_legacy_tlgp_py_scripts(&tlgp_dir);
     let out_json = tlgp_dir.join("delta_report.json");
     let out_md = tlgp_dir.join("delta_summary.md");
     let base = {
@@ -1045,7 +1090,12 @@ pub fn build_tlgp_prompt(tasks_dir: &Path, task: &Value, options: &Value) -> Res
         let tlgp_dir = task_dir(tasks_dir, &id)?.join("tlgp");
         let delta_md_path = tlgp_dir.join("delta_summary.md");
         let delta_json_path = tlgp_dir.join("delta_report.json");
-        let delta_script = materialize_git_delta_script(&tlgp_dir).ok();
+        let repo_str = js::trim_str(task.get("repoPath"));
+        // Auto-generate native Rust Git Delta report (<30ms) if missing so the agent reads it directly
+        // without ever invoking a Python script.
+        if !delta_json_path.is_file() && !repo_str.is_empty() {
+            let _ = run_git_delta_analysis(tasks_dir, &id, &repo_str, &diff_base, &target_branch, &diff_scope);
+        }
         let mut lines = vec![
             format!("=== CHE DO TLGP NANG CAP (DELTA-ONLY SO VOI NHANH `{diff_base}`) ==="),
             format!("   - TUYET DOI CHI VIET NHUNG THAY DOI SO VOI NHANH GOC `{diff_base}` (KHONG viet lai cac thanh phan/cot bang/modal cu khong thay doi)."),
@@ -1059,25 +1109,14 @@ pub fn build_tlgp_prompt(tasks_dir: &Path, task: &Value, options: &Value) -> Res
         }
         if delta_json_path.is_file() {
             lines.push(format!(
-                "   - Bao cao Git Delta da phan tich san: `{}` (tom tat: `{}`)",
+                "   - Bao cao Git Delta (engine Rust) da phan tich san: `{}` (tom tat: `{}`)",
                 path_str(&delta_json_path),
                 path_str(&delta_md_path)
             ));
-        } else if let Some(sp) = delta_script {
-            let scope_flag = if diff_scope.is_empty() {
-                String::new()
-            } else {
-                format!(" --scope \"{}\"", esc_quotes(&diff_scope))
-            };
-            let target_flag = if target_branch.is_empty() {
-                String::new()
-            } else {
-                format!(" --target \"{}\"", esc_quotes(&target_branch))
-            };
+        } else {
             lines.push(format!(
-                "   - Chay script phan tich delta truoc khi lap bang: `python3 \"{}\" --repo \"{}\" --base \"{diff_base}\"{target_flag}{scope_flag}`",
-                path_str(&sp),
-                esc_quotes(&js::tpl(task.get("repoPath")))
+                "   - Kiem tra thay doi truc tiep bang `git diff {diff_base}...{}` (hoac co `--git-delta-repo` trong lenh `tlgp-auto-generate` se tu dong xuat `delta_report.json` bang Rust native).",
+                if target_branch.is_empty() { "HEAD" } else { target_branch.as_str() }
             ));
         }
         lines.join("\n")
@@ -1085,14 +1124,14 @@ pub fn build_tlgp_prompt(tasks_dir: &Path, task: &Value, options: &Value) -> Res
         String::new()
     };
     let intro_line = if auto_mode {
-        "Su dung QUY TRINH TU DONG CHUP ANH LIVE DOM + DANH SO + SINH TLGP CHUAN VIETTEL OA (Kounter Auto-TLGP Engine + `skill_tlgp` / `format.md`).".to_string()
+        "Su dung QUY TRINH TU DONG CHUP ANH LIVE DOM + DANH SO + SINH TLGP CHUAN VIETTEL OA (Kounter Auto-TLGP Engine Rust native + `skill_tlgp` / `format.md`).".to_string()
     } else {
         "Su dung QUY TRINH HOP NHAT TLGP 1 (Annotator tich hop) + FORMAT TLGP 2 (`skill_tlgp` / `format.md`).".to_string()
     };
     let numbering_rule_line = if auto_mode && capture_mode != "figma" {
-        "   - BUOC CHUP ANH & DANH SO TU DONG BANG LIVE APP THAT (BAT BUOC): Chay ung dung that cua dung nhanh Git dich qua `tlgp_live_capture.mjs` (tu dong bat `devServer` + tiem `initStorage` vuot auth + `mockApis` gia lap du lieu cho fetch/XHR + `autoWidenSelector` chup du cot bang) de chup DA TRANG THAI (man hinh chinh, bang rong, thanh thao tac, bo loc, popup/modal), sau do ve khung do `#EE0033` + badge tranh de chu bang `tlgp_auto_generate.py` (TUYET DOI KHONG bat user khoanh tay Annotator, va TUYET DOI KHONG luoi bo qua Live App de cat tu 1 anh Figma tinh hay lay nham anh cua tinh nang khac).".to_string()
+        "   - BUOC CHUP ANH & DANH SO TU DONG BANG LIVE APP THAT (BAT BUOC): Chay ung dung that cua dung nhanh Git dich qua `tlgp_live_capture.mjs` (tu dong bat `devServer` + tiem `initStorage` vuot auth + `mockApis` gia lap du lieu cho fetch/XHR + `autoWidenSelector` chup du cot bang) de chup DA TRANG THAI (man hinh chinh, bang rong, thanh thao tac, bo loc, popup/modal), sau do ve khung do `#EE0033` + badge tranh de chu bang engine Rust native `tlgp-auto-generate` (TUYET DOI KHONG bat user khoanh tay Annotator, KHONG dung script Python, va TUYET DOI KHONG luoi bo qua Live App de cat tu 1 anh Figma tinh hay lay nham anh cua tinh nang khac).".to_string()
     } else if auto_mode {
-        "   - BUOC DANH SO TU DONG TU ANH TINH / FIGMA: Ve khung do `#EE0033` + badge tranh de chu bang `tlgp_auto_generate.py` (TUYET DOI KHONG bat user khoanh tay Annotator).".to_string()
+        "   - BUOC DANH SO TU DONG TU ANH TINH / FIGMA: Ve khung do `#EE0033` + badge tranh de chu bang engine Rust native `tlgp-auto-generate` (TUYET DOI KHONG bat user khoanh tay Annotator va KHONG dung script Python).".to_string()
     } else {
         "   - BUOC DANH SO CHI DUNG TLGP 1 ANNOTATOR: toan bo khung box va so STT (1, 2, 3...) tren anh lay truc tiep tu workspace Annotator (`annotated/`), KHONG tu ve lai anh bang Pillow.".to_string()
     };
@@ -1252,14 +1291,13 @@ pub fn build_tlgp_prompt(tasks_dir: &Path, task: &Value, options: &Value) -> Res
     .collect::<Vec<_>>()
     .join(", ");
 
+    let bridge_port = opt("bridgePort").and_then(Value::as_u64).unwrap_or(4789);
     let active_export_dir = if embedded_ready { &embedded_export_dir } else { &export_dir };
     let spec_path = path_str(&util::normalize_path(&Path::new(active_export_dir).join("spec.json")));
     let gdocs_step = if target_doc_url.is_empty() {
         String::new()
     } else {
         let doc_id_disp = if target_doc_id.is_empty() { "<trich xuat tu URL>" } else { target_doc_id.as_str() };
-        let gdocs_script_path = path_str(&util::normalize_path(&tasks_dir.join(&id).join("tlgp").join("tlgp_gdocs_push.py")));
-        let _ = crate::tlgp_gdocs::materialize_push_script(&tasks_dir.join(&id).join("tlgp"));
         let tab_flag = if target_tab_id.is_empty() {
             String::new()
         } else {
@@ -1269,54 +1307,38 @@ pub fn build_tlgp_prompt(tasks_dir: &Path, task: &Value, options: &Value) -> Res
             .and_then(Value::as_array)
             .cloned()
             .unwrap_or_default();
-        let specs_arg = if embedded_ready && multi_specs_gdocs.len() > 1 {
-            multi_specs_gdocs
-                .iter()
-                .filter_map(|item| item.get("specPath").and_then(Value::as_str))
-                .map(|p| format!("\"{}\"", esc_quotes(p)))
-                .collect::<Vec<_>>()
-                .join(" ")
-        } else {
-            format!("\"{}\"", esc_quotes(&spec_path))
-        };
-        let py_for_gdocs = {
-            let p = resolve_docx_python();
-            if p.is_empty() { "python3".to_string() } else { p }
-        };
+        let push_scope = if embedded_ready && multi_specs_gdocs.len() > 1 { "all" } else { "single" };
+        let push_payload = json!({
+            "targetDocUrl": target_doc_url,
+            "tabId": target_tab_id,
+            "insertMode": gdocs_insert_mode,
+            "sectionPrefix": section_prefix,
+            "sectionTitle": section_title,
+            "moduleTitle": module_title,
+            "numberHeadings": number_headings,
+            "scope": push_scope,
+            "autoFillDefaults": false,
+        });
+        let push_cmd = format!(
+            "curl -s -X POST http://127.0.0.1:{bridge_port}/api/tasks/{id}/tlgp-push-gdocs -H 'Content-Type: application/json' -d '{}'",
+            push_payload.to_string().replace('\'', "'\\''")
+        );
         [
             format!("7. CAP NHAT THANG LEN FILE GOOGLE DOCS DICH DEN ({target_doc_url}):"),
-            format!(
-                "   - Doc huong dan `{}`{}.",
-                path_str(&gdocs_skill_path()),
-                skill_path.as_deref().map(|sp| format!(" va ky thuat Muc 3 & Muc 4 trong `{sp}`")).unwrap_or_default()
-            ),
-            format!("   - Su dung DOC_ID = \"{doc_id_disp}\" (Tab = \"{}\", Mode = {gdocs_insert_mode}) voi lenh `gdocs` bare trong PATH (KHONG tro thang binary trong `bin/` hay bypass OAuth).", if target_tab_id.is_empty() { "mac dinh" } else { target_tab_id.as_str() }),
-            format!(
-                "   - CACH NHANH VA CHUAN XAC NHAT (Zero Index Drift — giu HEADING_2/3/4/5, `indentStart: 0 PT`, bang 7 cot/2 cot reverse order, chen anh trong `annotated/`, `auto-fit-tables --target-width 450`): sau khi dien xong `{spec_path}` (khong con TODO), chay:\n     `\"{}\" \"{gdocs_script_path}\" --doc-id \"{doc_id_disp}\"{tab_flag} --mode {gdocs_insert_mode} --section-prefix \"{}\" --section-title \"{}\" --module-title \"{}\" --number-headings {} --specs {specs_arg}`",
-                esc_quotes(&py_for_gdocs),
-                esc_quotes(&section_prefix),
-                esc_quotes(&section_title),
-                esc_quotes(&module_title),
-                if number_headings { "true" } else { "false" },
-            ),
-            "   - Script tu dong kiem tra dinh dang Google Docs native (`readonly dump-body` trong Muc 1.4). Neu Google Drive bao Office file `.docx` thi DUNG lai va nhac user mo Drive -> File -> Lưu dưới dạng Google Tài liệu (`Save as Google Docs`).".to_string(),
-            "   - Neu `gdocs` bao can sign-in / chua dang nhap, DUNG lai va bao ro cho user sign-in plugin `gdocs` (hoac bam 'Đăng nhập gdocs' trong app) — TUYET DOI KHONG bypass.".to_string(),
+            format!("   - Su dung DOC_ID = \"{doc_id_disp}\" (Tab = \"{}\", Mode = {gdocs_insert_mode}) qua engine Rust native cua Kounter (KHONG chay script Python).", if target_tab_id.is_empty() { "mac dinh" } else { target_tab_id.as_str() }),
+            format!("   - Sau khi dien xong `{spec_path}` (khong con TODO), goi truc tiep Kounter Bridge:\n     `{push_cmd}`"),
+            "   - Engine tu chen ngay tren muc \"Chi tiet cac nghiep vu anh huong\", dung danh so tu dong cua file goc, tu tai lai Muc luc qua Chrome neu da ket noi, va bao loi an toan neu file dich la `.docx`/Office hoac chua dang nhap `gdocs`.".to_string(),
             format!("   - Kiem tra lai outline bang `gdocs readonly toc \"{doc_id_disp}\"{tab_flag}` sau khi day xong."),
         ]
         .join("\n")
     };
 
     if embedded_ready {
-        let py_bin = {
-            let p = resolve_docx_python();
-            if p.is_empty() { "python3".to_string() } else { p }
-        };
         let multi_specs = opt("embeddedSpecs")
             .and_then(Value::as_array)
             .cloned()
             .unwrap_or_default();
 
-        let bridge_port = opt("bridgePort").and_then(Value::as_u64).unwrap_or(4789);
         if multi_specs.len() > 1 {
             let specs_block = multi_specs
                 .iter()
@@ -1351,20 +1373,15 @@ pub fn build_tlgp_prompt(tasks_dir: &Path, task: &Value, options: &Value) -> Res
             ]));
         }
 
-        let standalone_engine = crate::tlgp_embedded::materialize_standalone_engine(&tasks_dir.join(&id).join("tlgp"))
-            .map(|p| path_str(&p))
-            .unwrap_or_else(|_| path_str(&tasks_dir.join(&id).join("tlgp").join("tlgp_standalone_engine.py")));
-        let single_docx_target = if !docx_out_path.is_empty() {
-            docx_out_path.clone()
-        } else {
-            path_str(&Path::new(active_export_dir).join(format!("{}.docx", util::sanitize_file_name(&display_name, "TLGP"))))
-        };
+        let single_compile_cmd = format!(
+            "curl -s -X POST http://127.0.0.1:{bridge_port}/api/tasks/{id}/tlgp-compile-docx -H 'Content-Type: application/json' -d '{{\"scope\":\"single\",\"autoFillDefaults\":false}}'"
+        );
         return Ok(join_non_empty(vec![
             shared_context,
             String::new(),
             "=== CHE DO VIET TLGP TRONG APP (DA CO SAN ANH DANH SO & SPEC.JSON) ===".into(),
             format!(
-                "4. QUAN TRONG: Cong cu TLGP tich hop san trong app DA KHOANH VUNG & XUAT SAN `{spec_path}`, `{active_export_dir}/annotated/*.png`, `{active_export_dir}/raw/*.png` va `{active_export_dir}/mapping.json`. TUYET DOI KHONG goi MCP `launch_annotator`, `connect_to_annotator` hay `scaffold_spec`! (Neu khung goi y tu Figma IR chua toi uu theo quy tac <= 20 don vi, ban co the tinh chinh `workspace.json` roi chay lai `\"{py_bin}\" \"{standalone_engine}\" scaffold ...` truoc khi dien `spec.json`)."
+                "4. QUAN TRONG: Cong cu TLGP tich hop san trong app DA KHOANH VUNG & XUAT SAN `{spec_path}`, `{active_export_dir}/annotated/*.png`, `{active_export_dir}/raw/*.png` va `{active_export_dir}/mapping.json`. TUYET DOI KHONG goi MCP `launch_annotator`, `connect_to_annotator`, `scaffold_spec` va KHONG chay script Python."
             ),
             format!(
                 "5. Doc `{spec_path}`, quan sat anh crop trong `{active_export_dir}/raw/`, va doi chieu `git merge-base master <branch>` / `git diff`, HTML, TS, `src/assets/i18n/vi.json`, Figma IR, TLNV de cap nhat truc tiep file `{spec_path}` (giu nguyen `id`, `childrenIds`, `rawImage`, `annotatedImages`):
@@ -1374,8 +1391,7 @@ pub fn build_tlgp_prompt(tasks_dir: &Path, task: &Value, options: &Value) -> Res
    - Khong de sot bat ky chuoi `TODO` nao trong `spec.json`."
             ),
             format!(
-                "6. Chay truc tiep lenh CLI sau de kiem tra schema va xuat file `.docx` chuan TLGP 2:\n   `\"{py_bin}\" \"{standalone_engine}\" compile \"{}\" \"{spec_path}\"`\n   (Neu CLI bao `valid: false`, sua ngay cac loi trong `{spec_path}` va chay lai den khi `valid: true`).",
-                esc_quotes(&single_docx_target)
+                "6. Goi truc tiep Kounter Bridge (engine Rust native) de kiem tra schema va xuat file `.docx` chuan TLGP 2:\n   `{single_compile_cmd}`\n   (Neu bao loi schema thi sua ngay `{spec_path}` va goi lai den khi `ok: true`)."
             ),
             gdocs_step,
             "8. Bao cao ro duong dan file `.docx` da tao (va trang thai cap nhat Google Docs neu co).".into(),
@@ -1384,14 +1400,8 @@ pub fn build_tlgp_prompt(tasks_dir: &Path, task: &Value, options: &Value) -> Res
     }
 
     if auto_mode {
-        let py_bin = {
-            let p = resolve_docx_python();
-            if p.is_empty() { "python3".to_string() } else { p }
-        };
         let tlgp_root = task_dir(tasks_dir, &id)?.join("tlgp");
-        let auto_script = materialize_tlgp_toolkit(&tlgp_root)
-            .map(|p| path_str(&p))
-            .unwrap_or_else(|_| path_str(&tlgp_root.join("tlgp_auto_generate.py")));
+        let _ = materialize_tlgp_toolkit(&tlgp_root);
         let live_capture_script = path_str(&tlgp_root.join("tlgp_live_capture.mjs"));
 
         let auto_out_dir = if !docx_out_path.is_empty() {
@@ -1573,18 +1583,7 @@ pub fn build_tlgp_prompt(tasks_dir: &Path, task: &Value, options: &Value) -> Res
             )
         };
 
-        let native_kounter_cli = std::env::current_exe().ok().and_then(|exe| {
-            let name = exe.file_name()?.to_string_lossy().to_lowercase();
-            if name == "figma-agy-studio" || name == "figma-agy-studio.exe" {
-                Some(path_str(&exe))
-            } else {
-                None
-            }
-        });
-        let run_prefix = match native_kounter_cli {
-            Some(exe) => format!("\"{exe}\" tlgp-auto-generate"),
-            None => format!("\"{py_bin}\" \"{auto_script}\""),
-        };
+        let run_prefix = format!("\"{}\" tlgp-auto-generate", esc_quotes(&resolve_kounter_cli_bin()));
         let run_cmd_live = format!(
             "{run_prefix} --blueprint \"{blueprint_path}\" --capture-plan \"{capture_plan_path}\" --out-dir \"{auto_out_dir}\" --doc-mode {tlgp_mode}{delta_flags}{gdocs_flags}"
         );
@@ -1638,7 +1637,7 @@ pub fn build_tlgp_prompt(tasks_dir: &Path, task: &Value, options: &Value) -> Res
             "=== GIAO THUC TOC DO CAO (FAST TLGP — TOI UU 2-4 PHUT, GIU 100% CHAT LUONG) ===
    - Doc `feature_prescan.md` truoc, gom cac lenh `read_file` doc song song trong 1-2 luot, KHONG chay cac buoc tham do du thua.
    - Viet cot `description` va bang `interactions[]` theo van phong BA **suc tich, ro nghiep vu (1-2 cau ngan gon/dong, KHONG lap lai dai dong)** de giam 60% luong token dau ra ma van day du quy tac validate, trang thai va thong bao loi.
-   - Viet `capture_plan.json` + `blueprint.json` gon sach trong 1 luot -> chay 1 lenh `tlgp_auto_generate.py` -> chi doc **1 anh `_verify_grid.png`** de nghiem thu.".to_string()
+   - Viet `capture_plan.json` + `blueprint.json` gon sach trong 1 luot -> chay 1 lenh `tlgp-auto-generate` (Rust native) -> chi doc **1 anh `_verify_grid.png`** de nghiem thu.".to_string()
         } else {
             String::new()
         };
@@ -1646,16 +1645,16 @@ pub fn build_tlgp_prompt(tasks_dir: &Path, task: &Value, options: &Value) -> Res
         return Ok(join_non_empty(vec![
             shared_context,
             String::new(),
-            "=== CHE DO TU DONG HOA HOAN TOAN TLGP (LIVE CHROME DOM CAPTURE + AUTO-GENERATE ENGINE) ===".into(),
+            "=== CHE DO TU DONG HOA HOAN TOAN TLGP (LIVE CHROME DOM CAPTURE + RUST AUTO-GENERATE ENGINE) ===".into(),
             fast_mode_block,
             format!(
-                "4. QUAN TRONG: Kounter da chuan bi san bo 4 script dong bo trong `{}` (`tlgp_auto_generate.py`, `tlgp_live_capture.mjs`, `tlgp_git_delta.py`, `tlgp_gdocs_push.py`). TUYET DOI KHONG bat user khoanh tay hay goi MCP `launch_annotator` / `connect_to_annotator`.",
+                "4. QUAN TRONG: Kounter chay 100% bang engine Rust native (`tlgp-auto-generate`: tu dong ve khung do, sinh `.docx`, `spec.json`, phan tich Git Delta, day Google Docs va tu tai lai Muc luc) ket hop `tlgp_live_capture.mjs` (Node.js) trong `{}` de chup Live App. TUYET DOI KHONG doc hay chay bat ky script Python nao, KHONG bat user khoanh tay hay goi MCP `launch_annotator` / `connect_to_annotator`.",
                 path_str(&tlgp_root)
             ),
             prescan_block,
             capture_step,
             format!(
-                "6. SOAN `{blueprint_path}` THEO DUNG SCHEMA `tlgp_auto_generate.py` VA BO QUY TAC DANH SO TINH CHINH:
+                "6. SOAN `{blueprint_path}` THEO DUNG SCHEMA `tlgp-auto-generate` VA BO QUY TAC DANH SO TINH CHINH:
    - Phan tich codebase (`HTML`, `TS`, `SCSS`, `src/assets/i18n/vi.json`), TLNV va bao cao Git Delta (neu `docMode == \"upgrade\"` thi TUYET DOI chi dua Component them moi + phan UI/logic thay doi).
    - QUY TAC DANH SO & GOP COMPONENT BAT BUOC:
      1) **Thu tu Bottom-Up**: Component con co trang thai rieng (Bulk Bar / Filter Sidebar / Dropdown Menu / Popup / Modal / Bang mo rong cot) -> Man hinh tong o cuoi (`isScreen: true`).
@@ -1663,7 +1662,7 @@ pub fn build_tlgp_prompt(tasks_dir: &Path, task: &Value, options: &Value) -> Res
         * Cac khoi tinh nho hien san tren man hinh chinh va KHONG co trang thai mo rong rieng (khong click ra giao dien/popup/drawer/menu khac — VD: `Thanh tiêu đề` 4 don vi, `Thanh tìm kiếm và công cụ` 5 don vi): TUYET DOI KHONG tach thanh Component rieng le!
         * **Uu tien 1 (Gop thang vao Man hinh chinh)**: Dua truc tiep cac don vi do len Man hinh chinh de toi da hoa mat do <= 20 don vi/man hinh.
         * **Uu tien 2 (Gop 2 khoi tinh lien ke)**: Chi khi Man hinh chinh vuot qua 20 don vi khong nhung duoc het, hay GOP cac khoi tinh nho lien ke (VD: `Thanh tiêu đề` + `Thanh tìm kiếm & công cụ` -> 1 Component >= 8 don vi, <= 20).
-        * **Chi tach Component rieng** cho: (a) khoi co trang thai mo rong/giao dien rieng (Popup, Modal, Drawer/Sidebar loc, Dropdown/Menu, Thanh thao tac hang loat dong, Bang cuon ngang mo rong cot) hoac (b) khoi tinh lon (>= 8 don vi) khong vua man hinh chinh. (`tlgp_auto_generate.py` cung tu chay thuat toan `optimize_section_hierarchy` 2 pha de tu dong toi uu & gop lai).
+        * **Chi tach Component rieng** cho: (a) khoi co trang thai mo rong/giao dien rieng (Popup, Modal, Drawer/Sidebar loc, Dropdown/Menu, Thanh thao tac hang loat dong, Bang cuon ngang mo rong cot) hoac (b) khoi tinh lon (>= 8 don vi) khong vua man hinh chinh. (Engine Rust `tlgp-auto-generate` cung tu chay thuat toan `optimize_section_hierarchy` 2 pha de tu dong toi uu & gop lai).
      3) **Toi da hoa <= 20 don vi / component**: chi tiet nhat co the nhung <= 20; `Divider` gan `priority: 3` (thap nhat, tu bo truoc neu vuot 20); cap Label+Input gan chung `mergeGroup` de engine tu gop neu vuot 20.
      4) **Lap lai giong het nhau**: nhieu checkbox chon dong hoac icon lap lai tren nhieu hang -> CHI khoanh & danh so **1 dai dien duy nhat**.
      5) **Switch + Text**: cum nut gat Switch + nhan chu (vd cai dat an/hien cot) -> **tach thanh 2 don vi rieng** (`Switch` va `Text`).
@@ -2082,7 +2081,8 @@ mod tests {
         assert!(p.contains("CHE DO TLGP NANG CAP (DELTA-ONLY SO VOI NHANH `master`)"));
         assert!(p.contains("TUYET DOI CHI VIET NHUNG THAY DOI SO VOI NHANH GOC `master`"));
         assert!(p.contains("src/app/features/oa-management/employee-management"));
-        assert!(p.contains("tlgp_git_delta.py"));
+        assert!(!p.contains("tlgp_git_delta.py"), "prompt must not reference legacy Python scripts");
+        assert!(!p.contains("python3"), "prompt must not invoke python3");
     }
 
     #[test]
@@ -2105,8 +2105,10 @@ mod tests {
         )
         .unwrap();
         assert!(p.contains("CHE DO TU DONG HOA HOAN TOAN TLGP"));
-        assert!(p.contains("tlgp_auto_generate.py"));
+        assert!(p.contains("tlgp-auto-generate"));
         assert!(p.contains("tlgp_live_capture.mjs"));
+        assert!(!p.contains(".py"), "auto TLGP prompt must never reference legacy .py scripts");
+        assert!(!p.contains("python3"), "auto TLGP prompt must never invoke python3");
         assert!(p.contains("--blueprint"));
         assert!(p.contains("--capture-plan"));
         assert!(p.contains("--out-dir"));
@@ -2117,12 +2119,12 @@ mod tests {
         assert!(!p.contains("connect_to_annotator(url="));
         assert!(!p.contains("KHONG tu ve lai anh bang Pillow"));
 
-        // Verify all 4 sibling scripts materialized in <task>/tlgp/
+        // Verify ONLY Node.js capture helper is materialized and ZERO legacy `.py` files exist in <task>/tlgp/
         let tlgp_root = dir.join(&id).join("tlgp");
-        assert!(tlgp_root.join("tlgp_auto_generate.py").is_file());
         assert!(tlgp_root.join("tlgp_live_capture.mjs").is_file());
-        assert!(tlgp_root.join("tlgp_git_delta.py").is_file());
-        assert!(tlgp_root.join("tlgp_gdocs_push.py").is_file());
+        assert!(!tlgp_root.join("tlgp_auto_generate.py").exists());
+        assert!(!tlgp_root.join("tlgp_git_delta.py").exists());
+        assert!(!tlgp_root.join("tlgp_gdocs_push.py").exists());
 
         // Verify list_auto_annotated_groups discovers PNGs in tlgp/**/annotated/
         let ann_dir = tlgp_root.join("danh-sach").join("annotated");

@@ -17,6 +17,7 @@ use crate::tasks::{task_dir, task_id_of};
 use crate::tlgp::{extract_google_doc_id, gdocs_plugin_dir, home};
 use crate::util::{js, path_str};
 
+#[cfg(test)]
 const TLGP_GDOCS_PUSH_PY: &str = include_str!("scripts/tlgp_gdocs_push.py");
 
 static RE_TAB_PARAM: Lazy<Regex> =
@@ -536,8 +537,8 @@ fn normalize_toc_array(raw: &Value) -> Vec<Value> {
         .collect()
 }
 
-/// Write/refresh `tlgp_gdocs_push.py` inside the task's `tlgp/` directory so both direct UI push
-/// and `agy` agent runs share the exact same tested script.
+/// Test-only helper for Python/Rust parity tests (`tlgp_gdocs_push.py` is never written in production).
+#[cfg(test)]
 pub fn materialize_push_script(target_dir: &Path) -> Result<PathBuf> {
     std::fs::create_dir_all(target_dir)?;
     let script_path = target_dir.join("tlgp_gdocs_push.py");
@@ -611,7 +612,8 @@ pub fn push_to_google_doc(tasks_dir: &Path, task: &Value, options: &Value) -> Re
         bail!("Không có spec.json nào để đẩy lên Google Docs.");
     }
 
-    let script_path = materialize_push_script(&tdir.join("tlgp")).ok();
+    // Production Google Docs push runs 100% natively in Rust (`tlgp-engine`); remove any stale `.py`.
+    let _ = std::fs::remove_file(tdir.join("tlgp").join("tlgp_gdocs_push.py"));
     let stop_heading = js::trim_str(options.get("stopHeading"));
 
     let push_opts = tlgp_engine::gdocs_push::PushOptions {
@@ -641,9 +643,6 @@ pub fn push_to_google_doc(tasks_dir: &Path, task: &Value, options: &Value) -> Re
         obj.insert("items".into(), prepared["items"].clone());
         obj.insert("screenCount".into(), prepared["screenCount"].clone());
         obj.insert("engine".into(), json!("rust"));
-        if let Some(sp) = script_path {
-            obj.insert("scriptPath".into(), json!(path_str(&sp)));
-        }
     }
     Ok(result)
 }
