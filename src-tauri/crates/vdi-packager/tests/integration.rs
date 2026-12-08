@@ -1185,3 +1185,91 @@ fn dry_run_apply_on_ref_verifies_pass1_pass2_and_detects_conflicts_cleanly() {
     // Real working tree remains untouched (still on feat/my-change with clean tracked files)
     assert!(read(repo.path(), "src/app/shared/helper.ts").contains("return 10"));
 }
+
+#[test]
+fn replacement_hunk_not_skipped_when_identical_added_block_exists_elsewhere() {
+    let repo = setup_repo();
+    let d = repo.path();
+    let base_scss = "\
+.modal-primary-btn {
+  box-sizing: border-box;
+
+  &:hover:not(:disabled) {
+    background: #2d2d48;
+  }
+
+  &:disabled {
+    opacity: 0.45;
+    cursor: not-allowed;
+  }
+}
+
+.other-section {
+  display: flex;
+  gap: 8px;
+}
+
+.toolbar-submit-btn {
+  padding: 8px 16px;
+  box-sizing: border-box;
+
+  &:hover {
+    background: #2d2d48;
+  }
+}
+";
+    let target_scss = "\
+.modal-primary-btn {
+  box-sizing: border-box;
+
+  &:hover:not(:disabled) {
+    background: #2d2d48;
+  }
+
+  &:disabled {
+    opacity: 0.45;
+    cursor: not-allowed;
+  }
+}
+
+.other-section {
+  display: flex;
+  gap: 8px;
+}
+
+.toolbar-submit-btn {
+  padding: 8px 16px;
+  box-sizing: border-box;
+
+  &:hover:not(:disabled) {
+    background: #2d2d48;
+  }
+
+  &:disabled {
+    opacity: 0.45;
+    cursor: not-allowed;
+  }
+}
+";
+
+    git(d, &["checkout", "-q", "master"]);
+    write(d, "src/app/features/employee-management.scss", base_scss.as_bytes());
+    commit_all(d, "add employee-management.scss");
+
+    git(d, &["checkout", "-q", "-B", "feat-scss-dup-block"]);
+    write(d, "src/app/features/employee-management.scss", target_scss.as_bytes());
+    commit_all(d, "update toolbar-submit-btn hover/disabled states");
+
+    let res = pack_vdi_scripts(
+        d,
+        &VdiOptions {
+            scope: "branch".into(),
+            base_ref: "master".into(),
+            ..Default::default()
+        },
+    )
+    .expect("replacement hunk must not be falsely skipped when identical block exists earlier");
+    assert_eq!(res["selfTestPassed"], serde_json::json!(true));
+    assert_eq!(res["counts"]["tier2"], serde_json::json!(1));
+}
+

@@ -181,13 +181,6 @@ function isHunkAlreadyApplied(lines, h, useTrim) {
     if (remDistinct && findSubarrayAll(lines, rem, useTrim).length === 0) {
       return true;
     }
-    const addNonEmpty = nonEmptyLines(add);
-    if (
-      (addNonEmpty.length >= 4 || (addNonEmpty.length >= 3 && addNonEmpty.some(isDistinctiveAnchorLine))) &&
-      findSubarrayAll(lines, add, useTrim).length > 0
-    ) {
-      return true;
-    }
     return false;
   }
 
@@ -270,14 +263,10 @@ function isHunkAlreadyApplied(lines, h, useTrim) {
   }
 
   // Replacement hunk (rem.length > 0 && add.length > 0)
+  // If the exact unpatched [pre, rem, post] slot is still intact in the file,
+  // this replacement hunk has NOT been applied yet -- even if identical `add` lines
+  // already appear elsewhere in the file (e.g. another button's :hover/:disabled CSS block).
   if (findSubarrayAll(lines, [...pre, ...rem, ...post], useTrim).length > 0) {
-    const addNonEmpty = nonEmptyLines(add);
-    if (
-      (addNonEmpty.length >= 4 || (addNonEmpty.length >= 3 && addNonEmpty.some(isDistinctiveAnchorLine))) &&
-      findSubarrayAll(lines, add, useTrim).length > 0
-    ) {
-      return true;
-    }
     return false;
   }
   if (findSubarrayAll(lines, [...pre, ...rem], useTrim).length === 0) {
