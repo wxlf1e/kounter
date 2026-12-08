@@ -308,7 +308,7 @@ fn build_commit_segments(
     include_working_tree: bool,
 ) -> Result<(ScopeInfo, Vec<CommitSegment>)> {
     if selected.is_empty() && !include_working_tree {
-        bail!("Vui long chon it nhat 1 commit hoac Working Tree tren cay Git de dong goi.");
+        bail!("Vui lòng chọn ít nhất 1 commit hoặc thay đổi chưa commit (Working Tree) trên cây Git để đóng gói.");
     }
 
     let head_sha = git::run_str(repo, &["rev-parse", "HEAD"])?.trim().to_string();
@@ -595,7 +595,7 @@ fn resolve_scope(repo: &Path, opts: &VdiOptions) -> Result<ScopeInfo> {
 
     if scope == "custom" {
         if custom.is_empty() {
-            bail!("Vui long nhap dai commit tuy chinh (VD: abc1234..HEAD).");
+            bail!("Vui lòng nhập dải commit tùy chỉnh (VD: abc1234..HEAD).");
         }
         if custom.contains("...") {
             let parts: Vec<&str> = custom.split("...").collect();

@@ -73,7 +73,14 @@
       ui.appInfo = await getAppInfo();
       tasks.defaultRepoPath = dir;
       await refreshEnvCheck();
-      toasts.success(`Đã gắn Repo mặc định: ${dir}`);
+      if (tasks.tasks.length === 0) {
+        // First run: create the first Feature right away (named after the current branch) so the user lands in a
+        // working tool instead of having to understand and click Step 3.
+        await tasks.create();
+        toasts.success(`Đã chọn Repo và tạo Feature đầu tiên theo nhánh hiện tại.`);
+      } else {
+        toasts.success(`Đã gắn Repo mặc định: ${dir}`);
+      }
     } catch (err) {
       toasts.error(errMessage(err), { title: 'Chọn Repo mặc định' });
     } finally {

@@ -1073,7 +1073,7 @@ fn build_direct_chat_prompt(task: &Value, mode_s: &str, followup: &str) -> Strin
 pub fn start_agy_run(state: &Arc<AppState>, task: &mut Value, opts: RunOptions) -> Result<Value> {
     let task_id = task_id_of(task);
     if state.active_runs.lock().map(|r| r.contains_key(&task_id)).unwrap_or(false) {
-        bail!("Feature nay dang co mot phien Antigravity dang chay.");
+        bail!("Feature này đang có một phiên AI đang chạy. Hãy đợi xong hoặc bấm Dừng trước.");
     }
     let repo_path = js::trim_str(task.get("repoPath"));
     if repo_path.is_empty() {

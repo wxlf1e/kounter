@@ -22,7 +22,7 @@ fn safe_id(id: &str) -> String {
 pub fn task_dir(tasks_dir: &Path, task_id: &str) -> Result<PathBuf> {
     let safe = safe_id(task_id);
     if safe.is_empty() {
-        bail!("Invalid taskId");
+        bail!("Mã Feature không hợp lệ");
     }
     Ok(tasks_dir.join(safe))
 }
@@ -31,7 +31,7 @@ pub fn task_dir(tasks_dir: &Path, task_id: &str) -> Result<PathBuf> {
 pub fn screen_dir(tasks_dir: &Path, task_id: &str, screen_id: &str) -> Result<PathBuf> {
     let safe = safe_id(screen_id);
     if safe.is_empty() {
-        bail!("Invalid screenId");
+        bail!("Mã màn hình không hợp lệ");
     }
     Ok(task_dir(tasks_dir, task_id)?.join("screens").join(safe))
 }

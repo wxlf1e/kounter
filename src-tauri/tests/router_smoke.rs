@@ -1072,3 +1072,34 @@ async fn commercial_routes_stack_profile_vdi_dry_run_bizflow_bridge_and_tlgp_inf
     assert_eq!(exported["actionCount"], 1);
     assert!(std::path::Path::new(exported["draftMdPath"].as_str().unwrap()).is_file());
 }
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn untitled_feature_is_named_after_current_branch_until_user_renames() {
+    let tmp = tempfile::tempdir().unwrap();
+    let tasks_dir = tmp.path().join("tasks");
+    let repo = tmp.path().join("repo");
+    std::fs::create_dir_all(&repo).unwrap();
+    git(&repo, &["init", "-q", "-b", "feat/orders"]);
+    git(&repo, &["config", "user.email", "t@kounter.local"]);
+    git(&repo, &["config", "user.name", "Tester"]);
+    std::fs::write(repo.join("app.ts"), "export const a = 1;\n").unwrap();
+    git(&repo, &["add", "-A"]);
+    git(&repo, &["commit", "-q", "-m", "init"]);
+    let state = Arc::new(AppState::new(tasks_dir.clone(), repo.clone(), 0));
+
+    let (st, data) = call(&state, "POST", "/api/tasks", json!({})).await;
+    assert_eq!(st, 201);
+    assert_eq!(data["task"]["title"], "feat/orders");
+    assert_eq!(data["task"]["gitBranch"], "feat/orders");
+    assert_eq!(data["task"]["titleAuto"], true);
+    let task_id = data["task"]["id"].as_str().unwrap().to_string();
+
+    let (st, data) = call(&state, "PATCH", &format!("/api/tasks/{task_id}"), json!({ "title": "Đơn hàng" })).await;
+    assert_eq!(st, 200);
+    assert_eq!(data["task"]["title"], "Đơn hàng");
+    assert!(data["task"].get("titleAuto").is_none(), "user rename must drop the auto-title flag");
+
+    // An explicit title is never marked as auto-generated.
+    let (_, data) = call(&state, "POST", "/api/tasks", json!({ "title": "Smoke" })).await;
+    assert!(data["task"].get("titleAuto").is_none());
+}

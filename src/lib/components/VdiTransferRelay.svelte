@@ -327,7 +327,7 @@
             <div class="flex flex-wrap items-center justify-between gap-2">
               <div class="flex items-center gap-1.5 text-[11px] font-medium text-fg-strong">
                 <FlaskConical size={12} class="shrink-0 text-muted" aria-hidden="true" />
-                <span>Chạy thử an toàn trên nhánh đích (Dry-run Pass 1 &amp; 2)</span>
+                <span title="Áp thử gói lên một bản sao tạm của nhánh đích (2 lượt) để chắc chắn không xung đột và chạy lại cũng không hỏng — code thật không bị đụng tới">Chạy thử trên nhánh đích trước khi gửi</span>
               </div>
               <div class="flex items-center gap-1.5">
                 <input
@@ -377,7 +377,7 @@
                   <div class="flex flex-wrap items-center justify-between gap-1.5">
                     <span class="inline-flex items-center gap-1.5 font-medium">
                       <CheckCircle2 size={12} class="shrink-0" />
-                      Đạt 100% trên <code class="font-mono">{dryRunResult.targetRef}@{dryRunResult.targetSha}</code> (Pass 1 + Pass 2 idempotent)
+                      Đạt 100% trên <code class="font-mono">{dryRunResult.targetRef}@{dryRunResult.targetSha}</code> (áp 2 lần vẫn đúng)
                     </span>
                     <span class="font-mono text-[10px] opacity-80 tabular-nums">
                       {dryRunResult.changedCount} file · {dryRunResult.durationMs}ms

@@ -401,7 +401,7 @@ pub fn ingest_figma_bundle(tasks_dir: &Path, task: &mut Value, bundle: &Value) -
                     Some(Value::String(s)) => s.clone(),
                     _ => {
                         let _ = std::fs::remove_dir_all(&assets_tmp);
-                        bail!("Asset \"{prefixed}\" is missing base64 data");
+                        bail!("Asset \"{prefixed}\" thiếu dữ liệu base64");
                     }
                 };
                 let raw_bytes = js::decode_base64(&b64);
@@ -645,7 +645,8 @@ pub fn ingest_figma_bundle(tasks_dir: &Path, task: &mut Value, bundle: &Value) -
 
     let title = task.get("title");
     let title_s = title.and_then(Value::as_str);
-    if !js::truthy(title) || title_s == Some("New Feature") || title_s == Some("Figma Design") {
+    let title_auto = task.get("titleAuto").and_then(Value::as_bool).unwrap_or(false);
+    if !js::truthy(title) || title_auto || title_s == Some("New Feature") || title_s == Some("Figma Design") {
         let file_name = meta.and_then(|m| m.get("fileName"));
         let new_title = if js::truthy(file_name) {
             file_name.cloned()
@@ -657,6 +658,7 @@ pub fn ingest_figma_bundle(tasks_dir: &Path, task: &mut Value, bundle: &Value) -
         match new_title {
             Some(v) => {
                 obj_mut(task).insert("title".into(), v);
+                obj_mut(task).shift_remove("titleAuto");
             }
             None => {
                 obj_mut(task).shift_remove("title");

@@ -242,7 +242,7 @@ pub async fn launch_annotator_fast(state: Arc<AppState>, task: Value, options: &
                 .map(|c| c.to_string())
                 .unwrap_or_else(|| "null".into());
             let tail = err_buf.lock().map(|g| tail_chars(&g, 300)).unwrap_or_default();
-            send_port(&port_tx, Err(format!("Annotator thoat som (code {code}): {tail}")));
+            send_port(&port_tx, Err(format!("Annotator đã thoát sớm (mã {code}): {tail}")));
 
             let url = registered_url.lock().ok().and_then(|g| g.clone());
             let Some(url) = url else { return };
@@ -267,11 +267,11 @@ pub async fn launch_annotator_fast(state: Arc<AppState>, task: Value, options: &
     let port = match tokio::time::timeout(Duration::from_secs(8), port_rx).await {
         Ok(Ok(Ok(p))) => p,
         Ok(Ok(Err(msg))) => bail!(msg),
-        Ok(Err(_)) => bail!("Annotator thoat som"),
+        Ok(Err(_)) => bail!("Annotator đã thoát sớm"),
         Err(_) => {
             kill_term(pid);
             let tail = err_buf.lock().map(|g| tail_chars(&g, 300)).unwrap_or_default();
-            bail!("Khoi dong Annotator qua thoi gian cho. {tail}");
+            bail!("Khởi động Annotator quá thời gian chờ. {tail}");
         }
     };
 
@@ -299,7 +299,7 @@ pub async fn launch_annotator_fast(state: Arc<AppState>, task: Value, options: &
             }
         }
         let tail = err_buf.lock().map(|g| tail_chars(&g, 300)).unwrap_or_default();
-        bail!("Annotator thoat som: {tail}");
+        bail!("Annotator đã thoát sớm: {tail}");
     }
 
     let task_mu = state.task_lock_for(&task_id);

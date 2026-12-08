@@ -416,7 +416,7 @@
         )}"
         title="Chỉ chọn các commit mới kể từ lần đóng gói VDI gần nhất trên nhánh này"
       >
-        <Sparkles size={10} /> Mới từ lần trước ({sinceLastPackCommits.length}{wtCount > 0 ? '+WT' : ''})
+        <Sparkles size={10} /> Mới từ lần trước ({sinceLastPackCommits.length}{wtCount > 0 ? ' + chưa commit' : ''})
       </button>
     {/if}
     {#if branchCommits.length > 0}
@@ -428,7 +428,7 @@
           'neutral',
         )}"
       >
-        Cả nhánh ({branchCommits.length}{wtCount > 0 ? '+WT' : ''})
+        Cả nhánh ({branchCommits.length}{wtCount > 0 ? ' + chưa commit' : ''})
       </button>
     {/if}
     {#if showOutgoingPill}
@@ -440,7 +440,7 @@
           'neutral',
         )}"
       >
-        Outgoing ({outgoingCommits.length}{wtCount > 0 ? '+WT' : ''})
+        Chưa push ({outgoingCommits.length}{wtCount > 0 ? ' + chưa commit' : ''})
       </button>
     {/if}
     {#if commits.length > 0}
@@ -501,11 +501,11 @@
           </span>
           <span class="truncate text-[11.5px] font-semibold text-fg-strong">
             {#if bulkState === 'all'}
-              Đã chọn tất cả ({selectedShas.length}{includeWorkingTree ? ' + WT' : ''})
+              Đã chọn tất cả ({selectedShas.length}{includeWorkingTree ? ' + chưa commit' : ''})
             {:else if bulkState === 'partial'}
-              Đã chọn {selectedShas.length}/{bulkTargetCommits.length} commit{includeWorkingTree ? ' + WT' : ''}
+              Đã chọn {selectedShas.length}/{bulkTargetCommits.length} commit{includeWorkingTree ? ' + chưa commit' : ''}
             {:else}
-              Chọn tất cả ({bulkTargetCommits.length} commit{wtCount > 0 ? ' + WT' : ''})
+              Chọn tất cả ({bulkTargetCommits.length} commit{wtCount > 0 ? ' + chưa commit' : ''})
             {/if}
           </span>
         </button>

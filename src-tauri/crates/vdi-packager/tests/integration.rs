@@ -443,7 +443,7 @@ fn custom_and_latest_scopes_with_state_file() {
         },
     )
     .unwrap_err();
-    assert!(err.to_string().contains("Vui long nhap dai commit"));
+    assert!(err.to_string().contains("Vui lòng nhập dải commit"));
 
     // latest without state: HEAD~1..WORKTREE
     let state_dir = tempfile::tempdir().unwrap();

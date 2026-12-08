@@ -317,35 +317,34 @@
 
               <OnboardingReadinessCard />
 
+              <!-- Direct entry points: users pick the job they came for; the Feature workspace is created behind the scenes. -->
               <div class="grid w-full grid-cols-1 gap-3 text-left sm:grid-cols-3">
-                <div class="flex flex-col gap-2 rounded-card border border-line bg-surface p-4">
-                  <div class="flex items-center gap-2 text-fg-strong">
-                    <KounterIcon name="bugfix" size={15} />
-                    <span class="text-[12px] font-semibold">Fix Bug</span>
-                  </div>
-                  <p class="font-prose text-[13.5px] leading-relaxed text-muted">
-                    Soi lỗi FE/BE từ JSON Network, sửa tập trung theo luồng và tạo sẵn câu trả lời tester.
-                  </p>
-                </div>
-                <div class="flex flex-col gap-2 rounded-card border border-line bg-surface p-4">
-                  <div class="flex items-center gap-2 text-fg-strong">
-                    <KounterIcon name="bizflow" size={15} />
-                    <span class="text-[12px] font-semibold">Hiểu nghiệp vụ</span>
-                  </div>
-                  <p class="font-prose text-[13.5px] leading-relaxed text-muted">
-                    Gộp Tài liệu Nghiệp vụ (TLNV), API và Figma thành sổ tay: màn nào gọi API nào, tra cứu trong 5 giây lúc họp.
-                  </p>
-                </div>
-                <div class="flex flex-col gap-2 rounded-card border border-line bg-surface p-4">
-                  <div class="flex items-center gap-2 text-fg-strong">
-                    <KounterIcon name="vdi" size={15} />
-                    <span class="text-[12px] font-semibold">Đóng gói VDI</span>
-                  </div>
-                  <p class="font-prose text-[13.5px] leading-relaxed text-muted">
-                    Chép code mới sang máy VDI không mạng: tự nhớ lần gói trước theo nhánh, giữ ảnh nguyên gốc, chạy thử trước khi gửi.
-                  </p>
-                </div>
+                {#each [
+                  { tab: 'bugfix' as const, title: 'Fix Bug', desc: 'Dán bug từ tester, biết ngay lỗi do FE hay BE, AI sửa đúng chỗ và soạn sẵn câu trả lời.' },
+                  { tab: 'bizflow' as const, title: 'Hiểu nghiệp vụ', desc: 'Gộp tài liệu nghiệp vụ, API và Figma thành sổ tay: màn nào gọi API nào, tra cứu trong 5 giây lúc họp.' },
+                  { tab: 'vdi' as const, title: 'Đóng gói VDI', desc: 'Chép code mới sang máy VDI không mạng mà không ghi đè code đồng nghiệp, chạy thử trước khi gửi.' },
+                ] as card (card.tab)}
+                  <button
+                    type="button"
+                    disabled={tasks.loading}
+                    onclick={() => void tasks.create(undefined, card.tab)}
+                    class="group flex flex-col gap-2 rounded-card border border-line bg-surface p-4 text-left transition-colors hover:border-line-strong hover:bg-surface-2 disabled:opacity-50"
+                  >
+                    <div class="flex items-center gap-2 text-fg-strong">
+                      <KounterIcon name={card.tab} size={15} />
+                      <span class="text-[12px] font-semibold">{card.title}</span>
+                    </div>
+                    <p class="font-prose text-[13.5px] leading-relaxed text-muted">{card.desc}</p>
+                    <span class="mt-auto text-[11.5px] font-medium text-fg-strong group-hover:underline">Bắt đầu →</span>
+                  </button>
+                {/each}
               </div>
+              <p class="flex flex-wrap items-center justify-center gap-x-3 gap-y-1 text-[12px] text-muted">
+                <span>Khi làm màn hình mới:</span>
+                <button type="button" class="text-fg hover:underline" onclick={() => void tasks.create(undefined, 'inputs')}>Figma → Code</button>
+                <button type="button" class="text-fg hover:underline" onclick={() => void tasks.create(undefined, 'live')}>Soi CSS so với Figma</button>
+                <button type="button" class="text-fg hover:underline" onclick={() => void tasks.create(undefined, 'tlgp')}>Viết tài liệu giải pháp (TLGP)</button>
+              </p>
             </div>
           </div>
         {/if}

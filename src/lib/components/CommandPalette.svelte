@@ -108,7 +108,7 @@
       hint: `${modKey}N`,
       icon: Plus,
       keywords: 'new feature tao moi',
-      run: () => tasks.create(q || 'New Feature'),
+      run: () => tasks.create(q || undefined),
     });
 
     if (gitStore.isGitRepo) {

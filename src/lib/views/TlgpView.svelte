@@ -1484,8 +1484,15 @@
           <div class="flex flex-col gap-2.5 p-3.5">
             <div class="flex items-center justify-between gap-2">
               <span class="text-[11.5px] font-medium text-fg-strong">Nhánh &amp; Phạm vi</span>
-              <Button size="xs" variant="ghost" icon={ScanSearch} loading={analyzingDelta} onclick={analyzeGitDelta}>
-                Quét Delta
+              <Button
+                size="xs"
+                variant="ghost"
+                icon={ScanSearch}
+                loading={analyzingDelta}
+                onclick={analyzeGitDelta}
+                title="So nhánh đang viết với nhánh gốc để chỉ viết TLGP cho phần đã thay đổi"
+              >
+                Quét thay đổi
               </Button>
             </div>
 

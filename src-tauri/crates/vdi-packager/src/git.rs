@@ -30,7 +30,7 @@ pub fn run(repo: &Path, args: &[&str]) -> Result<Vec<u8>> {
     if !out.status.success() {
         let stderr = String::from_utf8_lossy(&out.stderr).trim().to_string();
         let msg = if stderr.is_empty() {
-            format!("Command failed: git -C {} {}", repo.display(), args.join(" "))
+            format!("Lệnh git thất bại: git -C {} {}", repo.display(), args.join(" "))
         } else {
             stderr
         };

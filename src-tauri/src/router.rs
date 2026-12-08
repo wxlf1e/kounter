@@ -908,7 +908,8 @@ async fn route(
     if method == "POST" && path == "/api/tasks" {
         let _guard = state.task_lock.lock().await;
         let init_settings = state.current_settings();
-        let title = if js::truthy(body.get("title")) { body["title"].clone() } else { json!("New Feature") };
+        let explicit_title = js::truthy(body.get("title"));
+        let title = if explicit_title { body["title"].clone() } else { json!("New Feature") };
         let mut task = tasks::create_empty_task(&tasks_dir, &default_repo, title)?;
         apply_default_settings_to_task(&mut task, &init_settings);
         if js::truthy(body.get("repoPath")) {
@@ -925,6 +926,14 @@ async fn route(
                     obj_mut(&mut task).insert("gitBranch".into(), json!(cur_b));
                 }
             }
+        }
+        // Without an explicit title, name the Feature after its Git branch (meaningful for new users) and mark the
+        // title as auto-generated so a later Figma push may still replace it with the Figma file name.
+        if !explicit_title {
+            let branch = js::trim_str(task.get("gitBranch"));
+            let auto_title = if branch.is_empty() { "Feature mới".to_string() } else { branch };
+            obj_mut(&mut task).insert("title".into(), json!(auto_title));
+            obj_mut(&mut task).insert("titleAuto".into(), json!(true));
         }
         write_task(&tasks_dir, &mut task)?;
         let tid = tasks::task_id_of(&task);
@@ -1433,6 +1442,10 @@ async fn route(
                 if let Some(v) = body.get(key) {
                     obj_mut(&mut task).insert(key.into(), v.clone());
                 }
+            }
+            if body.get("title").is_some() {
+                // A user-chosen title must never be overwritten by a later Figma push.
+                obj_mut(&mut task).shift_remove("titleAuto");
             }
             let has_tlnv = task.get("tlnvFiles").and_then(Value::as_array).map(|a| !a.is_empty()).unwrap_or(false);
             if body.get("tlnvScope").is_some() && has_tlnv {
@@ -2210,7 +2223,7 @@ fn open_in_file_manager(target: &Path, reveal: bool) -> Result<()> {
         let out = cmd.arg(target).output()?;
         if !out.status.success() {
             bail!(
-                "Command failed: open {}\n{}",
+                "Không mở được Finder cho {}\n{}",
                 target.display(),
                 String::from_utf8_lossy(&out.stderr)
             );
@@ -2252,7 +2265,7 @@ fn open_in_file_manager(target: &Path, reveal: bool) -> Result<()> {
         let out = std::process::Command::new("xdg-open").arg(open_target).output()?;
         if !out.status.success() {
             bail!(
-                "Command failed: xdg-open {}\n{}",
+                "Không mở được trình quản lý file (xdg-open) cho {}\n{}",
                 open_target.display(),
                 String::from_utf8_lossy(&out.stderr)
             );

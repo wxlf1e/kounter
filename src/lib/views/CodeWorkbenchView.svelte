@@ -1084,11 +1084,11 @@
       <div class="flex flex-1 flex-col items-center justify-center gap-3 p-8 text-center text-muted">
         <FileCode2 size={28} class="opacity-45" />
         <div class="max-w-md">
-          <p class="text-[13.5px] font-medium text-fg-strong">AI Review &amp; Git Workbench</p>
+          <p class="text-[13.5px] font-medium text-fg-strong">Xem nhanh Code &amp; Diff</p>
           <p class="mt-1 text-[12px] leading-relaxed">
             {loadingFile
               ? 'Đang mở file…'
-              : 'Mở file từ danh sách Thay đổi Git (tự nhảy tới dòng sửa + vạch màu xanh/vàng/đỏ) hoặc tìm nhanh ở tab Files. Bôi đen đoạn code bất kỳ để gửi thẳng sang Antigravity Chat, chuyển nhanh Code | Diff, hoặc nhấn Ctrl+` mở Terminal.'}
+              : `Mở file từ danh sách Thay đổi Git (tự nhảy tới dòng sửa + vạch màu xanh/vàng/đỏ) hoặc tìm nhanh ở tab Files. Bôi đen đoạn code bất kỳ để gửi thẳng sang ${ui.agentLabel} Chat, chuyển nhanh Code | Diff, hoặc nhấn Ctrl+\` mở Terminal.`}
           </p>
         </div>
       </div>

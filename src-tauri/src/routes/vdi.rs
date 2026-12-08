@@ -180,7 +180,7 @@ fn pbcopy(content: &[u8]) -> Result<()> {
         }
         let out = child.wait_with_output()?;
         if !out.status.success() {
-            bail!("Command failed: pbcopy\n{}", String::from_utf8_lossy(&out.stderr));
+            bail!("Không copy được vào clipboard (pbcopy lỗi). Hãy thử lại.\n{}", String::from_utf8_lossy(&out.stderr));
         }
         return Ok(());
     }
@@ -205,7 +205,7 @@ fn pbcopy(content: &[u8]) -> Result<()> {
         }
         let out = child.wait_with_output()?;
         if !out.status.success() {
-            bail!("Command failed: Set-Clipboard\n{}", String::from_utf8_lossy(&out.stderr));
+            bail!("Không copy được vào clipboard (Set-Clipboard lỗi). Hãy thử lại.\n{}", String::from_utf8_lossy(&out.stderr));
         }
         return Ok(());
     }
@@ -228,7 +228,7 @@ fn pbcopy(content: &[u8]) -> Result<()> {
         }
         let out = child.wait_with_output()?;
         if !out.status.success() {
-            bail!("Command failed: {bin}\n{}", String::from_utf8_lossy(&out.stderr));
+            bail!("Không copy được vào clipboard ({bin} lỗi). Trên Linux cần cài xclip hoặc wl-clipboard.\n{}", String::from_utf8_lossy(&out.stderr));
         }
         return Ok(());
     }

@@ -16,6 +16,7 @@
     Eye,
     FileCode,
     FileText,
+    FolderOpen,
     ImageOff,
     Layers,
     Link2,
@@ -1265,6 +1266,20 @@
     const dropped = Array.from(e.dataTransfer?.files ?? []);
     if (dropped.length > 0) void tasks.uploadDocFiles(activeDocCategory, dropped);
   }
+
+  let openingPluginDir = $state(false);
+
+  async function openFigmaPluginFolder(): Promise<void> {
+    if (openingPluginDir) return;
+    openingPluginDir = true;
+    try {
+      await api('/api/open-system-path', { method: 'POST', body: { target: 'figmaPlugin' } });
+    } catch (err) {
+      toasts.error(errMessage(err), { title: 'Mở thư mục plugin Figma' });
+    } finally {
+      openingPluginDir = false;
+    }
+  }
 </script>
 
 <svelte:window onkeydown={onWindowKeydown} />
@@ -1322,6 +1337,33 @@
             Chọn các Frame trên <strong class="font-medium text-fg">Figma Desktop</strong> rồi gửi trực tiếp sang từ Plugin Kounter.
           </p>
         </div>
+        <!-- First-time setup guide: the plugin is the only way frames arrive, so explain how to install it right here. -->
+        <ol class="w-full max-w-md space-y-1.5 rounded-card border border-line bg-surface p-3.5 text-left text-[12px] leading-relaxed text-muted">
+          <li>
+            <span class="font-mono text-[10.5px] font-semibold text-fg-strong">1.</span>
+            Cài plugin (chỉ làm 1 lần): trên Figma Desktop vào
+            <strong class="font-medium text-fg">Plugins → Development → Import plugin from manifest…</strong>
+            rồi chọn file <code class="font-mono text-fg">manifest.json</code> trong thư mục plugin.
+          </li>
+          <li>
+            <span class="font-mono text-[10.5px] font-semibold text-fg-strong">2.</span>
+            Chọn các Frame cần làm → mở plugin <strong class="font-medium text-fg">Kounter</strong> → bấm Gửi.
+          </li>
+          <li class="flex items-center gap-1.5">
+            <span class="font-mono text-[10.5px] font-semibold text-fg-strong">3.</span>
+            <span>Kết nối với Figma:</span>
+            {#if ui.bridge === 'online'}
+              <span class="font-medium text-success">sẵn sàng nhận frame</span>
+            {:else if ui.bridge === 'connecting'}
+              <span class="text-muted">đang kết nối…</span>
+            {:else}
+              <span class="font-medium text-danger">chưa bật — hãy mở lại Kounter</span>
+            {/if}
+          </li>
+        </ol>
+        <Button size="xs" variant="outline" icon={FolderOpen} loading={openingPluginDir} onclick={() => void openFigmaPluginFolder()}>
+          Mở thư mục plugin
+        </Button>
       </div>
     {:else}
       <div class="grid min-h-0 flex-1 grid-cols-1 divide-y divide-line @min-[860px]:grid-cols-[minmax(0,1.45fr)_minmax(350px,0.85fr)] @min-[860px]:divide-x @min-[860px]:divide-y-0">
@@ -1444,7 +1486,7 @@
                 >
                   <ChevronRight size={12} class={cx('transition-transform', codeOpen && 'rotate-90')} />
                   <CodeXml size={11.5} aria-hidden="true" />
-                  Assets ({screen.assets?.length ?? 0}) &amp; Mã IR
+                  Assets ({screen.assets?.length ?? 0}) &amp; dữ liệu thiết kế
                 </button>
 
                 {#if (screen.assets?.length ?? 0) > 0}

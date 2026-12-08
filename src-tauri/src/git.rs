@@ -18,7 +18,7 @@ pub fn exec_capture_bytes(program: &str, args: &[&str], cwd: &Path) -> Result<Ve
         .map_err(|e| format!("spawnSync {program} {e}"))?;
     if !out.status.success() {
         return Err(format!(
-            "Command failed: {} {}\n{}",
+            "Lệnh thất bại: {} {}\n{}",
             program,
             args.join(" "),
             String::from_utf8_lossy(&out.stderr).trim()

@@ -595,7 +595,7 @@
       const cssErrs = res.auditReport?.cssIssueCount ?? res.auditReport?.issueCount ?? 0;
       const scoreTxt =
         typeof res.auditReport?.specScorePct === 'number'
-          ? `Spec CSS ${res.auditReport.specScorePct.toFixed(0)}% · `
+          ? `Khớp Figma ${res.auditReport.specScorePct.toFixed(0)}% · `
           : '';
       const screenLabel = res.matchedScreenName || activeScreen?.name || 'màn hiện tại';
       if (cssErrs === 0) {
@@ -634,7 +634,7 @@
     const plannedCount = allAuditableFrames.length > 0 ? allAuditableFrames.length : primaryRouteScreens.length;
     toasts.show(
       headlessMode
-        ? `Đang chạy Chrome Headless ngầm soi toàn bộ ${plannedCount} case Figma (tự ép rỗng / lỗi / loading / mở component)…`
+        ? `Đang chạy Chrome ngầm soi toàn bộ ${plannedCount} case Figma (tự ép rỗng / lỗi / loading / mở component)…`
         : `Đang soi ngầm toàn bộ ${plannedCount} case Figma trên tab nền (tự ép rỗng / lỗi / loading / click mở component)…`,
       'neutral',
       4500,
@@ -690,7 +690,7 @@
       const cssErrs = res.clusterAudit?.cssIssueCount ?? res.clusterAudit?.issueCount ?? 0;
       const scoreTxt =
         typeof res.clusterAudit?.specScorePct === 'number'
-          ? `Spec CSS ${res.clusterAudit.specScorePct.toFixed(0)}% · `
+          ? `Khớp Figma ${res.clusterAudit.specScorePct.toFixed(0)}% · `
           : '';
       toasts.success(
         `Soi ngầm xong ${res.capturedCount}/${res.totalRequested} case: ${scoreTxt}${cssErrs} lỗi CSS${dedupTxt}`,
@@ -1116,7 +1116,7 @@
         )}
       >
         <span class={cx('size-1.5 rounded-full', headlessMode ? 'bg-accent' : 'bg-muted/50')}></span>
-        <span>Headless</span>
+        <span>Chạy ngầm</span>
       </button>
 
       {#if activeScreen && !isClusterView}
@@ -1195,7 +1195,7 @@
   {#if headlessMode && chromeStatus && !chromeStatus.hasHeadlessProfile && chromeStatus.source !== 'kounter-chrome'}
     <div class="flex shrink-0 flex-wrap items-center justify-between gap-2 border-b border-info/35 bg-surface/65 px-3.5 py-1.5 text-[11px]">
       <p class="min-w-0 flex-1 text-fg">
-        Chế độ <strong class="font-medium">Chrome Headless</strong> đã bật. Nếu app của bạn cần đăng nhập, bấm <strong class="font-medium">Đăng nhập 1 lần</strong> để lưu phiên vào profile riêng của Kounter (từ sau chạy ngầm 100%).
+        Chế độ <strong class="font-medium">chạy ngầm</strong> (Chrome không mở cửa sổ) đã bật. Nếu app của bạn cần đăng nhập, bấm <strong class="font-medium">Đăng nhập 1 lần</strong> để lưu phiên vào profile riêng của Kounter (từ sau chạy ngầm 100%).
       </p>
       <Button size="xs" variant="primary" icon={Globe} loading={launchingChrome} onclick={launchKounterChrome}>
         Đăng nhập 1 lần
@@ -1367,7 +1367,7 @@
       <div class="flex shrink-0 items-center gap-2 text-[11px]">
         {#if activeSpecScore !== null}
           <span class={cx('font-mono font-medium tabular-nums', activeSpecScore >= 95 ? 'text-success' : activeSpecScore >= 80 ? 'text-warning' : 'text-danger')}>
-            Spec {activeSpecScore.toFixed(1)}%
+            Khớp Figma {activeSpecScore.toFixed(1)}%
           </span>
         {/if}
         {#if currentDelta && currentDelta.diff !== 0}

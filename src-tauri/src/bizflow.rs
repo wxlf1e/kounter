@@ -2372,19 +2372,109 @@ pub fn build_map_code_prompt(
 // Parsing & state updates
 // ---------------------------------------------------------------------------------------------
 
-pub fn parse_handbook_response(response_text: &str) -> Option<BusinessHandbook> {
+/// Deterministic, zero-LLM repair for the JSON slips weaker models make most often:
+/// `//` and `/* */` comments, trailing commas before `}` / `]`, and raw control characters
+/// (newline, tab, CR…) left unescaped inside string literals. String contents are never altered otherwise.
+fn repair_json_lenient(raw: &str) -> String {
+    let chars: Vec<char> = raw.chars().collect();
+    let mut out = String::with_capacity(raw.len() + 16);
+    let mut in_string = false;
+    let mut escaped = false;
+    let mut i = 0usize;
+    while i < chars.len() {
+        let c = chars[i];
+        if in_string {
+            if escaped {
+                escaped = false;
+                out.push(c);
+            } else if c == '\\' {
+                escaped = true;
+                out.push(c);
+            } else if c == '"' {
+                in_string = false;
+                out.push(c);
+            } else if c == '\n' {
+                out.push_str("\\n");
+            } else if c == '\r' {
+                out.push_str("\\r");
+            } else if c == '\t' {
+                out.push_str("\\t");
+            } else if (c as u32) < 0x20 {
+                out.push_str(&format!("\\u{:04x}", c as u32));
+            } else {
+                out.push(c);
+            }
+            i += 1;
+            continue;
+        }
+        match c {
+            '"' => {
+                in_string = true;
+                out.push(c);
+            }
+            '/' if chars.get(i + 1) == Some(&'/') => {
+                while i < chars.len() && chars[i] != '\n' {
+                    i += 1;
+                }
+                continue;
+            }
+            '/' if chars.get(i + 1) == Some(&'*') => {
+                i += 2;
+                while i + 1 < chars.len() && !(chars[i] == '*' && chars[i + 1] == '/') {
+                    i += 1;
+                }
+                i += 2;
+                continue;
+            }
+            ',' => {
+                let mut j = i + 1;
+                while j < chars.len() && chars[j].is_whitespace() {
+                    j += 1;
+                }
+                if !matches!(chars.get(j), Some('}') | Some(']')) {
+                    out.push(c);
+                }
+            }
+            _ => out.push(c),
+        }
+        i += 1;
+    }
+    out
+}
+
+/// Strict parse first; on failure retry once on the leniently repaired text. Returns the strict error message.
+fn parse_json_lenient(raw: &str) -> std::result::Result<Value, String> {
+    match serde_json::from_str::<Value>(raw) {
+        Ok(v) => Ok(v),
+        Err(strict_err) => serde_json::from_str::<Value>(&repair_json_lenient(raw)).map_err(|_| strict_err.to_string()),
+    }
+}
+
+fn has_screens_array(v: &Value) -> bool {
+    v.get("screens").and_then(Value::as_array).is_some()
+}
+
+/// Like [`parse_handbook_response`] but explains in Vietnamese why no handbook could be read,
+/// so the UI can tell the user the real cause instead of a generic "please re-run".
+pub fn parse_handbook_response_detailed(response_text: &str) -> std::result::Result<BusinessHandbook, String> {
     let candidates = find_fenced_json_candidates(response_text);
 
     let mut chosen: Option<Value> = None;
+    let mut syntax_err: Option<String> = None;
+    let mut missing_screens = false;
     for prefer_tagged in [true, false] {
         for (tag, raw_json) in candidates.iter().rev() {
             if prefer_tagged && tag != "kounter-handbook" {
                 continue;
             }
-            if let Ok(v) = serde_json::from_str::<Value>(raw_json) {
-                if v.get("screens").and_then(Value::as_array).is_some() {
+            match parse_json_lenient(raw_json) {
+                Ok(v) if has_screens_array(&v) => {
                     chosen = Some(v);
                     break;
+                }
+                Ok(_) => missing_screens = true,
+                Err(e) => {
+                    syntax_err.get_or_insert(e);
                 }
             }
         }
@@ -2398,8 +2488,8 @@ pub fn parse_handbook_response(response_text: &str) -> Option<BusinessHandbook> 
         while let Some(rel) = response_text[idx..].find('{') {
             let start = idx + rel;
             if let Some(raw_json) = extract_balanced_json_object(response_text, start) {
-                if let Ok(v) = serde_json::from_str::<Value>(raw_json) {
-                    if v.get("screens").and_then(Value::as_array).is_some() {
+                if let Ok(v) = parse_json_lenient(raw_json) {
+                    if has_screens_array(&v) {
                         chosen = Some(v);
                         break;
                     }
@@ -2411,10 +2501,26 @@ pub fn parse_handbook_response(response_text: &str) -> Option<BusinessHandbook> 
         }
     }
 
-    let val = chosen?;
-    let mut hb: BusinessHandbook = serde_json::from_value(val).ok()?;
+    let Some(val) = chosen else {
+        if let Some(e) = syntax_err {
+            return Err(format!("khối JSON sai cú pháp và không tự sửa được ({e})"));
+        }
+        if missing_screens {
+            return Err("khối JSON thiếu danh sách màn hình `screens`".to_string());
+        }
+        if response_text.contains("```kounter-handbook") {
+            return Err("khối JSON bị cắt giữa chừng (thường do câu trả lời quá dài — thử thu hẹp phạm vi TLNV)".to_string());
+        }
+        return Err("AI không trả về khối ```kounter-handbook``` nào".to_string());
+    };
+    let mut hb: BusinessHandbook = serde_json::from_value(val)
+        .map_err(|e| format!("JSON đúng cú pháp nhưng sai kiểu dữ liệu so với mẫu Sổ tay ({e})"))?;
     normalize_handbook(&mut hb);
-    Some(hb)
+    Ok(hb)
+}
+
+pub fn parse_handbook_response(response_text: &str) -> Option<BusinessHandbook> {
+    parse_handbook_response_detailed(response_text).ok()
 }
 
 pub fn apply_summarize_result(
@@ -2427,12 +2533,15 @@ pub fn apply_summarize_result(
     if run_status != "SUCCESS" {
         return Ok(());
     }
-    let Some(mut next) = parse_handbook_response(response_text) else {
-        obj_mut(task).insert(
-            "bizflowParseError".into(),
-            json!("Antigravity đã chạy xong nhưng kết quả trả về không chứa khối JSON `kounter-handbook` hợp lệ (hoặc bị cắt giữa chừng). Hãy chạy lại Tổng hợp TLNV."),
-        );
-        return Ok(());
+    let mut next = match parse_handbook_response_detailed(response_text) {
+        Ok(hb) => hb,
+        Err(reason) => {
+            obj_mut(task).insert(
+                "bizflowParseError".into(),
+                json!(format!("AI đã chạy xong nhưng không đọc được Sổ tay: {reason}. Hãy chạy lại Tổng hợp TLNV.")),
+            );
+            return Ok(());
+        }
     };
     obj_mut(task).remove("bizflowParseError");
     let task_id = task_id_of(task);
@@ -2485,12 +2594,15 @@ pub fn apply_map_code_result(
     if run_status != "SUCCESS" {
         return Ok(());
     }
-    let Some(mut next) = parse_handbook_response(response_text) else {
-        obj_mut(task).insert(
-            "bizflowParseError".into(),
-            json!("Antigravity đã chạy xong Ghép Code & API nhưng không trả về khối JSON `kounter-handbook` hợp lệ. Hãy thử chạy lại."),
-        );
-        return Ok(());
+    let mut next = match parse_handbook_response_detailed(response_text) {
+        Ok(hb) => hb,
+        Err(reason) => {
+            obj_mut(task).insert(
+                "bizflowParseError".into(),
+                json!(format!("AI đã chạy xong Ghép Code & API nhưng không đọc được Sổ tay: {reason}. Hãy thử chạy lại.")),
+            );
+            return Ok(());
+        }
     };
     obj_mut(task).remove("bizflowParseError");
     let task_id = task_id_of(task);
@@ -2703,6 +2815,34 @@ mod tests {
         assert_eq!(hb.gaps[0].source, "code_diff");
 
         assert!(parse_handbook_response("Không có JSON hợp lệ nào cả").is_none());
+    }
+
+    #[test]
+    fn parse_handbook_response_auto_repairs_common_model_json_slips() {
+        // Trailing commas, a `//` comment and a raw newline inside a string: invalid JSON, but recoverable.
+        let resp = "```kounter-handbook\n{\n  // tóm tắt\n  \"featureName\": \"Đơn hàng\",\n  \"summary\": \"Dòng 1\nDòng 2\",\n  \"screens\": [\n    { \"name\": \"Danh sách\", \"actions\": [], },\n  ],\n}\n```";
+        let hb = parse_handbook_response_detailed(resp).expect("lenient repair should recover the handbook");
+        assert_eq!(hb.feature_name, "Đơn hàng");
+        assert_eq!(hb.summary, "Dòng 1\nDòng 2");
+        assert_eq!(hb.screens.len(), 1);
+    }
+
+    #[test]
+    fn repair_json_lenient_keeps_string_contents_intact() {
+        let raw = r#"{"a": "x, ] // not a comment /* nor this */", "b": [1, 2,],}"#;
+        let v: Value = serde_json::from_str(&repair_json_lenient(raw)).expect("repaired JSON parses");
+        assert_eq!(v["a"], "x, ] // not a comment /* nor this */");
+        assert_eq!(v["b"], json!([1, 2]));
+    }
+
+    #[test]
+    fn parse_handbook_response_detailed_explains_failure_reason() {
+        let truncated = "```kounter-handbook\n{\"featureName\": \"A\", \"screens\": [ {\"name\": \"B\"";
+        assert!(parse_handbook_response_detailed(truncated).unwrap_err().contains("bị cắt giữa chừng"));
+        let none = parse_handbook_response_detailed("Không có JSON hợp lệ nào cả").unwrap_err();
+        assert!(none.contains("không trả về khối"), "{none}");
+        let no_screens = parse_handbook_response_detailed("```kounter-handbook\n{\"featureName\": \"A\"}\n```").unwrap_err();
+        assert!(no_screens.contains("screens"), "{no_screens}");
     }
 
     #[test]

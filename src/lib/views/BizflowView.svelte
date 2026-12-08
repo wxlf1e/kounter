@@ -1025,7 +1025,7 @@
                             title={`${figmaCount} frame Figma liên kết`}
                             class="rounded-[4px] border border-line bg-bg px-1 py-0.5 text-[9.5px] text-info tabular-nums"
                           >
-                            F:{figmaCount}
+                            {figmaCount} Figma
                           </span>
                         {/if}
                         <span class="rounded-[4px] bg-bg px-1.5 py-0.5 text-[10px] text-muted tabular-nums">

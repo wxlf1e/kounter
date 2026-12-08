@@ -6,6 +6,7 @@ import type {
   Screen,
   ScreenPatch,
   StudioEvent,
+  TabId,
   Task,
   TaskPatch,
   TaskResponse,
@@ -85,12 +86,17 @@ class TasksStore {
     }
   }
 
-  async create(title = 'New Feature'): Promise<void> {
+  /**
+   * Without a title the backend names the Feature after the current Git branch.
+   * `openTab` lets entry points (e.g. welcome cards) land the user directly in the tool they picked.
+   */
+  async create(title?: string, openTab: TabId = 'bugfix'): Promise<void> {
     await this.guard(async () => {
-      const data = await api<TaskResponse>('/api/tasks', { method: 'POST', body: { title } });
+      const body = title?.trim() ? { title: title.trim() } : {};
+      const data = await api<TaskResponse>('/api/tasks', { method: 'POST', body });
       this.upsert(data.task);
       this.select(data.task.id);
-      ui.setTab('bugfix');
+      ui.setTab(openTab);
     });
   }
 
