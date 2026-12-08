@@ -564,7 +564,15 @@ pub fn push_to_google_doc(tasks_dir: &Path, task: &Value, options: &Value) -> Re
         }
     };
     let section_title = js::trim_str(options.get("sectionTitle"));
-    let module_title = js::trim_str(options.get("moduleTitle"));
+    let module_title = {
+        let explicit = js::trim_str(options.get("moduleTitle"));
+        if explicit.is_empty() {
+            js::trim_str(task.get("title"))
+        } else {
+            explicit
+        }
+    };
+    // Always default to Google Docs native auto-numbering unless explicitly forced.
     let number_headings = options.get("numberHeadings") == Some(&Value::Bool(true));
     let create_backup = options.get("createBackup") == Some(&Value::Bool(true))
         || options.get("gdocsCreateBackup") == Some(&Value::Bool(true));
@@ -610,6 +618,7 @@ pub fn push_to_google_doc(tasks_dir: &Path, task: &Value, options: &Value) -> Re
 
     let mut result = tlgp_engine::gdocs_push::push_to_google_doc(&push_opts)
         .map_err(|e| anyhow!("{}", translate_gdocs_error(&e.to_string())))?;
+    apply_auto_toc_refresh(&mut result);
     if let Some(obj) = result.as_object_mut() {
         obj.insert("spec".into(), prepared["spec"].clone());
         obj.insert("items".into(), prepared["items"].clone());
@@ -620,6 +629,80 @@ pub fn push_to_google_doc(tasks_dir: &Path, task: &Value, options: &Value) -> Re
         }
     }
     Ok(result)
+}
+
+/// Best-effort automatic Table of Contents refresh via the user's already-signed-in Chrome CDP.
+/// Never fails the push: if Chrome CDP isn't connected or not signed into Google, keeps
+/// `tocNeedsRefresh = true` with a clear fallback reason.
+pub fn apply_auto_toc_refresh(push_result: &mut Value) {
+    let needs = push_result
+        .get("tocNeedsRefresh")
+        .and_then(Value::as_bool)
+        .unwrap_or(false);
+    if !needs {
+        return;
+    }
+    let doc_id = js::trim_str(push_result.get("docId"));
+    if doc_id.is_empty() {
+        return;
+    }
+    let tab_id = js::trim_str(push_result.get("tabId"));
+    let edit_url = if tab_id.is_empty() {
+        format!("https://docs.google.com/document/d/{doc_id}/edit")
+    } else {
+        format!("https://docs.google.com/document/d/{doc_id}/edit?tab={tab_id}")
+    };
+    let search_text = js::trim_str(push_result.get("tocSearchText"));
+    let job = json!({
+        "mode": "refresh-gdocs-toc",
+        "url": edit_url,
+        "tocSearchText": search_text,
+    });
+    match crate::live_parity::run_cdp_job(job, 28) {
+        Ok(res) if res.get("refreshed").and_then(Value::as_bool) == Some(true) => {
+            if let Some(obj) = push_result.as_object_mut() {
+                obj.insert("tocRefreshed".into(), json!(true));
+                obj.insert("tocNeedsRefresh".into(), json!(false));
+                obj.insert("tocNotice".into(), json!(""));
+                if let Some(src) = res.get("chromeSource") {
+                    obj.insert("tocRefreshChromeSource".into(), src.clone());
+                }
+            }
+        }
+        Ok(res) => {
+            let reason = js::or_str(res.get("reason"), "unavailable");
+            if let Some(obj) = push_result.as_object_mut() {
+                obj.insert("tocRefreshed".into(), json!(false));
+                obj.insert("tocAutoRefreshReason".into(), json!(reason));
+            }
+        }
+        Err(err) => {
+            if let Some(obj) = push_result.as_object_mut() {
+                obj.insert("tocRefreshed".into(), json!(false));
+                obj.insert("tocAutoRefreshReason".into(), json!(err.to_string()));
+            }
+        }
+    }
+}
+
+/// CLI entrypoint for `figma-agy-studio tlgp-auto-generate ...` that also auto-refreshes
+/// the Google Docs TOC via Chrome CDP right after a push finishes.
+pub fn run_auto_generate_cli(args: &[String]) -> i32 {
+    match tlgp_engine::auto_gen::parse_cli_args(args)
+        .and_then(|opts| tlgp_engine::auto_gen::run_auto_generate(&opts))
+    {
+        Ok(mut res) => {
+            if let Some(gdocs_push) = res.get_mut("gdocsPush") {
+                apply_auto_toc_refresh(gdocs_push);
+            }
+            println!("{}", serde_json::to_string_pretty(&res).unwrap_or_default());
+            0
+        }
+        Err(err) => {
+            eprintln!("{}", json!({ "ok": false, "error": err.to_string() }));
+            1
+        }
+    }
 }
 
 fn open_url_in_system_browser(url: &str) -> bool {

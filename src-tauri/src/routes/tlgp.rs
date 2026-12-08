@@ -272,6 +272,9 @@ pub(crate) async fn handle_locked(ctx: &mut TaskRouteCtx<'_>) -> Result<Option<A
                     doc_mode,
                 };
                 let mut res = tlgp_engine::auto_gen::run_auto_generate(&opts)?;
+                if let Some(gdocs_push) = res.get_mut("gdocsPush") {
+                    crate::tlgp_gdocs::apply_auto_toc_refresh(gdocs_push);
+                }
                 let files = crate::tlgp::list_tlgp_files(&tasks_dir, &task_id, &repo_path, Some(&t))?;
                 let auto_annotated = crate::tlgp::list_auto_annotated_groups(&tasks_dir, &task_id)?;
                 if let Some(obj) = res.as_object_mut() {

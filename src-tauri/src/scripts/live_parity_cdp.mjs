@@ -1110,6 +1110,276 @@ async function main() {
     return;
   }
 
+  if (mode === 'refresh-gdocs-toc') {
+    const docUrl = String(job.url || '').trim();
+    const searchText = String(job.tocSearchText || '').trim();
+    if (!docUrl) {
+      process.stdout.write(JSON.stringify({ ok: false, refreshed: false, reason: 'missing_url' }));
+      return;
+    }
+
+    const withTimeout = (promise, ms) =>
+      new Promise((resolve) => {
+        let settled = false;
+        const t = setTimeout(() => {
+          if (!settled) {
+            settled = true;
+            resolve(null);
+          }
+        }, ms);
+        promise
+          .then((v) => {
+            if (!settled) {
+              settled = true;
+              clearTimeout(t);
+              resolve(v);
+            }
+          })
+          .catch(() => {
+            if (!settled) {
+              settled = true;
+              clearTimeout(t);
+              resolve(null);
+            }
+          });
+      });
+
+    // Prefer already-signed-in Main Chrome (fast 4.5s guard against unapproved consent prompt),
+    // then Kounter persistent Chrome (:9229). Never spawn an unauthenticated headless browser.
+    let tocConn = await withTimeout(tryConnectMainChrome(mainPortFile, null, true, true), 4500);
+    if (!tocConn) {
+      tocConn = await withTimeout(tryConnectKounterChrome(cdpPort, null, true, true), 3000);
+    }
+    if (!tocConn) {
+      process.stdout.write(
+        JSON.stringify({ ok: false, refreshed: false, reason: 'no_chrome_cdp' }),
+      );
+      return;
+    }
+
+    const { cdp: tCdp, sessionId: tSid, source: tSource, cleanup: tCleanup } = tocConn;
+    try {
+      await tCdp.send('Page.enable', {}, tSid);
+      await tCdp.send('Runtime.enable', {}, tSid);
+      await tCdp.send('Emulation.setFocusEmulationEnabled', { enabled: true }, tSid).catch(() => {});
+      await tCdp.send('Page.navigate', { url: docUrl }, tSid);
+
+      // Wait for Google Docs editor canvas or detect sign-in redirect early.
+      let editorReady = false;
+      let redirectedToLogin = false;
+      for (let i = 0; i < 30; i++) {
+        await sleep(500);
+        const st = await tCdp
+          .evalJs(
+            `(() => ({
+              url: String(location.href || ''),
+              hasEditor: Boolean(document.querySelector('.kix-appview-editor, .kix-page-paginated')),
+              canEdit: !document.querySelector('.docs-readonly-mode-badge'),
+            }))()`,
+            tSid,
+          )
+          .catch(() => null);
+        if (st && /accounts\.google\.com/i.test(st.url)) {
+          redirectedToLogin = true;
+          break;
+        }
+        if (st && st.hasEditor) {
+          editorReady = true;
+          break;
+        }
+      }
+
+      if (redirectedToLogin) {
+        process.stdout.write(
+          JSON.stringify({ ok: false, refreshed: false, reason: 'not_signed_in', chromeSource: tSource }),
+        );
+        return;
+      }
+      if (!editorReady) {
+        process.stdout.write(
+          JSON.stringify({ ok: false, refreshed: false, reason: 'editor_timeout', chromeSource: tSource }),
+        );
+        return;
+      }
+
+      await sleep(1400);
+
+      const findRefreshBtnRect = async () =>
+        tCdp
+          .evalJs(
+            `(() => {
+              const sels = [
+                '[aria-label*="Cập nhật mục lục" i]',
+                '[aria-label*="Update table of contents" i]',
+                '[data-tooltip*="Cập nhật mục lục" i]',
+                '[data-tooltip*="Update table of contents" i]',
+                '.kix-toc-refresh-button',
+              ];
+              for (const sel of sels) {
+                const nodes = document.querySelectorAll(sel);
+                for (const el of nodes) {
+                  const r = el.getBoundingClientRect();
+                  const st = getComputedStyle(el);
+                  if (r.width > 4 && r.height > 4 && st.visibility !== 'hidden' && st.display !== 'none') {
+                    return { x: r.left + r.width / 2, y: r.top + r.height / 2, sel };
+                  }
+                }
+              }
+              return null;
+            })()`,
+            tSid,
+          )
+          .catch(() => null);
+
+      const dispatchKey = async (key, code, keyCode, modifiers = 0) => {
+        await tCdp.send('Input.dispatchKeyEvent', {
+          type: 'keyDown',
+          key,
+          code,
+          windowsVirtualKeyCode: keyCode,
+          nativeVirtualKeyCode: keyCode,
+          modifiers,
+        }, tSid);
+        await tCdp.send('Input.dispatchKeyEvent', {
+          type: 'keyUp',
+          key,
+          code,
+          windowsVirtualKeyCode: keyCode,
+          nativeVirtualKeyCode: keyCode,
+          modifiers,
+        }, tSid);
+      };
+
+      const clickPoint = async (x, y) => {
+        await tCdp.send('Input.dispatchMouseEvent', {
+          type: 'mouseMoved',
+          x,
+          y,
+          button: 'none',
+        }, tSid);
+        await tCdp.send('Input.dispatchMouseEvent', {
+          type: 'mousePressed',
+          x,
+          y,
+          button: 'left',
+          clickCount: 1,
+        }, tSid);
+        await tCdp.send('Input.dispatchMouseEvent', {
+          type: 'mouseReleased',
+          x,
+          y,
+          button: 'left',
+          clickCount: 1,
+        }, tSid);
+      };
+
+      let btn = await findRefreshBtnRect();
+
+      // Try clicking any rendered TOC overlay element if present in DOM.
+      if (!btn) {
+        const tocBox = await tCdp
+          .evalJs(
+            `(() => {
+              const el = document.querySelector('.kix-toc-overlay, .kix-toc-renderer, [class*="kix-toc"]');
+              if (!el) return null;
+              const r = el.getBoundingClientRect();
+              return r.width > 10 && r.height > 10 ? { x: r.left + 20, y: r.top + 16 } : null;
+            })()`,
+            tSid,
+          )
+          .catch(() => null);
+        if (tocBox) {
+          await clickPoint(tocBox.x, tocBox.y);
+          await sleep(500);
+          btn = await findRefreshBtnRect();
+        }
+      }
+
+      // Reliable Canvas-editor path: open Docs Find (Cmd/Ctrl+F) with the first TOC entry text,
+      // press Enter then Escape so the editor caret lands directly inside the TOC and displays ↻.
+      if (!btn && searchText) {
+        const isMac = process.platform === 'darwin';
+        const findMod = isMac ? 4 : 2; // 4 = Meta, 2 = Ctrl
+        await dispatchKey('f', 'KeyF', 70, findMod);
+        await sleep(450);
+
+        const focusedFind = await tCdp
+          .evalJs(
+            `(() => {
+              const inp = document.querySelector('input.docs-findinput-input, input[aria-label*="Find in document" i], input[aria-label*="Tìm trong tài liệu" i]');
+              if (!inp) return false;
+              inp.focus();
+              inp.select();
+              return true;
+            })()`,
+            tSid,
+          )
+          .catch(() => false);
+
+        if (focusedFind) {
+          await tCdp.send('Input.insertText', { text: searchText }, tSid);
+          await sleep(300);
+
+          for (let attempt = 0; attempt < 3 && !btn; attempt++) {
+            await dispatchKey('Enter', 'Enter', 13, 0);
+            await sleep(450);
+            await dispatchKey('Escape', 'Escape', 27, 0);
+            await sleep(600);
+            btn = await findRefreshBtnRect();
+            if (!btn && attempt < 2) {
+              await dispatchKey('f', 'KeyF', 70, findMod);
+              await sleep(300);
+            }
+          }
+        }
+      }
+
+      if (!btn) {
+        process.stdout.write(
+          JSON.stringify({ ok: false, refreshed: false, reason: 'toc_button_not_found', chromeSource: tSource }),
+        );
+        return;
+      }
+
+      await clickPoint(btn.x, btn.y);
+      await tCdp
+        .evalJs(
+          `(() => {
+            const el = document.querySelector(${JSON.stringify(btn.sel)});
+            if (el && typeof el.click === 'function') el.click();
+          })()`,
+          tSid,
+        )
+        .catch(() => {});
+
+      // Wait briefly for Google Docs to persist the refreshed TOC to Drive.
+      for (let i = 0; i < 10; i++) {
+        await sleep(350);
+        const saved = await tCdp
+          .evalJs(
+            `(() => {
+              const el = document.querySelector('.docs-save-indicator-caption, [aria-label*="Saved to Drive" i], [aria-label*="Đã lưu vào Drive" i]');
+              const t = (el?.textContent || el?.getAttribute?.('aria-label') || '').toLowerCase();
+              return t.includes('saved') || t.includes('đã lưu');
+            })()`,
+            tSid,
+          )
+          .catch(() => false);
+        if (saved && i >= 3) break;
+      }
+
+      process.stdout.write(
+        JSON.stringify({ ok: true, refreshed: true, chromeSource: tSource }),
+      );
+      return;
+    } finally {
+      if (tCleanup) {
+        await Promise.resolve(tCleanup()).catch(() => {});
+      }
+      tCdp.close();
+    }
+  }
+
   // Isolate headless test runs when requested so personal/Kounter Chrome tabs are untouched.
   const headlessOnly = Boolean(job.headlessOnly);
   const ephemeralProfile = Boolean(job.ephemeralProfile);

@@ -1164,9 +1164,13 @@ export interface TlgpPushGdocsResponse {
   toc?: TlgpGdocsTocItem[];
   /** Number the original document's own auto-numbering gave the module (e.g. "1.3.5"). */
   nativeModuleNumber?: string;
-  /** Doc has a table of contents that Google's API cannot refresh — user must click ↻. */
+  /** True when Kounter automatically refreshed the Google Docs TOC via Chrome CDP. */
+  tocRefreshed?: boolean;
+  /** Doc has a table of contents that still needs a manual ↻ click (when Chrome CDP wasn't connected). */
   tocNeedsRefresh?: boolean;
   tocNotice?: string;
+  tocAutoRefreshReason?: string;
+  tocSearchText?: string;
   screenCount?: number;
   spec: TlgpScreenSpec;
   items?: TlgpMediaItem[];

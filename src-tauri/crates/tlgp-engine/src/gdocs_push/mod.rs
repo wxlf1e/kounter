@@ -88,6 +88,35 @@ fn doc_has_toc(content: &[Value]) -> bool {
     content.iter().any(|el| el.get("tableOfContents").is_some())
 }
 
+/// Extract the first readable entry inside `tableOfContents` (before the tab + page number)
+/// so Chrome CDP can locate and refresh the TOC via Google Docs Find (`Cmd/Ctrl+F`).
+fn toc_first_entry_text(content: &[Value]) -> String {
+    for el in content {
+        let Some(toc_items) = el
+            .get("tableOfContents")
+            .and_then(|t| t.get("content"))
+            .and_then(Value::as_array)
+        else {
+            continue;
+        };
+        for item in toc_items {
+            let raw = util::paragraph_text(item);
+            let before_tab = raw.split('\t').next().unwrap_or("").trim();
+            let clean = util::strip_leading_numbering(before_tab);
+            let candidate = if clean.chars().count() >= 3 {
+                clean
+            } else {
+                before_tab.to_string()
+            };
+            let trimmed: String = candidate.trim().chars().take(60).collect();
+            if trimmed.chars().count() >= 3 {
+                return trimmed;
+            }
+        }
+    }
+    String::new()
+}
+
 /// When the original document numbers its sections with a native list, let the inserted module
 /// heading join that list (numbering comes from the document itself, e.g. 1.3.5).
 fn apply_native_numbering(content: &[Value], plan: &mut InsertionPlan, number_headings: bool) {
@@ -229,6 +258,7 @@ pub fn push_to_google_doc(opts: &PushOptions) -> Result<Value> {
             "autoNumberBullets": auto_number_bullets,
             "nativeModuleNumber": plan.native_module_number,
             "tocNeedsRefresh": doc_has_toc(&content),
+            "tocSearchText": toc_first_entry_text(&content),
             "activeLocks": active_locks,
             "inFlightMarkers": in_flight,
             "overlappingComments": overlapping_comments,
@@ -566,6 +596,11 @@ pub fn push_to_google_doc(opts: &PushOptions) -> Result<Value> {
     let plan_ref = plan_opt.as_ref();
     let table_count = builder_opt.as_ref().map(|b| b.tables.len()).unwrap_or(0);
     let toc_needs_refresh = doc_has_toc(&content);
+    let toc_search_text = if toc_needs_refresh {
+        toc_first_entry_text(&content)
+    } else {
+        String::new()
+    };
 
     Ok(json!({
         "ok": true,
@@ -589,6 +624,7 @@ pub fn push_to_google_doc(opts: &PushOptions) -> Result<Value> {
         "toc": toc,
         "nativeModuleNumber": plan_ref.map(|p| p.native_module_number.as_str()).unwrap_or(""),
         "tocNeedsRefresh": toc_needs_refresh,
+        "tocSearchText": toc_search_text,
         "tocNotice": if toc_needs_refresh { TOC_REFRESH_NOTICE } else { "" },
     }))
 }

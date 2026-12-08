@@ -880,7 +880,14 @@ pub fn build_tlgp_prompt(tasks_dir: &Path, task: &Value, options: &Value) -> Res
         if s.is_empty() { "1.4".to_string() } else { s }
     };
     let section_title = js::or_str(opt("sectionTitle"), "").trim().to_string();
-    let module_title = js::or_str(opt("moduleTitle"), "").trim().to_string();
+    let module_title = {
+        let explicit = js::or_str(opt("moduleTitle"), "").trim().to_string();
+        if explicit.is_empty() {
+            js::trim_str(task.get("title"))
+        } else {
+            explicit
+        }
+    };
     let prev_doc_ref = js::or_str(opt("prevDocRef"), "").trim().to_string();
     let target_doc_url = js::or_str(opt("targetDocUrl"), "").trim().to_string();
     let (target_doc_id, url_tab_id) = crate::tlgp_gdocs::extract_google_doc_target(&target_doc_url);
@@ -1589,7 +1596,7 @@ pub fn build_tlgp_prompt(tasks_dir: &Path, task: &Value, options: &Value) -> Res
             String::new()
         } else if !target_doc_id.is_empty() {
             format!(
-                "8. GOOGLE DOCS DICH DEN ({target_doc_url}): Co `--gdocs-id \"{target_doc_id}\"` trong lenh tren se TU DONG day len Google Docs sau khi sinh `spec.json`: phan he moi duoc chen ngay TREN muc \"Chi tiet cac nghiep vu anh huong\" va danh so theo chinh danh so tu dong cua file goc (xem `gdocsPush.nativeModuleNumber`). Kiem tra lai outline bang `gdocs readonly toc \"{target_doc_id}\"` (neu `gdocs` bao chua dang nhap hoac Office `.docx` thi DUNG va bao user — khong bypass). Neu `gdocsPush.tocNeedsRefresh` = true thi BAT BUOC nhac user: Google Docs khong cho tu cap nhat muc luc qua API, hay mo tai lieu, bam vao muc luc roi bam nut ↻ Cap nhat muc luc."
+                "8. GOOGLE DOCS DICH DEN ({target_doc_url}): Co `--gdocs-id \"{target_doc_id}\"` trong lenh tren se TU DONG day len Google Docs sau khi sinh `spec.json`: phan he moi duoc chen ngay TREN muc \"Chi tiet cac nghiep vu anh huong\", danh so theo chinh danh so tu dong cua file goc (`gdocsPush.nativeModuleNumber`), va tu dong tai lai Muc luc qua Chrome neu Chrome da ket noi (`gdocsPush.tocRefreshed`). Kiem tra lai outline bang `gdocs readonly toc \"{target_doc_id}\"` (neu `gdocs` bao chua dang nhap hoac Office `.docx` thi DUNG va bao user — khong bypass). Chi khi `gdocsPush.tocRefreshed` != true va `gdocsPush.tocNeedsRefresh` == true moi nhac user bam nut ↻ Cap nhat muc luc tren Google Docs."
             )
         } else {
             gdocs_step
