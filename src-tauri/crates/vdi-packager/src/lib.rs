@@ -1583,7 +1583,58 @@ pub fn pack_vdi_scripts(repo: &Path, opts: &VdiOptions) -> Result<Value> {
                     continue;
                 }
 
-                // Multi-segment file (modified in >= 2 non-contiguous picked commits)
+                // Multi-segment file (modified in >= 2 non-contiguous picked commits).
+                // First check whether any unpicked commit between segments actually modified `rel`.
+                // When the file blob is identical across every gap (i.e. skipped commits only touched
+                // OTHER files), coalesce into one clean `first_base..last_target` diff so sequential
+                // segment hunks never mutate each other's added lines and break Pass 2 idempotency!
+                let (last_scope, _) = &touches[touches.len() - 1];
+                let mut contiguous_for_file = true;
+                for w in touches.windows(2) {
+                    let prev_buf = read_target_buffer(repo, &w[0].0, &rel)?
+                        .map(|b| normalize_lf(&lossy(&b)));
+                    let next_base = git::read_blob(repo, &w[1].0.base_ref, &rel)
+                        .map(|b| normalize_lf(&lossy(&b)));
+                    if prev_buf != next_base {
+                        contiguous_for_file = false;
+                        break;
+                    }
+                }
+                if contiguous_for_file {
+                    let first_base_ref = touches[0].0.base_ref.clone();
+                    let coalesced_scope = ScopeInfo {
+                        base_ref: first_base_ref.clone(),
+                        target_ref: last_scope.target_ref.clone(),
+                        include_working_tree: last_scope.include_working_tree,
+                        ..overall_scope.clone()
+                    };
+                    let first_created = touches[0].1.status == "A"
+                        || git::read_blob(repo, &first_base_ref, &rel).is_none();
+                    let coalesced_status = if last_entry.status == "D" {
+                        "D".to_string()
+                    } else if first_created {
+                        "A".to_string()
+                    } else {
+                        "M".to_string()
+                    };
+                    let coalesced_entry = Entry {
+                        status: coalesced_status,
+                        path: rel.clone(),
+                    };
+                    target_scope_overrides.insert(rel.clone(), coalesced_scope.clone());
+                    classify_entry_into_tiers(
+                        repo,
+                        &coalesced_scope,
+                        &coalesced_entry,
+                        &mut tier1a,
+                        &mut tier1b,
+                        &mut tier2,
+                        &mut tier3,
+                        &mut deletes,
+                    )?;
+                    continue;
+                }
+
                 multi_segment_files.insert(rel.clone());
                 let ext = ext_lower(&rel);
                 if last_entry.status == "D" {
@@ -1593,7 +1644,6 @@ pub fn pack_vdi_scripts(repo: &Path, opts: &VdiOptions) -> Result<Value> {
                     continue;
                 }
 
-                let (last_scope, _) = &touches[touches.len() - 1];
                 let Some(last_target_buf) = read_target_buffer(repo, last_scope, &rel)? else {
                     continue;
                 };

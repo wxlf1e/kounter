@@ -1273,3 +1273,64 @@ fn replacement_hunk_not_skipped_when_identical_added_block_exists_elsewhere() {
     assert_eq!(res["counts"]["tier2"], serde_json::json!(1));
 }
 
+#[test]
+fn non_contiguous_commits_coalesce_files_untouched_by_skipped_commit() {
+    let repo = setup_repo();
+    let d = repo.path();
+
+    git(d, &["checkout", "-q", "master"]);
+    write(
+        d,
+        "src/app/features/employee-management.html",
+        b"<div class=\"wrap\">\n  <div class=\"old-toolbar\">\n    <span>Old</span>\n  </div>\n  <div class=\"table\">Table</div>\n</div>\n",
+    );
+    write(
+        d,
+        "src/app/shared/permission.ts",
+        b"export const ALLOW_ALL = true;\n",
+    );
+    commit_all(d, "base html and permission");
+
+    git(d, &["checkout", "-q", "-B", "feat-skip-mid"]);
+    // Commit 1: refactor toolbar in employee-management.html
+    write(
+        d,
+        "src/app/features/employee-management.html",
+        b"<div class=\"wrap\">\n  <div class=\"new-toolbar\">\n    <input type=\"text\" class=\"search\" />\n    <label class=\"item\">All</label>\n  </div>\n  <div class=\"table\">Table</div>\n</div>\n",
+    );
+    commit_all(d, "commit 1: new toolbar");
+    let c1 = git(d, &["rev-parse", "HEAD"]);
+
+    // Commit 2 (UNSELECTED intermediate commit): touches ONLY permission.ts, NOT employee-management.html
+    write(
+        d,
+        "src/app/shared/permission.ts",
+        b"export const ALLOW_ALL = false;\nexport const HIDE_UTILITIES = true;\n",
+    );
+    commit_all(d, "commit 2: skipped permission change");
+
+    // Commit 3: modifies lines INSIDE commit 1's newly added toolbar (e.g. SonarQube a11y fixes)
+    write(
+        d,
+        "src/app/features/employee-management.html",
+        b"<div class=\"wrap\">\n  <div class=\"new-toolbar\">\n    <label for=\"s\" class=\"sr-only\">Search</label>\n    <input id=\"s\" type=\"text\" class=\"search\" />\n    <button type=\"button\" class=\"item\">All</button>\n  </div>\n  <div class=\"table\">Table</div>\n</div>\n",
+    );
+    commit_all(d, "commit 3: a11y fixes inside new toolbar");
+    let c3 = git(d, &["rev-parse", "HEAD"]);
+
+    // Pick C1 + C3 (skipping C2): must coalesce employee-management.html cleanly and pass self-test + Pass 2 idempotency!
+    let res = pack_vdi_scripts(
+        d,
+        &VdiOptions {
+            scope: "commits".into(),
+            selected_commits: vec![c1, c3],
+            ..Default::default()
+        },
+    )
+    .expect("coalesced non-contiguous commits must pass self-test and idempotency");
+    assert_eq!(res["selfTestPassed"], serde_json::json!(true));
+    assert_eq!(res["counts"]["total"], serde_json::json!(1));
+    assert_eq!(res["counts"]["tier2"], serde_json::json!(1));
+}
+
+
