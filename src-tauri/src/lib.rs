@@ -29,6 +29,7 @@ pub mod repo_index;
 pub mod repo_scan;
 pub mod router;
 pub mod routes;
+pub mod stack_profile;
 pub mod state;
 pub mod svg_export;
 pub mod tasks;

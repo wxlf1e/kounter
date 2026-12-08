@@ -1363,11 +1363,19 @@ export interface EnvCheckItem {
   fixCommand?: string | null;
 }
 
+export interface StackProfileInfo {
+  id: string;
+  label: string;
+  typecheckLabel: string;
+  featureRoots?: string[];
+}
+
 export interface EnvCheckResponse {
   ok: boolean;
   readyCount: number;
   totalCount: number;
   missingCount: number;
+  stackProfile?: StackProfileInfo;
   checks: EnvCheckItem[];
 }
 

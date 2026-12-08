@@ -332,7 +332,23 @@ fn collect_git_touched_files(repo_root: &Path) -> HashSet<String> {
 
 pub fn discover_feature_dirs(repo_root: &Path) -> Vec<String> {
     let mut out = Vec::new();
-    for root in ["src/app/features", "src/features", "src/app/pages", "src/pages", "src/lib/views"] {
+    let stack = crate::stack_profile::detect_stack_profile(repo_root);
+    let mut seen_roots: HashSet<&str> = HashSet::new();
+    let extra_roots = [
+        "src/app/features",
+        "src/features",
+        "src/modules",
+        "src/app/pages",
+        "src/pages",
+        "src/views",
+        "src/lib/views",
+        "lib/features",
+        "lib/modules",
+    ];
+    for root in stack.feature_roots.iter().copied().chain(extra_roots) {
+        if !seen_roots.insert(root) {
+            continue;
+        }
         let abs = repo_root.join(root);
         if !abs.is_dir() {
             continue;
@@ -382,7 +398,8 @@ pub fn resolve_default_scope_dir(repo_root: &Path, preferred: &str, git_touched:
     if !p.is_empty() && repo_root.join(&p).is_dir() {
         return p;
     }
-    // Infer hottest feature directory from git-touched files
+    // Infer hottest feature directory from git-touched files across stack feature roots
+    let stack = crate::stack_profile::detect_stack_profile(repo_root);
     let mut counts: HashMap<String, usize> = HashMap::new();
     for rel in git_touched {
         let parts: Vec<&str> = rel.split('/').collect();
@@ -395,12 +412,30 @@ pub fn resolve_default_scope_dir(repo_root: &Path, preferred: &str, git_touched:
             if repo_root.join(&key).is_dir() {
                 *counts.entry(key).or_insert(0) += 1;
             }
+            continue;
+        }
+        for root in stack.feature_roots {
+            let prefix = format!("{root}/");
+            if let Some(rest) = rel.strip_prefix(&prefix) {
+                if let Some(seg) = rest.split('/').next().filter(|s| !s.is_empty() && !s.contains('.')) {
+                    let key = format!("{root}/{seg}");
+                    if repo_root.join(&key).is_dir() {
+                        *counts.entry(key).or_insert(0) += 1;
+                        break;
+                    }
+                }
+            }
         }
     }
     if let Some((best, _)) = counts.into_iter().max_by_key(|(_, c)| *c) {
         return best;
     }
-    for fallback in ["src/app/features", "src/features", "src"] {
+    for fallback in stack
+        .feature_roots
+        .iter()
+        .copied()
+        .chain(["src/app/features", "src/features", "lib/features", "src"])
+    {
         if repo_root.join(fallback).is_dir() {
             return fallback.to_string();
         }

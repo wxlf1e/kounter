@@ -95,26 +95,45 @@ pub(crate) fn run_environment_health_check(
         "fixCommand": if node_bin.is_some() { Value::Null } else { json!("brew install node") },
     }));
 
-    // 5. Angular ngc / TypeScript compiler in default repo
+    // 5. Stack-aware Compiler / Type-Check probe (Angular ngc, tsc, svelte-check, dart, cargo)
+    let stack = crate::stack_profile::detect_stack_profile(eff_repo);
     let ngc_bin_name = if cfg!(windows) { "ngc.cmd" } else { "ngc" };
     let tsc_bin_name = if cfg!(windows) { "tsc.cmd" } else { "tsc" };
+    let svelte_bin_name = if cfg!(windows) { "svelte-check.cmd" } else { "svelte-check" };
     let ngc_path = eff_repo.join("node_modules/.bin").join(ngc_bin_name);
     let tsc_path = eff_repo.join("node_modules/.bin").join(tsc_bin_name);
+    let svelte_path = eff_repo.join("node_modules/.bin").join(svelte_bin_name);
     let has_pkg_json = repo_ok && eff_repo.join("package.json").is_file();
     let (ngc_status, ngc_detail, ngc_hint, ngc_fix) = if !repo_ok {
-        ("warn", "Chưa có repo để kiểm tra".to_string(), "Chọn repo mặc định để kiểm tra Angular ngc / tsc", None)
-    } else if !has_pkg_json {
-        ("warn", "Repo không có package.json".to_string(), "Chỉ áp dụng với dự án Node/Angular/TypeScript", None)
+        ("warn", "Chưa có repo để kiểm tra".to_string(), "Chọn repo mặc định để tự nhận diện stack và bộ kiểm tra kiểu (ngc / tsc / dart / cargo)", None)
+    } else if stack.id == "flutter" {
+        if let Some(dart) = util::resolve_bin_in_path("dart").or_else(|| util::resolve_bin_in_path("flutter")) {
+            ("ok", format!("{} ({})", stack.label, path_str(&dart)), "Sẵn sàng chạy `dart analyze` kiểm tra kiểu Flutter/Dart", None)
+        } else {
+            ("missing", "Không tìm thấy dart / flutter CLI".to_string(), "Cài Flutter SDK và thêm vào PATH", None)
+        }
+    } else if stack.id == "rust" {
+        if let Some(cargo) = util::resolve_bin_in_path("cargo") {
+            ("ok", format!("{} ({})", stack.label, path_str(&cargo)), "Sẵn sàng chạy `cargo check` kiểm tra biên dịch Rust", None)
+        } else {
+            ("missing", "Không tìm thấy cargo CLI".to_string(), "Cài Rust toolchain (rustup)", None)
+        }
+    } else if stack.id == "svelte" && svelte_path.is_file() {
+        ("ok", format!("Svelte · {}", path_str(&svelte_path)), "Sẵn sàng chạy `svelte-check` kiểm tra Svelte & TypeScript", None)
     } else if ngc_path.is_file() {
-        ("ok", path_str(&ngc_path), "Sẵn sàng chạy Fast Type-Check & Auto-Heal sau khi sửa bug", None)
+        ("ok", format!("{} · {}", stack.label, path_str(&ngc_path)), "Sẵn sàng chạy Fast Type-Check & Auto-Heal sau khi sửa bug", None)
     } else if tsc_path.is_file() {
-        ("ok", path_str(&tsc_path), "Sẵn sàng chạy TypeScript Type-Check", None)
+        ("ok", format!("{} · {}", stack.label, path_str(&tsc_path)), "Sẵn sàng chạy TypeScript Type-Check & Auto-Heal", None)
+    } else if !has_pkg_json {
+        ("ok", format!("Stack: {}", stack.label), "Dự án không dùng TypeScript/Node compiler", None)
+    } else if stack.id == "node" {
+        ("ok", "Node.js (không dùng TypeScript)".to_string(), "Dự án JavaScript thuần — bỏ qua bước tsc", None)
     } else {
-        ("missing", "Thiếu node_modules/.bin/ngc và tsc".to_string(), "Cài dependencies trong repo để bật kounter_typecheck", Some("npm ci"))
+        ("missing", format!("Thiếu compiler cho {} (node_modules/.bin)", stack.label), "Cài dependencies trong repo để bật tự kiểm tra kiểu sau khi sửa bug", Some("npm ci"))
     };
     checks.push(json!({
         "id": "ngc",
-        "label": "Angular / TypeScript Compiler (ngc / tsc)",
+        "label": stack.typecheck_label,
         "status": ngc_status,
         "detail": ngc_detail,
         "hint": ngc_hint,
@@ -280,6 +299,7 @@ pub(crate) fn run_environment_health_check(
         "readyCount": ready_count,
         "totalCount": checks.len(),
         "missingCount": missing_count,
+        "stackProfile": stack,
         "checks": checks,
     })
 }

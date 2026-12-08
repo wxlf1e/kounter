@@ -6,6 +6,7 @@
   import Header from './lib/components/Header.svelte';
   import KounterIcon from './lib/components/KounterIcon.svelte';
   import KounterLogo from './lib/components/KounterLogo.svelte';
+  import OnboardingReadinessCard from './lib/components/OnboardingReadinessCard.svelte';
   import Sidebar from './lib/components/Sidebar.svelte';
   import StatusBar from './lib/components/StatusBar.svelte';
   import Workspace from './lib/components/Workspace.svelte';
@@ -304,14 +305,7 @@
                 </p>
               </div>
 
-              <div class="flex flex-wrap items-center justify-center gap-2">
-                <Button variant="primary" icon={Plus} onclick={() => tasks.create()}>Tạo Feature mới</Button>
-                {#if !ui.appInfo.defaultRepoPath}
-                  <Button variant="outline" icon={FolderOpen} onclick={() => (ui.settingsOpen = true)}>
-                    Chọn Repo mặc định
-                  </Button>
-                {/if}
-              </div>
+              <OnboardingReadinessCard />
 
               <div class="grid w-full grid-cols-1 gap-3 text-left sm:grid-cols-3">
                 <div class="flex flex-col gap-2 rounded-card border border-line bg-surface p-4">

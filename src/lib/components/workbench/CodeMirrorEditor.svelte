@@ -1,11 +1,5 @@
 <script lang="ts">
   import { defaultKeymap, history, historyKeymap, indentWithTab } from '@codemirror/commands';
-  import { css } from '@codemirror/lang-css';
-  import { html } from '@codemirror/lang-html';
-  import { javascript } from '@codemirror/lang-javascript';
-  import { json as jsonLang } from '@codemirror/lang-json';
-  import { markdown } from '@codemirror/lang-markdown';
-  import { rust } from '@codemirror/lang-rust';
   import { HighlightStyle, bracketMatching, indentOnInput, syntaxHighlighting } from '@codemirror/language';
   import { highlightSelectionMatches, search, searchKeymap } from '@codemirror/search';
   import {
@@ -89,12 +83,13 @@
     toDOM(): HTMLElement {
       const el = document.createElement('div');
       el.className = `cm-git-bar cm-git-bar-${this.kind}`;
-      el.title =
-        this.kind === 'added'
-          ? 'Dòng mới thêm so với Git HEAD'
-          : this.kind === 'modified'
-            ? 'Dòng đã sửa so với Git HEAD'
-            : 'Có dòng đã xóa tại đây so với Git HEAD';
+      if (this.kind === 'added') {
+        el.title = 'Dòng mới thêm so với Git HEAD';
+      } else if (this.kind === 'modified') {
+        el.title = 'Dòng đã sửa so với Git HEAD';
+      } else {
+        el.title = 'Có dòng đã xóa tại đây so với Git HEAD';
+      }
       return el;
     }
   }
@@ -154,30 +149,77 @@
   const langCompartment = new Compartment();
   const themeCompartment = new Compartment();
   const readonlyCompartment = new Compartment();
+  const langCache = new Map<string, Extension>();
+  let langSeq = 0;
 
-  function languageExtension(lang: string): Extension {
+  async function loadLanguageExtension(lang: string): Promise<Extension> {
+    const cached = langCache.get(lang);
+    if (cached) return cached;
+    let ext: Extension = [];
     switch (lang) {
-      case 'typescript':
-        return javascript({ typescript: true, jsx: false });
-      case 'tsx':
-        return javascript({ typescript: true, jsx: true });
-      case 'javascript':
-        return javascript({ typescript: false, jsx: false });
-      case 'jsx':
-        return javascript({ typescript: false, jsx: true });
-      case 'html':
-        return html();
-      case 'css':
-        return css();
-      case 'json':
-        return jsonLang();
-      case 'rust':
-        return rust();
-      case 'markdown':
-        return markdown();
+      case 'typescript': {
+        const { javascript } = await import('@codemirror/lang-javascript');
+        ext = javascript({ typescript: true, jsx: false });
+        break;
+      }
+      case 'tsx': {
+        const { javascript } = await import('@codemirror/lang-javascript');
+        ext = javascript({ typescript: true, jsx: true });
+        break;
+      }
+      case 'javascript': {
+        const { javascript } = await import('@codemirror/lang-javascript');
+        ext = javascript({ typescript: false, jsx: false });
+        break;
+      }
+      case 'jsx': {
+        const { javascript } = await import('@codemirror/lang-javascript');
+        ext = javascript({ typescript: false, jsx: true });
+        break;
+      }
+      case 'html': {
+        const { html } = await import('@codemirror/lang-html');
+        ext = html();
+        break;
+      }
+      case 'css': {
+        const { css } = await import('@codemirror/lang-css');
+        ext = css();
+        break;
+      }
+      case 'json': {
+        const { json } = await import('@codemirror/lang-json');
+        ext = json();
+        break;
+      }
+      case 'rust': {
+        const { rust } = await import('@codemirror/lang-rust');
+        ext = rust();
+        break;
+      }
+      case 'markdown': {
+        const { markdown } = await import('@codemirror/lang-markdown');
+        ext = markdown();
+        break;
+      }
       default:
         return [];
     }
+    langCache.set(lang, ext);
+    return ext;
+  }
+
+  function ensureLanguageLoaded(lang: string, expectedKey: string): void {
+    if (!lang || langCache.has(lang)) return;
+    const seq = ++langSeq;
+    void loadLanguageExtension(lang)
+      .then((ext) => {
+        if (!view || seq !== langSeq || activeKey !== expectedKey) return;
+        view.dispatch({ effects: langCompartment.reconfigure(ext) });
+      })
+      .catch(() => {
+        // Plain-text editing still works if grammar chunk fails
+      });
   }
 
   function buildThemeExtension(isDark: boolean): Extension {
@@ -379,7 +421,7 @@
         highlightSelectionMatches(),
         saveKeymap,
         keymap.of([indentWithTab, ...defaultKeymap, ...historyKeymap, ...searchKeymap]),
-        langCompartment.of(languageExtension(lang)),
+        langCompartment.of(langCache.get(lang) ?? []),
         themeCompartment.of(buildThemeExtension(isDark)),
         readonlyCompartment.of(EditorState.readOnly.of(ro)),
         EditorView.updateListener.of((upd) => {
@@ -492,6 +534,7 @@
     lastReportedDirty = initialValue !== savedValue;
     const state = createState(initialValue, language, ui.theme === 'dark', readonly);
     view = new EditorView({ state, parent: hostEl });
+    ensureLanguageLoaded(language, activeKey);
     const shouldAutoJump = autoJumpFirstChange && (!targetLine || targetLine <= 1);
     applyGitGutterNow(shouldAutoJump);
     if (targetLine && targetLine > 1) {
@@ -551,6 +594,7 @@
       view.setState(fresh);
       lastReportedDirty = nextInit !== nextSaved;
     }
+    ensureLanguageLoaded(nextLang, nextKey);
     applyGitGutterNow(shouldAutoJump);
   });
 

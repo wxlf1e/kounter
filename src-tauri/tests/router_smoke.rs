@@ -929,3 +929,146 @@ async fn ide_checkpoint_and_bugfix_record_fix_flow() {
     assert!(fin2["checkpoint"]["postTree"].as_str().unwrap_or("").len() >= 40);
     assert_eq!(fin2["checkpoint"]["changedFiles"], json!(["src/app.ts"]));
 }
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn commercial_routes_stack_profile_vdi_dry_run_bizflow_bridge_and_tlgp_info() {
+    use figma_agy_studio_lib::bizflow::{BusinessHandbook, HandbookAction, HandbookScreen, SCHEMA_VERSION};
+
+    let tmp = tempfile::tempdir().unwrap();
+    let tasks_dir = tmp.path().join("tasks");
+    let repo = tmp.path().join("repo");
+    std::fs::create_dir_all(repo.join("src/features/checkout")).unwrap();
+    git(&repo, &["init", "-q", "-b", "master"]);
+    git(&repo, &["config", "user.email", "t@kounter.local"]);
+    git(&repo, &["config", "user.name", "Tester"]);
+    std::fs::write(
+        repo.join("package.json"),
+        r#"{"name":"next-demo","dependencies":{"next":"15.0.0","react":"19.0.0"}}"#,
+    )
+    .unwrap();
+    std::fs::write(
+        repo.join("src/features/checkout/page.tsx"),
+        "export default function Checkout() { return null; }\n",
+    )
+    .unwrap();
+    git(&repo, &["add", "-A"]);
+    git(&repo, &["commit", "-q", "-m", "init master"]);
+
+    // Feature branch with a clean change
+    git(&repo, &["checkout", "-q", "-b", "feat/checkout"]);
+    std::fs::write(
+        repo.join("src/features/checkout/page.tsx"),
+        "export default function Checkout() { return <div>Pay</div>; }\n",
+    )
+    .unwrap();
+    git(&repo, &["add", "-A"]);
+    git(&repo, &["commit", "-q", "-m", "feat: checkout button"]);
+    let head_sha = String::from_utf8_lossy(
+        &std::process::Command::new("git")
+            .args(["rev-parse", "HEAD"])
+            .current_dir(&repo)
+            .output()
+            .unwrap()
+            .stdout,
+    )
+    .trim()
+    .to_string();
+
+    let state = Arc::new(AppState::new(tasks_dir.clone(), repo.clone(), 0));
+
+    // 1. GET /api/env-check detects Next.js stack profile & native Rust TLGP
+    let (st, env) = call(&state, "GET", "/api/env-check", json!({})).await;
+    assert_eq!(st, 200, "{env}");
+    assert_eq!(env["stackProfile"]["id"], "nextjs");
+    assert_eq!(env["stackProfile"]["label"], "Next.js");
+
+    let (st, created) = call(&state, "POST", "/api/tasks", json!({ "title": "Commercial Smoke" })).await;
+    assert_eq!(st, 201, "{created}");
+    let task_id = created["task"]["id"].as_str().unwrap().to_string();
+
+    // 2. GET /tlgp-info exposes nativeRustEngine & discovers _verify_grid.png
+    let grid_dir = tasks_dir.join(&task_id).join("tlgp/screen-a");
+    std::fs::create_dir_all(&grid_dir).unwrap();
+    std::fs::write(grid_dir.join("_verify_grid.png"), b"\x89PNG\r\n\x1a\n").unwrap();
+    let (st, tlgp_info) = call(&state, "GET", &format!("/api/tasks/{task_id}/tlgp-info"), json!({})).await;
+    assert_eq!(st, 200, "{tlgp_info}");
+    assert_eq!(tlgp_info["status"]["nativeRustEngine"], true);
+    assert_eq!(tlgp_info["verifyGridRelPath"], "tlgp/screen-a/_verify_grid.png");
+
+    // 3. POST /vdi-pack + POST /vdi-dry-run on master passes Pass 1 & Pass 2 idempotency
+    let (st, packed) = call(
+        &state,
+        "POST",
+        &format!("/api/tasks/{task_id}/vdi-pack"),
+        json!({
+            "scope": "commits",
+            "selectedCommits": [head_sha],
+            "includeWorkingTree": false,
+            "includePng": true,
+            "excludeDocs": true
+        }),
+    )
+    .await;
+    assert_eq!(st, 200, "{packed}");
+    assert_eq!(packed["ok"], true);
+
+    let (st, dry) = call(
+        &state,
+        "POST",
+        &format!("/api/tasks/{task_id}/vdi-dry-run"),
+        json!({ "targetRef": "master", "fileNames": ["vdi-apply.ps1"] }),
+    )
+    .await;
+    assert_eq!(st, 200, "{dry}");
+    assert_eq!(dry["ok"], true);
+    assert_eq!(dry["pass1Ok"], true, "{dry}");
+    assert_eq!(dry["pass2Idempotent"], true, "{dry}");
+
+    // 4. BizFlow granular drift detection + BizFlow -> TLGP draft bridge
+    let hb = BusinessHandbook {
+        schema_version: SCHEMA_VERSION,
+        feature_name: "Thanh toán".into(),
+        summary: "Luồng thanh toán nhanh".into(),
+        mapped_at: Some("2026-12-08T00:00:00Z".into()),
+        repo_head: Some(head_sha.chars().take(7).collect()),
+        screens: vec![HandbookScreen {
+            id: "scr-checkout".into(),
+            name: "Checkout".into(),
+            component_file: Some("src/features/checkout/page.tsx".into()),
+            actions: vec![HandbookAction {
+                id: "act-pay".into(),
+                name: "Bấm Pay".into(),
+                code_ref: Some("src/features/checkout/page.tsx:1".into()),
+                ..Default::default()
+            }],
+            ..Default::default()
+        }],
+        ..Default::default()
+    };
+    figma_agy_studio_lib::bizflow::save(&tasks_dir, &task_id, &hb).unwrap();
+
+    // Uncommitted edit triggers granular per-screen & per-action drift
+    std::fs::write(
+        repo.join("src/features/checkout/page.tsx"),
+        "export default function Checkout() { return <div>Pay Now</div>; }\n",
+    )
+    .unwrap();
+    let (st, bf) = call(&state, "GET", &format!("/api/tasks/{task_id}/bizflow"), json!({})).await;
+    assert_eq!(st, 200, "{bf}");
+    assert_eq!(bf["isStale"], true);
+    assert_eq!(bf["drift"]["staleScreenIds"], json!(["scr-checkout"]));
+    assert_eq!(bf["drift"]["staleActionIds"], json!(["scr-checkout::act-pay"]));
+
+    let (st, exported) = call(
+        &state,
+        "POST",
+        &format!("/api/tasks/{task_id}/bizflow/export-tlgp"),
+        json!({}),
+    )
+    .await;
+    assert_eq!(st, 200, "{exported}");
+    assert_eq!(exported["ok"], true);
+    assert_eq!(exported["screenCount"], 1);
+    assert_eq!(exported["actionCount"], 1);
+    assert!(std::path::Path::new(exported["draftMdPath"].as_str().unwrap()).is_file());
+}
