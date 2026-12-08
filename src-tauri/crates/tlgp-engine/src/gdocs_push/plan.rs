@@ -28,8 +28,15 @@ pub struct InsertionPlan {
     pub bullet_base_nest: usize,
     pub action_taken: String,
     /// Number the original document's native list will give the inserted module heading
-    /// (e.g. "1.3.5"). Empty = legacy numbering path. Filled only by `push_to_google_doc`.
+    /// (e.g. "1.3.5"). Empty = legacy/explicit numbering path. Filled only by `push_to_google_doc`.
     pub native_module_number: String,
+    /// Explicit continuing number when preceding sibling modules in the doc are text-numbered
+    /// without native list bullets (e.g. after `1.4.4 Phân hệ ...` -> `"1.4.5"`, or `"1.4.4"`
+    /// when appending H4s directly under `1.4.4`). Filled only by `push_to_google_doc`.
+    pub explicit_module_number: String,
+    /// Starting offset for H4 section numbering when appending directly under an existing
+    /// text-numbered H3 module (e.g. `18` after `1.4.4.18` so the next section is `1.4.4.19`).
+    pub start_section_offset: usize,
 }
 
 #[derive(Debug, Clone)]
@@ -246,6 +253,8 @@ fn plan_before_stop_heading(
                 bullet_base_nest: base_nest,
                 action_taken: "replace_module".to_string(),
                 native_module_number: String::new(),
+                explicit_module_number: String::new(),
+                start_section_offset: 0,
             });
         }
     }
@@ -269,7 +278,92 @@ fn plan_before_stop_heading(
         bullet_base_nest: base_nest,
         action_taken: "insert_before_stop".to_string(),
         native_module_number: String::new(),
+        explicit_module_number: String::new(),
+        start_section_offset: 0,
     })
+}
+
+/// Detect when the document's preceding sibling modules right before `plan.insert_at`
+/// use explicit text numbering (`1.4.1`, `1.4.2`, ..., `1.4.4`) WITHOUT native list bullets.
+///
+/// In that case, joining a native list on `Chi tiết các nghiệp vụ ảnh hưởng` would jump
+/// backwards to a mismatched section number (e.g. `1.3.5` after `1.4.4`). Instead:
+/// - If inserting/replacing a named module H3 -> continue the sibling H3 sequence (`1.4.4` -> `1.4.5`).
+/// - If appending screens without a module H3 -> continue the H4 sequence under `1.4.4` (`1.4.4.18` -> offset `18` => `1.4.4.19`).
+pub fn preceding_text_numbered_module(
+    content: &[Value],
+    plan: &InsertionPlan,
+) -> Option<(String, usize)> {
+    if plan.emit_top_h2
+        || !matches!(
+            plan.action_taken.as_str(),
+            "insert_before_stop" | "replace_module" | "append_section"
+        )
+    {
+        return None;
+    }
+
+    let num_re = Regex::new(r"^\s*(\d+(?:\.\d+)*)\.(\d+)(?:\.|\s|:|$)").ok()?;
+
+    // Walk headings strictly before `plan.insert_at` inside the same outer section (since the last H1/H2).
+    let mut last_h3: Option<(usize, String, bool)> = None;
+    let mut h4s_after_last_h3: Vec<String> = Vec::new();
+    for (idx, el) in content.iter().enumerate() {
+        let start = json_i64(el.get("startIndex"), -1);
+        if start < 0 {
+            continue;
+        }
+        if start as usize >= plan.insert_at {
+            break;
+        }
+        let Some(lvl) = heading_level_of(el) else {
+            continue;
+        };
+        let txt = paragraph_text(el).trim().to_string();
+        if txt.is_empty() {
+            continue;
+        }
+        if lvl <= 2 {
+            last_h3 = None;
+            h4s_after_last_h3.clear();
+        } else if lvl == 3 {
+            last_h3 = Some((idx, txt, !bullet_list_id(Some(el)).is_empty()));
+            h4s_after_last_h3.clear();
+        } else if lvl == 4 && last_h3.is_some() {
+            h4s_after_last_h3.push(txt);
+        }
+    }
+
+    let (_, prev_h3_text, prev_h3_has_bullet) = last_h3?;
+    if prev_h3_has_bullet {
+        // Preceding sibling module uses native Google Docs numbering -> let native list handle it.
+        return None;
+    }
+
+    let caps = num_re.captures(&prev_h3_text)?;
+    let prefix = caps.get(1)?.as_str();
+    let prev_n: usize = caps.get(2)?.as_str().parse().ok()?;
+
+    if !plan.resolved_module_title.trim().is_empty() {
+        return Some((format!("{prefix}.{}", prev_n + 1), 0));
+    }
+
+    // No new H3 module title: continue H4 items directly under `prefix.prev_n`.
+    let base = format!("{prefix}.{prev_n}");
+    let child_re = Regex::new(&format!(
+        r"^\s*{}\.(\d+)(?:\.|\s|:|$)",
+        regex::escape(&base)
+    ))
+    .ok()?;
+    let mut max_child = 0usize;
+    for h4 in &h4s_after_last_h3 {
+        if let Some(c) = child_re.captures(h4) {
+            if let Ok(n) = c[1].parse::<usize>() {
+                max_child = max_child.max(n);
+            }
+        }
+    }
+    Some((base, max_child))
 }
 
 /// The native list paragraph the inserted module heading will join (the heading that starts
@@ -486,6 +580,8 @@ pub fn plan_insertion_zone(
             bullet_base_nest: 0,
             action_taken: "append_doc_end".to_string(),
             native_module_number: String::new(),
+            explicit_module_number: String::new(),
+            start_section_offset: 0,
         };
     };
 
@@ -607,6 +703,8 @@ pub fn plan_insertion_zone(
                 bullet_base_nest: base_nest,
                 action_taken: "replace_module".to_string(),
                 native_module_number: String::new(),
+                explicit_module_number: String::new(),
+                start_section_offset: 0,
             };
         }
         let prepend_nl = zone_end_h.is_none() && paragraph_nonempty_at(content, zone_end_offset);
@@ -632,6 +730,8 @@ pub fn plan_insertion_zone(
                 "append_section".to_string()
             },
             native_module_number: String::new(),
+            explicit_module_number: String::new(),
+            start_section_offset: 0,
         };
     }
 
@@ -659,6 +759,8 @@ pub fn plan_insertion_zone(
                 "append_section".to_string()
             },
             native_module_number: String::new(),
+            explicit_module_number: String::new(),
+            start_section_offset: 0,
         };
     }
 
@@ -681,6 +783,8 @@ pub fn plan_insertion_zone(
             bullet_base_nest: 0,
             action_taken: "replace_section".to_string(),
             native_module_number: String::new(),
+            explicit_module_number: String::new(),
+            start_section_offset: 0,
         };
     }
 
@@ -707,5 +811,7 @@ pub fn plan_insertion_zone(
             "replace_section".to_string()
         },
         native_module_number: String::new(),
+        explicit_module_number: String::new(),
+        start_section_offset: 0,
     }
 }

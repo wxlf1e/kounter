@@ -467,8 +467,19 @@ pub fn strip_leading_numbering(text: &str) -> String {
 /// Prepend `'Component '` or `'Màn hình '` without duplicating existing prefixes/numbers.
 pub fn format_prefixed_title(label: &str, prefix: &str) -> String {
     let clean = strip_leading_numbering(label);
+    let low = clean.to_lowercase();
     let prefix_space = format!("{} ", prefix.to_lowercase());
-    if clean.to_lowercase().starts_with(&prefix_space) {
+    if low.starts_with(&prefix_space) {
+        return clean;
+    }
+    // Never turn an already-prefixed component/popup title into "Màn hình Component ..."
+    if prefix.eq_ignore_ascii_case("Màn hình")
+        && (low.starts_with("component ")
+            || low.starts_with("popup ")
+            || low.starts_with("modal ")
+            || low.starts_with("thành phần ")
+            || low.starts_with("màn "))
+    {
         return clean;
     }
     if clean.is_empty() {

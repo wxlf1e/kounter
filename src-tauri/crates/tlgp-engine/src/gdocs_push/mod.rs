@@ -8,11 +8,14 @@ pub mod util;
 use anyhow::{anyhow, bail, Result};
 use builder::{
     build_step_a_requests, build_step_a_requests_native, build_step_b_requests,
-    populate_builder_from_specs, DocBlockBuilder,
+    build_table_column_width_requests, populate_builder_from_specs, DocBlockBuilder,
 };
 use chrono::Local;
 use once_cell::sync::Lazy;
-use plan::{native_list_anchor, native_list_module_number, plan_insertion_zone, InsertionPlan};
+use plan::{
+    native_list_anchor, native_list_module_number, plan_insertion_zone,
+    preceding_text_numbered_module, InsertionPlan,
+};
 use rand::Rng;
 use regex::Regex;
 use safety::{
@@ -132,14 +135,49 @@ fn toc_first_entry_text(content: &[Value]) -> String {
     String::new()
 }
 
-/// When the original document numbers its sections with a native list, let the inserted module
-/// heading join that list (numbering comes from the document itself, e.g. 1.3.5).
+/// Decide how the inserted module should be numbered based on the document's existing structure:
+/// 1. If the immediately preceding sibling H3 uses explicit text numbering (e.g. `1.4.4 Phân hệ ...`
+///    without a native bullet), continue that sequence (`1.4.5`, or `1.4.4.19` when appending H4s)
+///    instead of joining a mismatched native list on `Chi tiết các nghiệp vụ ảnh hưởng`.
+/// 2. Otherwise, if the document numbers its sibling modules with a native list, join that list.
 fn apply_native_numbering(content: &[Value], plan: &mut InsertionPlan, number_headings: bool) {
     if number_headings {
         return;
     }
+    if let Some((explicit_num, offset)) = preceding_text_numbered_module(content, plan) {
+        plan.explicit_module_number = explicit_num;
+        plan.start_section_offset = offset;
+        plan.native_module_number.clear();
+        return;
+    }
     if let Some(num) = native_list_module_number(content, plan) {
         plan.native_module_number = num;
+    }
+}
+
+fn resolved_module_number(plan: &InsertionPlan) -> &str {
+    if !plan.explicit_module_number.is_empty() {
+        plan.explicit_module_number.as_str()
+    } else {
+        plan.native_module_number.as_str()
+    }
+}
+
+/// Read the document's usable page width in PT (`pageSize.width - marginLeft - marginRight`),
+/// falling back to `466.0` PT (standard A4 with Viettel TLGP margins = 9317 dxa).
+fn usable_page_width_pt(raw_dump: &Value) -> f64 {
+    let style = raw_dump
+        .get("documentStyle")
+        .or_else(|| raw_dump.pointer("/document/documentStyle"));
+    let Some(st) = style else {
+        return 466.0;
+    };
+    let page_w = st.pointer("/pageSize/width/magnitude").and_then(Value::as_f64);
+    let left = st.pointer("/marginLeft/magnitude").and_then(Value::as_f64);
+    let right = st.pointer("/marginRight/magnitude").and_then(Value::as_f64);
+    match (page_w, left, right) {
+        (Some(w), Some(l), Some(r)) if w - l - r >= 360.0 => (w - l - r).clamp(420.0, 540.0),
+        _ => 466.0,
     }
 }
 
@@ -259,7 +297,8 @@ pub fn push_to_google_doc(opts: &PushOptions) -> Result<Value> {
         )?;
         let auto_number_bullets = (!opts.number_headings)
             && plan.anchor_has_numbered_bullet
-            && plan.native_module_number.is_empty();
+            && plan.native_module_number.is_empty()
+            && plan.explicit_module_number.is_empty();
         let step_a_ops = step_a_for_plan(&content, &builder, &plan, auto_number_bullets);
 
         return Ok(json!({
@@ -271,7 +310,9 @@ pub fn push_to_google_doc(opts: &PushOptions) -> Result<Value> {
             "tableCount": builder.tables.len(),
             "imageSlotCount": builder.image_slots.len(),
             "autoNumberBullets": auto_number_bullets,
-            "nativeModuleNumber": plan.native_module_number,
+            "nativeModuleNumber": resolved_module_number(&plan),
+            "explicitModuleNumber": plan.explicit_module_number,
+            "startSectionOffset": plan.start_section_offset,
             "tocNeedsRefresh": doc_has_toc(&content),
             "tocSearchText": toc_first_entry_text(&content),
             "activeLocks": active_locks,
@@ -447,7 +488,8 @@ pub fn push_to_google_doc(opts: &PushOptions) -> Result<Value> {
             .collect();
         let auto_number_bullets = (!opts.number_headings)
             && plan.anchor_has_numbered_bullet
-            && plan.native_module_number.is_empty();
+            && plan.native_module_number.is_empty()
+            && plan.explicit_module_number.is_empty();
         let step_a_ops = step_a_for_plan(&content, &builder, &plan, auto_number_bullets);
         builder_opt = Some(builder);
         let builder_ref = builder_opt.as_ref().unwrap();
@@ -468,7 +510,10 @@ pub fn push_to_google_doc(opts: &PushOptions) -> Result<Value> {
         let body_after_a = run_gdocs(&gdocs_bin, &dump_a_args, true, false)?.unwrap_or(Value::Null);
         let content_after_a = extract_body_elements(&body_after_a);
         let inserted_table_nums = find_inserted_table_numbers(&content_after_a, builder_ref);
-        let step_b_ops = build_step_b_requests(&content_after_a, builder_ref)?;
+        let usable_w_pt = usable_page_width_pt(&body_after_a);
+        let mut step_b_ops =
+            build_table_column_width_requests(&content_after_a, builder_ref, usable_w_pt);
+        step_b_ops.extend(build_step_b_requests(&content_after_a, builder_ref)?);
         let step_b_file = tmp.join("step_b.json");
         std::fs::write(&step_b_file, serde_json::to_string(&step_b_ops)?)?;
         let step_b_str = step_b_file.to_string_lossy().into_owned();
@@ -479,6 +524,7 @@ pub fn push_to_google_doc(opts: &PushOptions) -> Result<Value> {
         );
         run_gdocs(&gdocs_bin, &step_b_args, false, false)?;
         step_b_applied = true;
+        fitted_tables = inserted_table_nums;
 
         let mut delete_markers: Vec<String> = Vec::new();
         for (slot_idx, slot) in builder_ref.image_slots.iter().enumerate() {
@@ -517,28 +563,6 @@ pub fn push_to_google_doc(opts: &PushOptions) -> Result<Value> {
                 tmp,
                 "delete_img_markers.json",
             );
-        }
-
-        for (t_pos, &t_num) in inserted_table_nums.iter().enumerate() {
-            if t_pos > 0 {
-                thread::sleep(Duration::from_millis(350));
-            }
-            let t_num_s = t_num.to_string();
-            let fit_args = build_args(
-                &[
-                    "mutate",
-                    "auto-fit-tables",
-                    &opts.doc_id,
-                    "--table",
-                    &t_num_s,
-                    "--target-width",
-                    "450",
-                ],
-                &tab_flags,
-                &[],
-            );
-            run_gdocs(&gdocs_bin, &fit_args, false, false)?;
-            fitted_tables.push(t_num);
         }
         Ok(())
     })();
@@ -637,7 +661,8 @@ pub fn push_to_google_doc(opts: &PushOptions) -> Result<Value> {
         "backupWebUrl": backup_web_url,
         "lockWaitedCycles": waited_cycles,
         "toc": toc,
-        "nativeModuleNumber": plan_ref.map(|p| p.native_module_number.as_str()).unwrap_or(""),
+        "nativeModuleNumber": plan_ref.map(resolved_module_number).unwrap_or(""),
+        "explicitModuleNumber": plan_ref.map(|p| p.explicit_module_number.as_str()).unwrap_or(""),
         "tocNeedsRefresh": toc_needs_refresh,
         "tocSearchText": toc_search_text,
         "tocNotice": if toc_needs_refresh { TOC_REFRESH_NOTICE } else { "" },

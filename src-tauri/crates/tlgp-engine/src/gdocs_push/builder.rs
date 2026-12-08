@@ -350,28 +350,34 @@ pub fn populate_builder_from_specs(
         builder.add_heading(2, &h2_text);
     }
 
-    let native_number = if number_headings {
+    let explicit_number = plan.explicit_module_number.trim().to_string();
+    let native_number = if number_headings || !explicit_number.is_empty() {
         String::new()
     } else {
         plan.native_module_number.trim().to_string()
     };
-    // When the module heading joins the document's own numbered list, its children (H4/H5)
-    // carry hardcoded numbers derived from that native number, like the rest of the document.
-    let number_children = number_headings || !native_number.is_empty();
+    let has_explicit = !explicit_number.is_empty();
+    let number_h3 = number_headings || has_explicit;
+    // Children (H4/H5) carry numbers derived from the module's explicit or native number.
+    let number_children = number_headings || has_explicit || !native_number.is_empty();
 
     let comp_base = if !clean_module.is_empty() {
-        let base = if native_number.is_empty() {
-            format!("{prefix}.{}", plan.next_module_index)
-        } else {
+        let base = if has_explicit {
+            explicit_number.clone()
+        } else if !native_number.is_empty() {
             native_number.clone()
+        } else {
+            format!("{prefix}.{}", plan.next_module_index)
         };
-        let h3_text = if number_headings {
+        let h3_text = if number_h3 {
             format!("{base} {clean_module}")
         } else {
             clean_module
         };
         builder.add_heading(3, &h3_text);
         base
+    } else if has_explicit {
+        explicit_number
     } else {
         prefix.to_string()
     };
@@ -401,7 +407,8 @@ pub fn populate_builder_from_specs(
 
         for (node, base_title) in ordered_sections {
             section_counter += 1;
-            let num = format!("{comp_base}.{section_counter}");
+            let display_idx = plan.start_section_offset + section_counter;
+            let num = format!("{comp_base}.{display_idx}");
             let h4_text = if number_children {
                 format!("{num} {base_title}")
             } else {
@@ -1148,4 +1155,92 @@ pub fn build_step_b_requests(content: &[Value], builder: &DocBlockBuilder) -> Re
         .into_iter()
         .map(|r| json!({ "op": "raw", "raw_request": r }))
         .collect())
+}
+
+/// Compute fixed column widths (in PT) matching the Python `.docx` generator proportions
+/// (`tlgp_standalone_engine.py`: 7-col `[0.45, 1.35, 0.85, 0.65, 0.75, 0.65, 1.93]` in,
+/// 2-col `[2.5, 4.13]` in) scaled to the target Google Doc's full usable page width.
+pub fn compute_python_table_col_widths_pt(col_count: usize, target_width_pt: f64) -> Vec<f64> {
+    let total = target_width_pt.clamp(420.0, 540.0);
+    if col_count == 7 {
+        // Proportions tuned so every header ("STT", "Loại Control", "Bắt buộc", "Độ dài tối đa",
+        // "Chỉnh sửa") fits cleanly without vertical squishing while matching Python's full width.
+        let weights = [34.0, 94.0, 60.0, 48.0, 54.0, 48.0, 128.0];
+        let wsum: f64 = weights.iter().sum();
+        let mut cols: Vec<f64> = weights
+            .iter()
+            .map(|w| ((w / wsum) * total * 2.0).round() / 2.0)
+            .collect();
+        let diff = total - cols.iter().sum::<f64>();
+        if let Some(last) = cols.last_mut() {
+            *last = (*last + diff).max(80.0);
+        }
+        return cols;
+    }
+    if col_count == 2 {
+        // Exact Python interaction table ratio: 2.5" / (2.5" + 4.13")
+        let left = ((2.5 / 6.63) * total * 2.0).round() / 2.0;
+        let right = (total - left).max(160.0);
+        return vec![left, right];
+    }
+    if col_count == 0 {
+        return Vec::new();
+    }
+    let each = ((total / col_count as f64) * 2.0).round() / 2.0;
+    vec![each; col_count]
+}
+
+/// Build `updateTableColumnProperties` batch ops for every newly inserted table between
+/// START/END markers so every table spans 100% of the page width with exact Python column ratios
+/// (replacing the slow, narrow-column `gdocs mutate auto-fit-tables` loop).
+pub fn build_table_column_width_requests(
+    content: &[Value],
+    builder: &DocBlockBuilder,
+    target_width_pt: f64,
+) -> Vec<Value> {
+    let tab_id = builder.tab_id.as_str();
+    let mut found_tables: Vec<&Value> = Vec::new();
+    let mut in_zone = false;
+    for el in content {
+        let txt = paragraph_text(el);
+        if txt.contains(&builder.start_tag) {
+            in_zone = true;
+            continue;
+        }
+        if in_zone && txt.contains(&builder.end_tag) {
+            break;
+        }
+        if in_zone && el.get("table").is_some() {
+            found_tables.push(el);
+        }
+    }
+    if found_tables.len() != builder.tables.len() {
+        return Vec::new();
+    }
+    let mut reqs: Vec<Value> = Vec::new();
+    for (tbl_el, spec) in found_tables.iter().zip(builder.tables.iter()) {
+        let tbl_start = json_usize(tbl_el.get("startIndex"), 0);
+        let col_count = spec.rows.first().map(|r| r.len()).unwrap_or(0);
+        if tbl_start == 0 || col_count == 0 {
+            continue;
+        }
+        let widths = compute_python_table_col_widths_pt(col_count, target_width_pt);
+        for (c_idx, w_pt) in widths.into_iter().enumerate() {
+            reqs.push(json!({
+                "op": "raw",
+                "raw_request": {
+                    "updateTableColumnProperties": {
+                        "tableStartLocation": tab_loc(tbl_start, tab_id),
+                        "columnIndices": [c_idx],
+                        "tableColumnProperties": {
+                            "widthType": "FIXED_WIDTH",
+                            "width": { "magnitude": w_pt, "unit": "PT" },
+                        },
+                        "fields": "widthType,width",
+                    }
+                }
+            }));
+        }
+    }
+    reqs
 }

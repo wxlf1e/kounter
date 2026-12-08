@@ -271,7 +271,7 @@
       prevDocRef: cfg.prevDocRef.trim(),
       targetDocUrl: cfg.targetDocUrl.trim(),
       targetTabId: (cfg.targetTabId ?? '').trim(),
-      gdocsInsertMode: normalizeInsertMode(cfg.gdocsInsertMode),
+      gdocsInsertMode: 'upsert_module',
       gdocsCreateBackup: cfg.gdocsCreateBackup === true,
       numberHeadings: false,
       sectionPrefix: cfg.sectionPrefix.trim() || '1.4',
@@ -1590,251 +1590,20 @@
             {/if}
           </div>
 
-          <!-- Single Collapsed Advanced Drawer -->
+          <!-- Single Minimal Collapsed Advanced Drawer -->
           <TlgpAdvancedPanel
             bind:cfg
             {git}
             {status}
-            {branchList}
-            {isLiveCapture}
-            {compilingDocx}
-            {copyingPrompt}
-            {inspectingGdocs}
-            {pushingGdocs}
+            taskTitle={task.title || ''}
             {authLoading}
-            {running}
-            {gdocsInspect}
-            {gdocsTabOptions}
-            {gdocsInsertModeOptions}
+            {targetBranchOptions}
+            diffBaseOptions={baseBranchOptions.length > 0 ? diffBaseOptions : []}
+            defaultBase={detectDefaultBase()}
             onsavecfg={saveCfg}
-            onpickdocx={pickDocx}
-            onpickoutdir={pickOutDir}
-            onclearbranches={clearBranches}
-            onusecurrentbranch={useCurrentBranch}
-            ontogglebranch={toggleBranch}
-            onremovebranch={removeBranch}
-            oncompiledocx={compileDocxInstant}
-            oncopyprompt={copyTlgpPrompt}
-            onrunplan={() => runAgentTlgp('plan')}
-            oninspectgdocs={inspectTargetDoc}
-            onpushgdocs={pushToGdocsInstant}
+            onbranchchange={() => onBranchSelectionChanged()}
             onlogoutgdocs={logoutGdocs}
-          >
-            {#snippet extraTop()}
-              <div class="flex flex-col gap-2.5">
-                <div class="flex items-center justify-between gap-2">
-                  <span class="text-[11px] font-medium text-fg-strong">Nhánh &amp; Phạm vi</span>
-                  <Button
-                    size="xs"
-                    variant="ghost"
-                    icon={ScanSearch}
-                    loading={analyzingDelta}
-                    onclick={analyzeGitDelta}
-                  >
-                    Quét thay đổi
-                  </Button>
-                </div>
-
-                <div class="grid grid-cols-1 gap-2 sm:grid-cols-2">
-                  <Field label="Nhánh viết TLGP">
-                    {#if git.branches.length > 0}
-                      <Select
-                        mono
-                        inputSize="md"
-                        class="w-full"
-                        ariaLabel="Nhánh viết TLGP"
-                        options={targetBranchOptions}
-                        bind:value={cfg.targetBranch}
-                        onvaluechange={() => onBranchSelectionChanged()}
-                      />
-                    {:else}
-                      <Input
-                        mono
-                        inputSize="sm"
-                        bind:value={cfg.targetBranch}
-                        onchange={onBranchSelectionChanged}
-                        placeholder={git.currentBranch || 'feat/...'}
-                      />
-                    {/if}
-                  </Field>
-
-                  <Field label="So với nhánh">
-                    {#if baseBranchOptions.length > 0}
-                      <Select
-                        mono
-                        inputSize="md"
-                        class="w-full"
-                        ariaLabel="So với nhánh"
-                        options={diffBaseOptions}
-                        bind:value={cfg.diffBase}
-                        onvaluechange={() => onBranchSelectionChanged()}
-                      />
-                    {:else}
-                      <Input
-                        mono
-                        inputSize="sm"
-                        bind:value={cfg.diffBase}
-                        onchange={onBranchSelectionChanged}
-                        placeholder={detectDefaultBase()}
-                      />
-                    {/if}
-                  </Field>
-                </div>
-
-                {#if loadingScopes}
-                  <span class="text-[10.5px] text-muted">Đang đọc thư mục thay đổi trên nhánh…</span>
-                {:else if branchScopes && branchScopes.scopes.length > 0}
-                  <div class="flex flex-col gap-1.5">
-                    <div class="flex items-center justify-between gap-2 text-[10.5px] text-muted">
-                      <span>Phạm vi ({branchScopes.totalChangedFiles} file)</span>
-                      {#if selectedScopes.length > 0}
-                        <button
-                          type="button"
-                          onclick={() => pickBranchScope('')}
-                          class="text-muted hover:text-danger hover:underline"
-                        >
-                          Xoá chọn
-                        </button>
-                      {/if}
-                    </div>
-                    <div class="flex flex-wrap gap-1">
-                      <button
-                        type="button"
-                        onclick={() => pickBranchScope('')}
-                        class={cx(
-                          'inline-flex h-6 items-center gap-1 rounded-[4px] border px-2 text-[10.5px] whitespace-nowrap transition-colors',
-                          selectedScopes.length === 0
-                            ? 'border-line-strong bg-fg-strong font-medium text-bg'
-                            : 'border-line bg-bg text-muted hover:text-fg-strong',
-                        )}
-                      >
-                        Tất cả
-                      </button>
-                      {#each visibleBranchScopes as sc (sc.path)}
-                        {@const picked = selectedScopes.includes(sc.path)}
-                        <button
-                          type="button"
-                          title={sc.path}
-                          onclick={() => pickBranchScope(sc.path)}
-                          class={cx(
-                            'inline-flex h-6 max-w-full items-center gap-1 rounded-[4px] border px-2 font-mono text-[10px] whitespace-nowrap transition-colors',
-                            picked
-                              ? 'border-line-strong bg-fg-strong font-medium text-bg'
-                              : 'border-line bg-bg text-muted hover:text-fg-strong',
-                          )}
-                        >
-                          <span class="max-w-[140px] truncate">{sc.label}</span>
-                          <span class="opacity-65 tabular-nums">({sc.fileCount})</span>
-                        </button>
-                      {/each}
-                      {#if hiddenScopesCount > 0}
-                        <button
-                          type="button"
-                          onclick={() => (showAllScopes = true)}
-                          class="inline-flex h-6 items-center rounded-[4px] border border-dashed border-line-strong px-2 text-[10px] whitespace-nowrap text-muted hover:text-fg-strong"
-                        >
-                          +{hiddenScopesCount} khác
-                        </button>
-                      {/if}
-                    </div>
-                  </div>
-                {/if}
-
-                {#if gitDelta}
-                  <div class="flex flex-wrap items-center gap-1.5 text-[10.5px]">
-                    <Badge tone="success">+{gitDelta.summary.newComponentsCount} mới</Badge>
-                    <Badge tone="orchid">~{gitDelta.summary.modifiedComponentsCount} sửa</Badge>
-                    <Badge tone="warning">{gitDelta.summary.apiChangesCount} API</Badge>
-                  </div>
-                {/if}
-
-                {#if cfg.tlgpMode === 'upgrade'}
-                  <Field label="Tên phân hệ (để trống tự lấy tên Feature)">
-                    <Input
-                      inputSize="sm"
-                      bind:value={cfg.moduleTitle}
-                      onchange={saveCfg}
-                      placeholder={task.title || 'VD: Quản lý nhân sự'}
-                    />
-                  </Field>
-
-                  <Field label="Nguồn ảnh minh họa">
-                    <div class="grid grid-cols-2 gap-0.5 rounded-[4px] border border-line bg-bg p-0.5" role="group" aria-label="Nguồn chụp ảnh">
-                      <button
-                        type="button"
-                        aria-pressed={isLiveCapture}
-                        onclick={() => {
-                          cfg.captureMode = 'auto';
-                          saveCfg();
-                        }}
-                        class={cx(
-                          'inline-flex h-7 items-center justify-center gap-1 rounded-[3px] px-2 text-[11px] font-medium whitespace-nowrap transition-colors',
-                          isLiveCapture ? 'bg-fg-strong text-bg' : 'text-muted hover:text-fg-strong',
-                        )}
-                      >
-                        App đang chạy
-                      </button>
-                      <button
-                        type="button"
-                        aria-pressed={!isLiveCapture}
-                        onclick={() => {
-                          cfg.captureMode = 'figma';
-                          saveCfg();
-                        }}
-                        class={cx(
-                          'inline-flex h-7 items-center justify-center gap-1 rounded-[3px] px-2 text-[11px] font-medium whitespace-nowrap transition-colors',
-                          !isLiveCapture ? 'bg-fg-strong text-bg' : 'text-muted hover:text-fg-strong',
-                        )}
-                      >
-                        Ảnh Figma
-                      </button>
-                    </div>
-                  </Field>
-                {/if}
-
-                {#if isLiveCapture}
-                  <Field label="URL màn hình local (để trống tự dò)">
-                    <Input
-                      mono
-                      inputSize="sm"
-                      bind:value={cfg.liveAppUrl}
-                      onchange={saveCfg}
-                      placeholder={`${ui.devServerHint}/...`}
-                    />
-                  </Field>
-                {/if}
-
-                {#if mediaItems.length > 1}
-                  <Field label="Phạm vi xuất ảnh">
-                    <div class="grid grid-cols-2 gap-0.5 rounded-[4px] border border-line bg-bg p-0.5 text-[10.5px]" role="group" aria-label="Phạm vi xuất">
-                      <button
-                        type="button"
-                        aria-pressed={exportScope === 'all'}
-                        onclick={() => (exportScope = 'all')}
-                        class={cx(
-                          'rounded-[3px] px-2 py-1 font-medium whitespace-nowrap transition-colors',
-                          exportScope === 'all' ? 'bg-surface-2 text-fg-strong' : 'text-muted hover:text-fg-strong',
-                        )}
-                      >
-                        Gộp tất cả ({mediaItems.length})
-                      </button>
-                      <button
-                        type="button"
-                        aria-pressed={exportScope === 'single'}
-                        onclick={() => (exportScope = 'single')}
-                        class={cx(
-                          'rounded-[3px] px-2 py-1 font-medium whitespace-nowrap transition-colors',
-                          exportScope === 'single' ? 'bg-surface-2 text-fg-strong' : 'text-muted hover:text-fg-strong',
-                        )}
-                      >
-                        Chỉ ảnh đang chọn
-                      </button>
-                    </div>
-                  </Field>
-                {/if}
-              </div>
-            {/snippet}
-          </TlgpAdvancedPanel>
+          />
         </div>
 
         <!-- Sticky Single Primary Action Footer -->
