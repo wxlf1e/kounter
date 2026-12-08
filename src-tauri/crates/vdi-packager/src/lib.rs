@@ -2655,6 +2655,7 @@ mod tests {
         git::run(repo, &["init", "-b", "master"]).unwrap();
         git::run(repo, &["config", "user.email", "test@example.com"]).unwrap();
         git::run(repo, &["config", "user.name", "Tester"]).unwrap();
+        git::run(repo, &["config", "core.autocrlf", "false"]).unwrap();
 
         fs::write(repo.join("a.ts"), "export const A = 1;\nexport const B = 2;\nexport const C = 3;\nexport const D = 4;\nexport const E = 5;\nexport const F = 6;\nexport const G = 7;\nexport const H = 8;\nexport const I = 9;\n").unwrap();
         fs::write(repo.join("i18n.json"), "{\n  \"k0\": \"base\"\n}\n").unwrap();
@@ -2754,6 +2755,7 @@ mod tests {
         run_git(&["init", "-b", "master"]);
         run_git(&["config", "user.email", "t@t.local"]);
         run_git(&["config", "user.name", "Test"]);
+        run_git(&["config", "core.autocrlf", "false"]);
         fs::write(repo.join("package.json"), "{\n  \"name\": \"t\"\n}\n").unwrap();
         fs::write(repo.join("angular.json"), "{}\n").unwrap();
         let scss_base = concat!(
@@ -2826,6 +2828,7 @@ mod tests {
         run_git(&["init", "-b", "master"]);
         run_git(&["config", "user.email", "t@k.dev"]);
         run_git(&["config", "user.name", "Tester"]);
+        run_git(&["config", "core.autocrlf", "false"]);
 
         // Create 8 distinct files on base branch so tier2 hunks total > 160 KB of unique random text
         for i in 0..8 {
@@ -2899,6 +2902,7 @@ mod tests {
         run_git(&["init", "-b", "master"]);
         run_git(&["config", "user.email", "t@k.dev"]);
         run_git(&["config", "user.name", "Tester"]);
+        run_git(&["config", "core.autocrlf", "false"]);
         fs::write(
             repo.join("vi.json"),
             "{\n  \"KEEP\": \"ok\",\n  \"REMOVE_ME\": \"bye\",\n  \"GROUP\": {\n    \"A\": \"1\",\n    \"B\": \"2\"\n  }\n}\n",

@@ -489,6 +489,7 @@ mod tests {
         run_git_env(p, &["init", "-b", "master"], &[]).unwrap();
         run_git_env(p, &["config", "user.email", "test@kounter.local"], &[]).unwrap();
         run_git_env(p, &["config", "user.name", "Tester"], &[]).unwrap();
+        run_git_env(p, &["config", "core.autocrlf", "false"], &[]).unwrap();
         std::fs::write(p.join(".gitignore"), "node_modules/\n.env\n").unwrap();
         std::fs::write(p.join("app.ts"), "export const x = 1;\n").unwrap();
         std::fs::write(p.join("keep.ts"), "export const k = true;\n").unwrap();

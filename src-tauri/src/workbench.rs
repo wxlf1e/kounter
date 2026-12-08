@@ -739,6 +739,7 @@ mod tests {
         Command::new("git").args(["init"]).current_dir(repo).output().unwrap();
         Command::new("git").args(["config", "user.email", "t@k.dev"]).current_dir(repo).output().unwrap();
         Command::new("git").args(["config", "user.name", "K"]).current_dir(repo).output().unwrap();
+        Command::new("git").args(["config", "core.autocrlf", "false"]).current_dir(repo).output().unwrap();
         Command::new("git").args(["add", "."]).current_dir(repo).output().unwrap();
         Command::new("git").args(["commit", "-m", "init"]).current_dir(repo).output().unwrap();
 

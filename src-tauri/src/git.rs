@@ -1250,6 +1250,7 @@ mod tests {
         assert!(exec_capture("git", &["init", "-b", "master"], repo).is_ok());
         assert!(exec_capture("git", &["config", "user.email", "test@example.com"], repo).is_ok());
         assert!(exec_capture("git", &["config", "user.name", "Tester"], repo).is_ok());
+        assert!(exec_capture("git", &["config", "core.autocrlf", "false"], repo).is_ok());
         std::fs::write(repo.join("README.md"), "# Kounter\n").unwrap();
         exec_capture("git", &["add", "-A"], repo).unwrap();
         exec_capture("git", &["commit", "-m", "init"], repo).unwrap();
@@ -1312,6 +1313,7 @@ mod tests {
         exec_capture("git", &["init", "-b", "master"], repo).unwrap();
         exec_capture("git", &["config", "user.email", "test@example.com"], repo).unwrap();
         exec_capture("git", &["config", "user.name", "Tester"], repo).unwrap();
+        exec_capture("git", &["config", "core.autocrlf", "false"], repo).unwrap();
         std::fs::write(repo.join("app.ts"), "export const a = 1;\nexport const b = 2;\n").unwrap();
         std::fs::write(repo.join("lib.ts"), "export const lib = true;\n").unwrap();
         exec_capture("git", &["add", "-A"], repo).unwrap();

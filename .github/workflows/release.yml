@@ -28,6 +28,9 @@ jobs:
     runs-on: ${{ matrix.platform }}
 
     steps:
+      - name: Disable Git autocrlf for consistent cross-platform tests
+        run: git config --global core.autocrlf false
+
       - name: Checkout repository
         uses: actions/checkout@v4
 

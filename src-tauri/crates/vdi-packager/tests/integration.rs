@@ -1122,6 +1122,7 @@ fn dry_run_apply_on_ref_verifies_pass1_pass2_and_detects_conflicts_cleanly() {
     git(repo.path(), &["init", "-b", "master"]);
     git(repo.path(), &["config", "user.email", "t@viettel.local"]);
     git(repo.path(), &["config", "user.name", "Test"]);
+    git(repo.path(), &["config", "core.autocrlf", "false"]);
     write(
         repo.path(),
         "src/app/shared/helper.ts",
