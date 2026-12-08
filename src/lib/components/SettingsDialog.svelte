@@ -632,7 +632,7 @@
 
     <div class="border-t border-line px-2 pt-2.5 text-[10.5px] text-muted">
       <div>{isTauri ? 'Rust / Tauri' : 'Web Bridge'}</div>
-      <div class="opacity-70">Kounter v{ui.appInfo.version || '2.1.0'}</div>
+      <div class="opacity-70">Kounter v{ui.appInfo.version || '2.2.0'}</div>
     </div>
   </nav>
 
