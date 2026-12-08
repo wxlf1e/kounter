@@ -1162,6 +1162,11 @@ export interface TlgpPushGdocsResponse {
   backupWebUrl?: string;
   lockWaitedCycles?: number;
   toc?: TlgpGdocsTocItem[];
+  /** Number the original document's own auto-numbering gave the module (e.g. "1.3.5"). */
+  nativeModuleNumber?: string;
+  /** Doc has a table of contents that Google's API cannot refresh — user must click ↻. */
+  tocNeedsRefresh?: boolean;
+  tocNotice?: string;
   screenCount?: number;
   spec: TlgpScreenSpec;
   items?: TlgpMediaItem[];

@@ -350,8 +350,21 @@ pub fn populate_builder_from_specs(
         builder.add_heading(2, &h2_text);
     }
 
+    let native_number = if number_headings {
+        String::new()
+    } else {
+        plan.native_module_number.trim().to_string()
+    };
+    // When the module heading joins the document's own numbered list, its children (H4/H5)
+    // carry hardcoded numbers derived from that native number, like the rest of the document.
+    let number_children = number_headings || !native_number.is_empty();
+
     let comp_base = if !clean_module.is_empty() {
-        let base = format!("{prefix}.{}", plan.next_module_index);
+        let base = if native_number.is_empty() {
+            format!("{prefix}.{}", plan.next_module_index)
+        } else {
+            native_number.clone()
+        };
         let h3_text = if number_headings {
             format!("{base} {clean_module}")
         } else {
@@ -389,7 +402,7 @@ pub fn populate_builder_from_specs(
         for (node, base_title) in ordered_sections {
             section_counter += 1;
             let num = format!("{comp_base}.{section_counter}");
-            let h4_text = if number_headings {
+            let h4_text = if number_children {
                 format!("{num} {base_title}")
             } else {
                 base_title
@@ -397,7 +410,7 @@ pub fn populate_builder_from_specs(
             builder.add_heading(4, &h4_text);
 
             // Part 1: Thông tin chung về chức năng
-            let h5_1 = if number_headings {
+            let h5_1 = if number_children {
                 format!("{num}.1 Thông tin chung về chức năng:")
             } else {
                 "Thông tin chung về chức năng".to_string()
@@ -422,7 +435,7 @@ pub fn populate_builder_from_specs(
             }
 
             // Part 2: Mô tả các thành phần trên màn hình
-            let h5_2 = if number_headings {
+            let h5_2 = if number_children {
                 format!("{num}.2 Mô tả các thành phần trên màn hình:")
             } else {
                 "Mô tả các thành phần trên màn hình".to_string()
@@ -451,7 +464,7 @@ pub fn populate_builder_from_specs(
             }
 
             // Part 3: Xử lý luồng sự kiện tương tác
-            let h5_3 = if number_headings {
+            let h5_3 = if number_children {
                 format!("{num}.3 Xử lý luồng sự kiện tương tác:")
             } else {
                 "Xử lý luồng sự kiện tương tác".to_string()
@@ -712,7 +725,22 @@ pub fn build_step_a_requests(
         }));
     }
 
-    for &(ns, ne) in &body_spans {
+    push_body_tail(&mut reqs, builder, &body_spans, base, tab_id);
+
+    reqs.into_iter()
+        .map(|r| json!({ "op": "raw", "raw_request": r }))
+        .collect()
+}
+
+/// Body indents, bold/italic spans and table skeletons — identical for every Step A variant.
+fn push_body_tail(
+    reqs: &mut Vec<Value>,
+    builder: &DocBlockBuilder,
+    body_spans: &[(usize, usize)],
+    base: usize,
+    tab_id: &str,
+) {
+    for &(ns, ne) in body_spans {
         reqs.push(json!({
             "updateParagraphStyle": {
                 "range": tab_range(base + ns, base + ne, tab_id),
@@ -768,6 +796,135 @@ pub fn build_step_a_requests(
             }));
         }
     }
+}
+
+/// Step A when the module heading joins the original document's own numbered list.
+///
+/// The block is inserted at the start of the native list paragraph that follows it, so every
+/// inserted paragraph inherits that list. Bullets are then removed from everything except the
+/// module HEADING_3, which keeps the document's native auto-number (e.g. 1.3.5). No new list is
+/// created, so numbering never restarts at 1. `anchor_indent` = (indentStart, indentFirstLine)
+/// of that native paragraph, re-applied to the module heading.
+pub fn build_step_a_requests_native(
+    builder: &DocBlockBuilder,
+    plan: &InsertionPlan,
+    anchor_indent: Option<(Value, Value)>,
+) -> Vec<Value> {
+    let Some(&(h3_start, h3_end, _)) = builder.heading_spans.iter().find(|&&(_, _, lvl)| lvl == 3)
+    else {
+        return build_step_a_requests(builder, plan, false);
+    };
+    let tab_id = builder.tab_id.as_str();
+    let mut reqs: Vec<Value> = Vec::new();
+
+    if plan.delete_end > plan.insert_at {
+        reqs.push(json!({
+            "deleteContentRange": {
+                "range": tab_range(plan.insert_at, plan.delete_end, tab_id)
+            }
+        }));
+    }
+
+    let base = plan.insert_at;
+    reqs.push(json!({
+        "insertText": {
+            "location": tab_loc(base, tab_id),
+            "text": builder.full_text(),
+        }
+    }));
+
+    if h3_start > 0 {
+        reqs.push(json!({
+            "deleteParagraphBullets": { "range": tab_range(base, base + h3_start, tab_id) }
+        }));
+    }
+    if builder.cursor > h3_end {
+        reqs.push(json!({
+            "deleteParagraphBullets": {
+                "range": tab_range(base + h3_end, base + builder.cursor, tab_id)
+            }
+        }));
+    }
+
+    let full_rng = tab_range(base, base + builder.cursor, tab_id);
+    reqs.push(json!({
+        "updateParagraphStyle": {
+            "range": full_rng.clone(),
+            "paragraphStyle": {
+                "namedStyleType": "NORMAL_TEXT",
+                "spaceAbove": { "magnitude": 2, "unit": "PT" },
+                "spaceBelow": { "magnitude": 3, "unit": "PT" },
+            },
+            "fields": "namedStyleType,spaceAbove,spaceBelow",
+        }
+    }));
+    reqs.push(json!({
+        "updateTextStyle": {
+            "range": full_rng,
+            "textStyle": {
+                "fontSize": { "magnitude": BODY_FONT_PT, "unit": "PT" },
+                "weightedFontFamily": { "fontFamily": FONT_FAMILY, "weight": 400 },
+                "bold": false,
+                "italic": false,
+                "foregroundColor": rgb_color(BLACK),
+            },
+            "fields": "fontSize,weightedFontFamily,bold,italic,foregroundColor",
+        }
+    }));
+
+    for &(hs, he, lvl) in &builder.heading_spans {
+        let abs_s = base + hs;
+        let abs_e = base + he;
+        let (space_above, space_below) = match lvl {
+            2 => (14, 6),
+            3 => (12, 6),
+            4 => (12, 4),
+            5 => (8, 4),
+            _ => (8, 4),
+        };
+        let zero = json!({ "magnitude": 0, "unit": "PT" });
+        let indents = if hs == h3_start {
+            anchor_indent.clone()
+        } else {
+            Some((zero.clone(), zero))
+        };
+        let mut para_style = json!({
+            "namedStyleType": format!("HEADING_{lvl}"),
+            "spaceAbove": { "magnitude": space_above, "unit": "PT" },
+            "spaceBelow": { "magnitude": space_below, "unit": "PT" },
+            "keepWithNext": true,
+        });
+        let mut fields = vec!["namedStyleType", "spaceAbove", "spaceBelow", "keepWithNext"];
+        if let Some((start, first)) = indents {
+            para_style["indentStart"] = start;
+            para_style["indentFirstLine"] = first;
+            fields.push("indentStart");
+            fields.push("indentFirstLine");
+        }
+        reqs.push(json!({
+            "updateParagraphStyle": {
+                "range": tab_range(abs_s, abs_e, tab_id),
+                "paragraphStyle": para_style,
+                "fields": fields.join(","),
+            }
+        }));
+        reqs.push(json!({
+            "updateTextStyle": {
+                "range": tab_range(abs_s, abs_e.saturating_sub(1), tab_id),
+                "textStyle": {
+                    "fontSize": { "magnitude": heading_font_pt(lvl), "unit": "PT" },
+                    "weightedFontFamily": { "fontFamily": FONT_FAMILY, "weight": 700 },
+                    "bold": true,
+                    "italic": false,
+                    "foregroundColor": rgb_color(BLACK),
+                },
+                "fields": "fontSize,weightedFontFamily,bold,italic,foregroundColor",
+            }
+        }));
+    }
+
+    let body_spans = non_heading_spans(builder);
+    push_body_tail(&mut reqs, builder, &body_spans, base, tab_id);
 
     reqs.into_iter()
         .map(|r| json!({ "op": "raw", "raw_request": r }))

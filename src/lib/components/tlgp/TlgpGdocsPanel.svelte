@@ -238,6 +238,21 @@
             Xem <ExternalLink size={10.5} />
           </button>
         </div>
+        {#if lastGdocsPush.resolvedModuleTitle}
+          <p class="text-[10.5px] leading-snug text-success/90">
+            Đã chèn
+            <b>{lastGdocsPush.nativeModuleNumber ? `${lastGdocsPush.nativeModuleNumber} ` : ''}{lastGdocsPush.resolvedModuleTitle}</b>
+            {#if lastGdocsPush.stopHeading}
+              ngay trên mục "{lastGdocsPush.stopHeading}"
+            {/if}
+          </p>
+        {/if}
+        {#if lastGdocsPush.tocNeedsRefresh}
+          <p class="rounded-[4px] border border-warning/40 bg-warning-soft px-2 py-1 text-[10.5px] leading-snug text-warning">
+            Còn 1 bước: mở tài liệu, bấm vào <b>Mục lục</b> rồi bấm nút <b>↻ Cập nhật</b> — Google Docs không cho
+            ứng dụng tự cập nhật mục lục.
+          </p>
+        {/if}
         {#if lastGdocsPush.backupWebUrl}
           <button
             type="button"

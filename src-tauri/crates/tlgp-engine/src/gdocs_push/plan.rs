@@ -27,6 +27,9 @@ pub struct InsertionPlan {
     pub skip_start_tag_bullet: bool,
     pub bullet_base_nest: usize,
     pub action_taken: String,
+    /// Number the original document's native list will give the inserted module heading
+    /// (e.g. "1.3.5"). Empty = legacy numbering path. Filled only by `push_to_google_doc`.
+    pub native_module_number: String,
 }
 
 #[derive(Debug, Clone)]
@@ -116,6 +119,215 @@ fn resolve_module_heading_title(
     clean_mod
 }
 
+/// Decide whether the inserted block must skip the start-tag bullet and which nesting level
+/// the adjacent native list uses (shared by every planning branch).
+fn bullet_bridge(
+    content: &[Value],
+    anchor_numbered: bool,
+    anchor_list_id: &str,
+    ins_at: usize,
+    del_end: usize,
+) -> (bool, usize) {
+    if !anchor_numbered {
+        return (false, 0);
+    }
+    let prev_el = element_ending_at(content, ins_at);
+    let after_el = element_starting_at(content, del_end);
+    let prev_lid = bullet_list_id(prev_el);
+    let after_lid = bullet_list_id(after_el);
+    if prev_lid.is_empty() && !after_lid.is_empty() {
+        if anchor_list_id.is_empty() || after_lid == anchor_list_id {
+            return (true, bullet_nesting_level(after_el));
+        }
+    }
+    if !prev_lid.is_empty() && (anchor_list_id.is_empty() || prev_lid == anchor_list_id) {
+        return (false, bullet_nesting_level(prev_el));
+    }
+    (false, 0)
+}
+
+/// Stop-heading-first planner: modules are siblings of "Chi tiết các nghiệp vụ ảnh hưởng"
+/// under the same parent heading. New modules go right above it; an existing module with the
+/// same name is replaced in place. Returns `None` when the document has no usable stop heading.
+#[allow(clippy::too_many_arguments)]
+fn plan_before_stop_heading(
+    content: &[Value],
+    headings: &[HeadingEntry<'_>],
+    mode: &str,
+    section_prefix: &str,
+    module_title: &str,
+    stop_heading: &str,
+    safe_doc_end: usize,
+    any_heading_bullet: bool,
+) -> Option<InsertionPlan> {
+    let stop_pos = headings
+        .iter()
+        .position(|h| h.lvl >= 2 && is_stop_heading(&h.text, stop_heading))?;
+    let stop = &headings[stop_pos];
+    let stop_start = json_usize(stop.el.get("startIndex"), safe_doc_end).min(safe_doc_end);
+    let parent_pos = headings[..stop_pos].iter().rposition(|h| h.lvl < stop.lvl)?;
+    let parent = &headings[parent_pos];
+
+    let siblings: Vec<&HeadingEntry<'_>> = headings[(parent_pos + 1)..stop_pos]
+        .iter()
+        .filter(|h| h.lvl == stop.lvl)
+        .collect();
+
+    let anchor_list_id = {
+        let stop_lid = bullet_list_id(Some(stop.el));
+        if stop_lid.is_empty() {
+            bullet_list_id(Some(parent.el))
+        } else {
+            stop_lid
+        }
+    };
+    let anchor_numbered = !anchor_list_id.is_empty() || any_heading_bullet;
+
+    let target_mod_key = if module_title.trim().is_empty() {
+        String::new()
+    } else {
+        normalize_module_key(module_title)
+    };
+    let matched_pos = if target_mod_key.is_empty() {
+        None
+    } else {
+        siblings
+            .iter()
+            .position(|sib| normalize_module_key(&sib.text) == target_mod_key)
+    };
+    let matched_module = matched_pos.map(|pos| siblings[pos]);
+    let resolved_mod_title = resolve_module_heading_title(module_title, &siblings, matched_module);
+
+    let mut max_sub = siblings.len();
+    if !section_prefix.is_empty() {
+        if let Ok(sub_re) = Regex::new(&format!(
+            r"^\s*{}\.(\d+)(?:\s|\.|:|$)",
+            regex::escape(section_prefix)
+        )) {
+            for sib in &siblings {
+                if let Some(m) = sub_re.captures(&sib.text) {
+                    if let Ok(n) = m[1].parse::<usize>() {
+                        max_sub = max_sub.max(n);
+                    }
+                }
+            }
+        }
+    }
+
+    if mode == "upsert_module" {
+        if let (Some(matched), Some(mpos)) = (matched_module, matched_pos) {
+            let mod_start = json_usize(matched.el.get("startIndex"), stop_start).min(safe_doc_end);
+            let next_after_mod = siblings.get(mpos + 1).copied();
+            let mut mod_end = match next_after_mod {
+                Some(nh) => json_usize(nh.el.get("startIndex"), stop_start).min(safe_doc_end),
+                None => stop_start,
+            };
+            if mod_end < mod_start {
+                mod_end = mod_start;
+            }
+            let (skip_start, base_nest) =
+                bullet_bridge(content, anchor_numbered, &anchor_list_id, mod_start, mod_end);
+            return Some(InsertionPlan {
+                insert_at: mod_start,
+                delete_end: mod_end,
+                prepend_newline: false,
+                emit_top_h2: false,
+                next_module_index: mpos + 1,
+                anchor_heading_text: parent.text.clone(),
+                next_heading_text: next_after_mod
+                    .map(|h| h.text.clone())
+                    .unwrap_or_else(|| stop.text.clone()),
+                stop_heading_text: stop.text.clone(),
+                matched_module_text: matched.text.clone(),
+                resolved_module_title: resolved_mod_title,
+                anchor_has_numbered_bullet: anchor_numbered,
+                anchor_list_id,
+                skip_start_tag_bullet: skip_start,
+                bullet_base_nest: base_nest,
+                action_taken: "replace_module".to_string(),
+                native_module_number: String::new(),
+            });
+        }
+    }
+
+    let (skip_start, base_nest) =
+        bullet_bridge(content, anchor_numbered, &anchor_list_id, stop_start, stop_start);
+    Some(InsertionPlan {
+        insert_at: stop_start,
+        delete_end: stop_start,
+        prepend_newline: false,
+        emit_top_h2: false,
+        next_module_index: max_sub + 1,
+        anchor_heading_text: parent.text.clone(),
+        next_heading_text: stop.text.clone(),
+        stop_heading_text: stop.text.clone(),
+        matched_module_text: String::new(),
+        resolved_module_title: resolved_mod_title,
+        anchor_has_numbered_bullet: anchor_numbered,
+        anchor_list_id,
+        skip_start_tag_bullet: skip_start,
+        bullet_base_nest: base_nest,
+        action_taken: "insert_before_stop".to_string(),
+        native_module_number: String::new(),
+    })
+}
+
+/// The native list paragraph the inserted module heading will join (the heading that starts
+/// right where the inserted block ends). Only a bulleted HEADING_3 qualifies.
+pub fn native_list_anchor<'a>(content: &'a [Value], plan: &InsertionPlan) -> Option<&'a Value> {
+    if plan.resolved_module_title.trim().is_empty() || plan.emit_top_h2 || plan.prepend_newline {
+        return None;
+    }
+    if !matches!(plan.action_taken.as_str(), "insert_before_stop" | "replace_module") {
+        return None;
+    }
+    let after = element_starting_at(content, plan.delete_end)?;
+    if heading_level_of(after)? != 3 || bullet_list_id(Some(after)).is_empty() {
+        return None;
+    }
+    Some(after)
+}
+
+/// Number the original document's own auto-numbering will give the inserted module heading,
+/// e.g. `"1.3.5"`. Simulates Google Docs list counters over every paragraph of that list
+/// located before the insertion point.
+pub fn native_list_module_number(content: &[Value], plan: &InsertionPlan) -> Option<String> {
+    let anchor = native_list_anchor(content, plan)?;
+    let list_id = bullet_list_id(Some(anchor));
+    let nest = bullet_nesting_level(Some(anchor));
+    let mut counters = [0usize; 9];
+    if nest >= counters.len() {
+        return None;
+    }
+    for el in content {
+        let start = json_i64(el.get("startIndex"), -1);
+        if start < 0 {
+            continue;
+        }
+        if start as usize >= plan.insert_at {
+            break;
+        }
+        if bullet_list_id(Some(el)) != list_id {
+            continue;
+        }
+        let lvl = bullet_nesting_level(Some(el));
+        if lvl >= counters.len() {
+            continue;
+        }
+        counters[lvl] += 1;
+        for slot in &mut counters[(lvl + 1)..] {
+            *slot = 0;
+        }
+    }
+    counters[nest] += 1;
+    Some(
+        (0..=nest)
+            .map(|k| counters[k].max(1).to_string())
+            .collect::<Vec<_>>()
+            .join("."),
+    )
+}
+
 /// Locate the exact UTF-16 insertion/replacement range inside the Google Doc body.
 pub fn plan_insertion_zone(
     content: &[Value],
@@ -195,9 +407,11 @@ pub fn plan_insertion_zone(
     } else {
         normalize_heading_compare(section_title)
     };
+    // `1.4` must match "1.4 Chi tiết…" / "1.4. …" but NOT a child module "1.4.1 Phân hệ…"
+    // (that used to shrink the zone into a single module and insert in a random spot).
     let prefix_re = if !section_prefix.is_empty() {
         Regex::new(&format!(
-            r"^\s*{}(?:\.|\s|:|$)",
+            r"^\s*{}\.?(?:\s|:|$)",
             regex::escape(section_prefix)
         ))
         .ok()
@@ -235,6 +449,24 @@ pub fn plan_insertion_zone(
     let any_heading_bullet = headings.iter().any(|h| has_numbered_bullet(Some(h.el)));
     let clean_module_fallback = strip_leading_numbering(module_title);
 
+    // Viettel TLGP rule: new/updated modules always sit right above
+    // "Chi tiết các nghiệp vụ ảnh hưởng" (= at the end of the last module before it),
+    // regardless of how the document numbers its sections.
+    if matches!(mode, "upsert_module" | "append_section") {
+        if let Some(plan) = plan_before_stop_heading(
+            content,
+            &headings,
+            mode,
+            section_prefix,
+            module_title,
+            stop_heading,
+            safe_doc_end,
+            any_heading_bullet,
+        ) {
+            return plan;
+        }
+    }
+
     let mode_known = matches!(mode, "upsert_module" | "replace_section" | "append_section");
     let Some(anchor) = (if mode_known { anchor } else { None }) else {
         return InsertionPlan {
@@ -253,6 +485,7 @@ pub fn plan_insertion_zone(
             skip_start_tag_bullet: false,
             bullet_base_nest: 0,
             action_taken: "append_doc_end".to_string(),
+            native_module_number: String::new(),
         };
     };
 
@@ -335,22 +568,7 @@ pub fn plan_insertion_zone(
     }
 
     let compute_bullet_bridge = |ins_at: usize, del_end: usize| -> (bool, usize) {
-        if !anchor_numbered {
-            return (false, 0);
-        }
-        let prev_el = element_ending_at(content, ins_at);
-        let after_el = element_starting_at(content, del_end);
-        let prev_lid = bullet_list_id(prev_el);
-        let after_lid = bullet_list_id(after_el);
-        if prev_lid.is_empty() && !after_lid.is_empty() {
-            if anchor_list_id.is_empty() || after_lid == anchor_list_id {
-                return (true, bullet_nesting_level(after_el));
-            }
-        }
-        if !prev_lid.is_empty() && (anchor_list_id.is_empty() || prev_lid == anchor_list_id) {
-            return (false, bullet_nesting_level(prev_el));
-        }
-        (false, 0)
+        bullet_bridge(content, anchor_numbered, &anchor_list_id, ins_at, del_end)
     };
 
     let anchor_end = json_usize(anchor_el.get("endIndex"), 1);
@@ -388,6 +606,7 @@ pub fn plan_insertion_zone(
                 skip_start_tag_bullet: skip_start,
                 bullet_base_nest: base_nest,
                 action_taken: "replace_module".to_string(),
+                native_module_number: String::new(),
             };
         }
         let prepend_nl = zone_end_h.is_none() && paragraph_nonempty_at(content, zone_end_offset);
@@ -412,6 +631,7 @@ pub fn plan_insertion_zone(
             } else {
                 "append_section".to_string()
             },
+            native_module_number: String::new(),
         };
     }
 
@@ -438,6 +658,7 @@ pub fn plan_insertion_zone(
             } else {
                 "append_section".to_string()
             },
+            native_module_number: String::new(),
         };
     }
 
@@ -459,6 +680,7 @@ pub fn plan_insertion_zone(
             skip_start_tag_bullet: false,
             bullet_base_nest: 0,
             action_taken: "replace_section".to_string(),
+            native_module_number: String::new(),
         };
     }
 
@@ -484,5 +706,6 @@ pub fn plan_insertion_zone(
         } else {
             "replace_section".to_string()
         },
+        native_module_number: String::new(),
     }
 }

@@ -1809,6 +1809,7 @@ def main() -> int:
     parser.add_argument("--gdocs-tab", default="")
     parser.add_argument("--create-backup", action="store_true", help="Create Drive backup copy before pushing to Google Docs")
     parser.add_argument("--number-headings", default="false", help="Hardcode section numbers on pushed Google Docs headings (true|false)")
+    parser.add_argument("--doc-mode", default="", help="Mode picked in Kounter (upgrade|full); overrides blueprint docMode")
     args = parser.parse_args()
 
     out_dir = Path(args.out_dir).resolve()
@@ -1874,6 +1875,12 @@ def main() -> int:
         captured_rects = json.loads(Path(args.rects_file).resolve().read_text(encoding="utf-8"))
 
     bp = json.loads(Path(args.blueprint).read_text(encoding="utf-8"))
+    # User-selected mode wins over the AI-written blueprint; a git-delta run is always an upgrade.
+    forced_mode = (args.doc_mode or "").strip().lower()
+    if forced_mode in ("upgrade", "full"):
+        bp["docMode"] = forced_mode
+    elif args.git_delta_repo:
+        bp["docMode"] = "upgrade"
     res = build_tlgp_outputs(bp, out_dir, captured_rects=captured_rects)
     if delta_meta:
         res["gitDelta"] = delta_meta

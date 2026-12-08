@@ -6,10 +6,13 @@ pub mod safety;
 pub mod util;
 
 use anyhow::{anyhow, bail, Result};
-use builder::{build_step_a_requests, build_step_b_requests, populate_builder_from_specs, DocBlockBuilder};
+use builder::{
+    build_step_a_requests, build_step_a_requests_native, build_step_b_requests,
+    populate_builder_from_specs, DocBlockBuilder,
+};
 use chrono::Local;
 use once_cell::sync::Lazy;
-use plan::{plan_insertion_zone, InsertionPlan};
+use plan::{native_list_anchor, native_list_module_number, plan_insertion_zone, InsertionPlan};
 use rand::Rng;
 use regex::Regex;
 use safety::{
@@ -77,6 +80,47 @@ fn build_args(base: &[&str], tab_flags: &[String], tail: &[&str]) -> Vec<String>
     out
 }
 
+/// Google Docs API cannot refresh a table of contents, so the user must click ↻ once.
+pub const TOC_REFRESH_NOTICE: &str = "Google Docs không cho phép tự cập nhật mục lục qua API — \
+    mở tài liệu, bấm vào mục lục rồi bấm ↻ (Cập nhật mục lục) để mục lục có phân hệ mới.";
+
+fn doc_has_toc(content: &[Value]) -> bool {
+    content.iter().any(|el| el.get("tableOfContents").is_some())
+}
+
+/// When the original document numbers its sections with a native list, let the inserted module
+/// heading join that list (numbering comes from the document itself, e.g. 1.3.5).
+fn apply_native_numbering(content: &[Value], plan: &mut InsertionPlan, number_headings: bool) {
+    if number_headings {
+        return;
+    }
+    if let Some(num) = native_list_module_number(content, plan) {
+        plan.native_module_number = num;
+    }
+}
+
+fn native_anchor_indent(content: &[Value], plan: &InsertionPlan) -> Option<(Value, Value)> {
+    let style = native_list_anchor(content, plan)?
+        .get("paragraph")?
+        .get("paragraphStyle")?;
+    let start = style.get("indentStart")?.clone();
+    let first = style.get("indentFirstLine")?.clone();
+    Some((start, first))
+}
+
+fn step_a_for_plan(
+    content: &[Value],
+    builder: &DocBlockBuilder,
+    plan: &InsertionPlan,
+    auto_number_bullets: bool,
+) -> Vec<Value> {
+    if plan.native_module_number.is_empty() {
+        build_step_a_requests(builder, plan, auto_number_bullets)
+    } else {
+        build_step_a_requests_native(builder, plan, native_anchor_indent(content, plan))
+    }
+}
+
 /// Publish 1+ TLGP `spec.json` files + annotated PNGs to a Google Doc with zero index drift.
 pub fn push_to_google_doc(opts: &PushOptions) -> Result<Value> {
     let mut spec_paths: Vec<PathBuf> = Vec::with_capacity(opts.specs.len());
@@ -142,7 +186,7 @@ pub fn push_to_google_doc(opts: &PushOptions) -> Result<Value> {
         let content = extract_body_elements(&raw_body);
         let (active_locks, _) = parse_doc_locks(&content, None);
         let in_flight = find_in_flight_markers(&content);
-        let plan = plan_insertion_zone(
+        let mut plan = plan_insertion_zone(
             &content,
             &opts.mode,
             &opts.section_prefix,
@@ -150,6 +194,7 @@ pub fn push_to_google_doc(opts: &PushOptions) -> Result<Value> {
             &effective_module_title,
             &opts.stop_heading,
         );
+        apply_native_numbering(&content, &mut plan, opts.number_headings);
         let del_text = extract_text_in_range(&content, plan.insert_at, plan.delete_end);
         let overlapping_comments = find_overlapping_open_comments(&comments_raw, &del_text);
 
@@ -168,8 +213,10 @@ pub fn push_to_google_doc(opts: &PushOptions) -> Result<Value> {
             &effective_module_title,
             opts.number_headings,
         )?;
-        let auto_number_bullets = (!opts.number_headings) && plan.anchor_has_numbered_bullet;
-        let step_a_ops = build_step_a_requests(&builder, &plan, auto_number_bullets);
+        let auto_number_bullets = (!opts.number_headings)
+            && plan.anchor_has_numbered_bullet
+            && plan.native_module_number.is_empty();
+        let step_a_ops = step_a_for_plan(&content, &builder, &plan, auto_number_bullets);
 
         return Ok(json!({
             "ok": true,
@@ -180,6 +227,8 @@ pub fn push_to_google_doc(opts: &PushOptions) -> Result<Value> {
             "tableCount": builder.tables.len(),
             "imageSlotCount": builder.image_slots.len(),
             "autoNumberBullets": auto_number_bullets,
+            "nativeModuleNumber": plan.native_module_number,
+            "tocNeedsRefresh": doc_has_toc(&content),
             "activeLocks": active_locks,
             "inFlightMarkers": in_flight,
             "overlappingComments": overlapping_comments,
@@ -289,7 +338,7 @@ pub fn push_to_google_doc(opts: &PushOptions) -> Result<Value> {
     let mut section_count = 0usize;
 
     let push_res: Result<()> = (|| {
-        let plan = plan_insertion_zone(
+        let mut plan = plan_insertion_zone(
             &content,
             &opts.mode,
             &opts.section_prefix,
@@ -297,6 +346,7 @@ pub fn push_to_google_doc(opts: &PushOptions) -> Result<Value> {
             &effective_module_title,
             &opts.stop_heading,
         );
+        apply_native_numbering(&content, &mut plan, opts.number_headings);
         plan_opt = Some(plan.clone());
 
         if plan.delete_end > plan.insert_at && !opts.allow_overwrite_comments {
@@ -350,8 +400,10 @@ pub fn push_to_google_doc(opts: &PushOptions) -> Result<Value> {
             .iter()
             .map(|s| s.marker.clone())
             .collect();
-        let auto_number_bullets = (!opts.number_headings) && plan.anchor_has_numbered_bullet;
-        let step_a_ops = build_step_a_requests(&builder, &plan, auto_number_bullets);
+        let auto_number_bullets = (!opts.number_headings)
+            && plan.anchor_has_numbered_bullet
+            && plan.native_module_number.is_empty();
+        let step_a_ops = step_a_for_plan(&content, &builder, &plan, auto_number_bullets);
         builder_opt = Some(builder);
         let builder_ref = builder_opt.as_ref().unwrap();
 
@@ -513,6 +565,7 @@ pub fn push_to_google_doc(opts: &PushOptions) -> Result<Value> {
 
     let plan_ref = plan_opt.as_ref();
     let table_count = builder_opt.as_ref().map(|b| b.tables.len()).unwrap_or(0);
+    let toc_needs_refresh = doc_has_toc(&content);
 
     Ok(json!({
         "ok": true,
@@ -534,5 +587,8 @@ pub fn push_to_google_doc(opts: &PushOptions) -> Result<Value> {
         "backupWebUrl": backup_web_url,
         "lockWaitedCycles": waited_cycles,
         "toc": toc,
+        "nativeModuleNumber": plan_ref.map(|p| p.native_module_number.as_str()).unwrap_or(""),
+        "tocNeedsRefresh": toc_needs_refresh,
+        "tocNotice": if toc_needs_refresh { TOC_REFRESH_NOTICE } else { "" },
     }))
 }

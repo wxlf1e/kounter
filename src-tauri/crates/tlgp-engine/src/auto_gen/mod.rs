@@ -35,6 +35,9 @@ pub struct AutoGenOptions {
     pub gdocs_tab: String,
     pub create_backup: bool,
     pub number_headings: bool,
+    /// Mode the user picked in Kounter (`upgrade` | `full`). Overrides the AI-written
+    /// blueprint `docMode`, so "Nâng cấp" can never silently become "Tạo mới".
+    pub doc_mode: String,
 }
 
 fn find_node_bin() -> Option<String> {
@@ -176,8 +179,13 @@ pub fn run_auto_generate(opts: &AutoGenOptions) -> Result<Value> {
 
     let bp_txt = std::fs::read_to_string(&opts.blueprint)
         .map_err(|e| anyhow!("Không đọc được blueprint {}: {e}", opts.blueprint.display()))?;
-    let bp: Value = serde_json::from_str(&bp_txt)
+    let mut bp: Value = serde_json::from_str(&bp_txt)
         .map_err(|e| anyhow!("Blueprint JSON không hợp lệ: {e}"))?;
+    if let Some(mode) = effective_doc_mode(opts) {
+        if let Some(obj) = bp.as_object_mut() {
+            obj.insert("docMode".into(), json!(mode));
+        }
+    }
 
     let mut res = build_tlgp_outputs(&bp, &out_dir, captured_rects.as_ref())?;
     if let Some(dm) = delta_meta {
@@ -223,6 +231,16 @@ pub fn run_auto_generate(opts: &AutoGenOptions) -> Result<Value> {
     }
 
     Ok(res)
+}
+
+/// User-selected doc mode wins over the blueprint; a git-delta run is always an upgrade.
+fn effective_doc_mode(opts: &AutoGenOptions) -> Option<&'static str> {
+    match opts.doc_mode.trim().to_ascii_lowercase().as_str() {
+        "upgrade" => Some("upgrade"),
+        "full" => Some("full"),
+        _ if opts.git_delta_repo.is_some() => Some("upgrade"),
+        _ => None,
+    }
 }
 
 /// Parse CLI flags matching `tlgp_auto_generate.py` 1:1.
@@ -276,6 +294,7 @@ pub fn parse_cli_args(args: &[String]) -> Result<AutoGenOptions> {
             "--gdocs-mode" => opts.gdocs_mode = next(&mut i, "--gdocs-mode")?,
             "--gdocs-tab" => opts.gdocs_tab = next(&mut i, "--gdocs-tab")?,
             "--create-backup" => opts.create_backup = true,
+            "--doc-mode" => opts.doc_mode = next(&mut i, "--doc-mode")?,
             "--number-headings" => {
                 let v = next(&mut i, "--number-headings")?;
                 opts.number_headings = v.trim().eq_ignore_ascii_case("true");

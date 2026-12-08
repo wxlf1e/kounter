@@ -243,6 +243,15 @@ pub(crate) async fn handle_locked(ctx: &mut TaskRouteCtx<'_>) -> Result<Option<A
             let gdocs_tab = js::trim_str(body.get("gdocsTab"));
             let create_backup = body.get("createBackup") == Some(&Value::Bool(true));
             let number_headings = body.get("numberHeadings") == Some(&Value::Bool(true));
+            // Mode the user picked ("Nâng cấp" / "Tạo mới") always beats the AI-written blueprint.
+            let doc_mode = {
+                let from_body = js::trim_str(body.get("docMode").or_else(|| body.get("tlgpMode")));
+                if from_body.is_empty() {
+                    js::trim_str(t.get("tlgpConfig").and_then(|c| c.get("tlgpMode")))
+                } else {
+                    from_body
+                }
+            };
             let data = blocking(move || {
                 let _ = crate::tlgp::materialize_tlgp_toolkit(&tlgp_root);
                 let opts = tlgp_engine::auto_gen::AutoGenOptions {
@@ -260,6 +269,7 @@ pub(crate) async fn handle_locked(ctx: &mut TaskRouteCtx<'_>) -> Result<Option<A
                     gdocs_tab,
                     create_backup,
                     number_headings,
+                    doc_mode,
                 };
                 let mut res = tlgp_engine::auto_gen::run_auto_generate(&opts)?;
                 let files = crate::tlgp::list_tlgp_files(&tasks_dir, &task_id, &repo_path, Some(&t))?;

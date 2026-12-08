@@ -1579,17 +1579,17 @@ pub fn build_tlgp_prompt(tasks_dir: &Path, task: &Value, options: &Value) -> Res
             None => format!("\"{py_bin}\" \"{auto_script}\""),
         };
         let run_cmd_live = format!(
-            "{run_prefix} --blueprint \"{blueprint_path}\" --capture-plan \"{capture_plan_path}\" --out-dir \"{auto_out_dir}\"{delta_flags}{gdocs_flags}"
+            "{run_prefix} --blueprint \"{blueprint_path}\" --capture-plan \"{capture_plan_path}\" --out-dir \"{auto_out_dir}\" --doc-mode {tlgp_mode}{delta_flags}{gdocs_flags}"
         );
         let run_cmd_static = format!(
-            "{run_prefix} --blueprint \"{blueprint_path}\" --out-dir \"{auto_out_dir}\"{delta_flags}{gdocs_flags}"
+            "{run_prefix} --blueprint \"{blueprint_path}\" --out-dir \"{auto_out_dir}\" --doc-mode {tlgp_mode}{delta_flags}{gdocs_flags}"
         );
 
         let gdocs_note = if target_doc_url.is_empty() {
             String::new()
         } else if !target_doc_id.is_empty() {
             format!(
-                "8. GOOGLE DOCS DICH DEN ({target_doc_url}): Co `--gdocs-id \"{target_doc_id}\"` trong lenh tren se TU DONG goi `tlgp_gdocs_push.py` sau khi sinh `spec.json`. Kiem tra lai outline bang `gdocs readonly toc \"{target_doc_id}\"` (neu `gdocs` bao chua dang nhap hoac Office `.docx` thi DUNG va bao user — khong bypass)."
+                "8. GOOGLE DOCS DICH DEN ({target_doc_url}): Co `--gdocs-id \"{target_doc_id}\"` trong lenh tren se TU DONG day len Google Docs sau khi sinh `spec.json`: phan he moi duoc chen ngay TREN muc \"Chi tiet cac nghiep vu anh huong\" va danh so theo chinh danh so tu dong cua file goc (xem `gdocsPush.nativeModuleNumber`). Kiem tra lai outline bang `gdocs readonly toc \"{target_doc_id}\"` (neu `gdocs` bao chua dang nhap hoac Office `.docx` thi DUNG va bao user — khong bypass). Neu `gdocsPush.tocNeedsRefresh` = true thi BAT BUOC nhac user: Google Docs khong cho tu cap nhat muc luc qua API, hay mo tai lieu, bam vao muc luc roi bam nut ↻ Cap nhat muc luc."
             )
         } else {
             gdocs_step

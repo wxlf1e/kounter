@@ -867,8 +867,9 @@
       imgBust = String(Date.now());
       renderDirty = false;
       const waitedNote = res.lockWaitedCycles && res.lockWaitedCycles > 0 ? ' (đã tự xếp hàng chờ đồng nghiệp)' : '';
+      const tocNote = res.tocNeedsRefresh ? ' Nhớ bấm ↻ Cập nhật trên Mục lục của tài liệu.' : '';
       toasts.success(
-        `Đã ghi ${res.sectionCount ?? 0} mục, ${res.tableCount ?? 0} bảng, ${res.uploadedImages ?? 0} ảnh lên Google Docs${waitedNote}!`,
+        `Đã ghi ${res.sectionCount ?? 0} mục, ${res.tableCount ?? 0} bảng, ${res.uploadedImages ?? 0} ảnh lên Google Docs${waitedNote}!${tocNote}`,
       );
       void refreshInfo();
     } catch (err) {
