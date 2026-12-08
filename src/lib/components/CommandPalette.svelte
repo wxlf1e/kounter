@@ -77,12 +77,23 @@
         run: () => void copyAntigravityContext(),
       });
       list.push({
+        id: 'toggle-ai-mode',
+        group: 'AI',
+        label:
+          ui.aiMode === 'ide-mcp'
+            ? 'Chuyển chế độ AI sang: Chạy trong Kounter'
+            : 'Chuyển chế độ AI sang: IDE (MCP) — Khuyên dùng',
+        icon: Bot,
+        keywords: 'ide mcp mode builtin chat antigravity',
+        run: () => ui.toggleAiMode(),
+      });
+      list.push({
         id: 'open-drawer',
         group: 'AI',
-        label: `Mở ${ui.agentLabel} Console Drawer`,
+        label: `Mở ngăn Tiến độ ${ui.agentLabel} (Run Drawer)`,
         hint: `${modKey}J`,
         icon: Bot,
-        keywords: 'console agent antigravity log',
+        keywords: 'console agent antigravity log progress drawer',
         run: () => ui.openAgentDrawer(),
       });
       if (!running) {

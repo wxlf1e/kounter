@@ -1269,6 +1269,21 @@
         </div>
       </header>
 
+      {#if ui.aiMode === 'ide-mcp' && !running}
+        <div class="flex shrink-0 items-center justify-between gap-2 border-b border-line bg-surface/70 px-4 py-2 text-[11px] text-muted">
+          <span class="min-w-0">
+            Đang ở chế độ <strong class="font-medium text-fg-strong">IDE (MCP)</strong>: các nút AI tự chuyển sang Antigravity IDE để đạt chất lượng cao nhất.
+          </span>
+          <button
+            type="button"
+            onclick={() => ui.setAiMode('builtin')}
+            class="shrink-0 rounded-[4px] border border-line bg-bg px-2 py-0.5 text-[10.5px] font-medium text-fg-strong hover:border-line-strong"
+          >
+            Chạy trong app
+          </button>
+        </div>
+      {/if}
+
       {#if canUndoRevert && !running && task}
         <div class="flex shrink-0 items-center justify-between gap-2 border-b border-info/40 bg-info-soft/55 px-4 py-1.5 font-mono text-[11px] text-fg-strong">
           <span class="flex min-w-0 items-center gap-1.5 truncate">

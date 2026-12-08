@@ -62,6 +62,7 @@
     ParsedBugDraft,
     Task,
   } from '../types';
+  import { buildBugfixMcpPrompt, handoffToIde } from '../ideHandoff';
   import { copyText } from '../native';
   import { cx, errMessage, modKey, type Tone } from '../utils';
 
@@ -864,7 +865,12 @@
     runningTrace = true;
     try {
       await flushPendingEditsForBug(bugId);
+      if (ui.aiMode === 'ide-mcp') {
+        await handoffToIde(buildBugfixMcpPrompt(task, [bugId], 'trace'), `Soi FE/BE ${bugId}`);
+        return;
+      }
       agent.set(task.id, `Đang soi luồng FE hay BE cho ${bugId}…\n\n`, true);
+      ui.openAgentDrawer();
       const res = await api<{ ok: boolean; runId: string; workspace?: BugfixWorkspace }>(
         `/api/tasks/${encodeURIComponent(task.id)}/bugfix/bugs/${encodeURIComponent(bugId)}/trace`,
         {
@@ -947,6 +953,11 @@
       }
 
       const strat = overrideStrategy ?? strategy;
+      if (ui.aiMode === 'ide-mcp') {
+        const label = strat === 'plan-only' ? `Soi ${validIds.join(', ')}` : `Sửa ${validIds.join(', ')}`;
+        await handoffToIde(buildBugfixMcpPrompt(task, validIds, strat), label);
+        return;
+      }
       const mode = strat === 'plan-only' ? 'plan' : 'accept-edits';
       const targetBugs = bugs.filter((b) => validIds.includes(b.id));
       const effort = chooseBugfixEffort(targetBugs, strat, task.effort);

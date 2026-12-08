@@ -1,4 +1,11 @@
 import { api } from '../api';
+import {
+  buildBizflowMcpPrompt,
+  buildFigmaCodeMcpPrompt,
+  buildLiveAuditMcpPrompt,
+  buildTlgpMcpPrompt,
+  handoffToIde,
+} from '../ideHandoff';
 import { readFileAsBase64 } from '../native';
 import type {
   DocCategory,
@@ -265,6 +272,11 @@ class TasksStore {
   ): Promise<boolean> {
     const task = this.selected;
     if (!task) return false;
+    if (!opts?.directChat && ui.aiMode === 'ide-mcp') {
+      const label = mode === 'plan' ? 'Lập kế hoạch Figma' : 'Code từ Figma';
+      await handoffToIde(buildFigmaCodeMcpPrompt(task, mode, followupPrompt), label);
+      return true;
+    }
     const resetConversation = Boolean(opts?.resetConversation) || agent.consumeReset(task.id);
     agent.set(task.id, `${STARTING_TEXT}\n\n`, true);
     ui.openAgentDrawer();
@@ -302,6 +314,10 @@ class TasksStore {
   async runBizflowSummarize(includeFigma = true): Promise<boolean> {
     const task = this.selected;
     if (!task) return false;
+    if (ui.aiMode === 'ide-mcp') {
+      await handoffToIde(buildBizflowMcpPrompt(task, 'summarize'), 'Tổng hợp BizFlow');
+      return true;
+    }
     agent.set(
       task.id,
       'Đang tổng hợp TLNV, tài liệu API & Figma để lập Sổ tay nghiệp vụ...\n\n',
@@ -324,6 +340,10 @@ class TasksStore {
   async runBizflowMapCode(scopeDir = ''): Promise<boolean> {
     const task = this.selected;
     if (!task) return false;
+    if (ui.aiMode === 'ide-mcp') {
+      await handoffToIde(buildBizflowMcpPrompt(task, 'map-code', scopeDir), 'Ghép Code BizFlow');
+      return true;
+    }
     agent.set(task.id, 'Đang quét Code FE để ghép API, trường dữ liệu và đối chiếu TLNV...\n\n', true);
     ui.openAgentDrawer();
     const ok = await this.guard(() =>
@@ -348,6 +368,13 @@ class TasksStore {
   }): Promise<boolean> {
     const task = this.selected;
     if (!task) return false;
+    if (ui.aiMode === 'ide-mcp') {
+      await handoffToIde(
+        buildLiveAuditMcpPrompt(task, payload.scopeLabel, payload.feedbackNote),
+        'Sửa lệch CSS Live',
+      );
+      return true;
+    }
     agent.set(
       task.id,
       'Đang gửi các điểm lệch đã Self-Check cho Antigravity tự chỉnh sửa trực tiếp trong repo...\n\n',
@@ -400,6 +427,13 @@ class TasksStore {
   ): Promise<void> {
     const task = this.selected;
     if (!task) return;
+    if (ui.aiMode === 'ide-mcp') {
+      // Persist latest TLGP config first so `kounter_tlgp(action: "preview_prompt")` reads it immediately.
+      await this.saveTlgpConfig(cfg);
+      const label = cfg.tlgpMode === 'upgrade' ? 'TLGP Nâng cấp' : 'TLGP Tạo mới';
+      await handoffToIde(buildTlgpMcpPrompt(task, cfg, action), label);
+      return;
+    }
     let intro = 'Đang chạy AI Agent tự động chụp ảnh, đánh số ≤ 20 đơn vị & xuất Word (.docx)...\n\n';
     if (action === 'plan') intro = 'Đang chạy AI Agent phân tích màn hình + Git branch & lập Plan TLGP...\n\n';
     else if (cfg.targetDocUrl) {

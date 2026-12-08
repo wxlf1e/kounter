@@ -21,6 +21,14 @@
   const activeRepo = $derived((selected?.repoPath || ui.appInfo.defaultRepoPath || '').trim());
   const repoShort = $derived(activeRepo ? activeRepo.split('/').filter(Boolean).pop() || activeRepo : 'Chưa chọn Repo');
   const pendingPerm = $derived(selected ? agent.pendingPermissions[selected.id] : undefined);
+  const agentChipClass = $derived.by(() => {
+    if (pendingPerm) return 'bg-warning-soft text-warning';
+    if (running) return 'bg-surface-2 text-fg-strong';
+    return 'hover:bg-surface-2 hover:text-fg-strong';
+  });
+  const idleStatusLabel = $derived(
+    ui.aiMode === 'ide-mcp' ? 'IDE (MCP)' : statusLabel(selected?.status),
+  );
 </script>
 
 <footer
@@ -90,11 +98,7 @@
         onclick={() => ui.openAgentDrawer()}
         class={cx(
           'inline-flex h-5 shrink-0 items-center gap-1.5 rounded-[4px] px-1.5 text-[10.5px] transition-colors',
-          pendingPerm
-            ? 'bg-warning-soft text-warning'
-            : running
-              ? 'bg-surface-2 text-fg-strong'
-              : 'hover:bg-surface-2 hover:text-fg-strong',
+          agentChipClass,
         )}
       >
         {#if pendingPerm}
@@ -105,7 +109,7 @@
           <span>{statusLabel(selected.status)}</span>
         {:else}
           <Activity size={11} aria-hidden="true" class="shrink-0 opacity-75" />
-          <span>{statusLabel(selected.status)}</span>
+          <span>{idleStatusLabel}</span>
         {/if}
       </button>
     {/if}

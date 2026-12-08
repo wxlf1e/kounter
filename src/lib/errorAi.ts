@@ -1,4 +1,5 @@
 import { buildErrorAiPrompt } from './errorTranslate';
+import { handoffToIde } from './ideHandoff';
 import { copyText } from './native';
 import { tasks } from './stores/tasks.svelte';
 import { toasts } from './stores/toasts.svelte';
@@ -30,13 +31,19 @@ export async function copyErrorForAi(err: unknown, ctx?: ErrorAiContext): Promis
 }
 
 /**
- * Sends the error straight into Antigravity Chat to diagnose & fix.
+ * Sends the error straight into IDE (MCP) or built-in Antigravity Chat to diagnose & fix.
  * Also copies the prompt to clipboard if no feature is selected or AI is currently busy.
  */
 export async function sendErrorToAi(err: unknown, ctx?: ErrorAiContext): Promise<void> {
   const prompt = composeErrorPrompt(err, ctx);
-  const selected = tasks.selected;
 
+  if (ui.aiMode === 'ide-mcp') {
+    const label = ctx?.area ? `Chẩn đoán ${ctx.area}` : 'Chẩn đoán lỗi';
+    await handoffToIde(prompt, label);
+    return;
+  }
+
+  const selected = tasks.selected;
   if (selected && selected.status !== 'running') {
     ui.openAgentDrawer();
     const ok = await tasks.followUp(prompt, 'accept-edits');

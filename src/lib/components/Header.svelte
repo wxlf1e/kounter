@@ -4,12 +4,14 @@
     ArrowLeft,
     ArrowUpCircle,
     Ellipsis,
+    ExternalLink,
     Loader2,
     MessageSquarePlus,
     PanelLeftOpen,
     Plus,
     Search,
     Square,
+    Terminal,
     Trash2,
   } from '@lucide/svelte';
   import { api, isTauri } from '../api';
@@ -201,22 +203,69 @@
       </button>
     {/if}
 
-    <!-- LearnHarness signature monochrome pill (matches model pill look) -->
-    <button
-      type="button"
-      onclick={() => ui.openAgentDrawer()}
-      title={`Mở ${ui.agentLabel} Console (${modKey}J)`}
-      aria-label={`Mở ${ui.agentLabel} Console`}
-      class={cx(
-        'inline-flex h-7 shrink-0 items-center justify-center gap-1.5 rounded-full border px-2.5 text-[11px] whitespace-nowrap transition-colors',
-        running
-          ? 'border-fg-strong bg-fg-strong text-bg'
-          : 'border-line bg-surface text-fg hover:border-line-strong hover:bg-surface-2',
-      )}
-    >
-      <KounterIcon name="antigravity" size={12} active={running} />
-      <span class="hidden xl:inline">{running ? 'antigravity…' : 'antigravity'}</span>
-    </button>
+    <!-- AI execution mode pill: IDE (MCP) vs Built-in Run Drawer -->
+    <div class="inline-flex h-7 shrink-0 items-center rounded-full border border-line bg-surface p-0.5 text-[11px]">
+      <button
+        type="button"
+        aria-pressed={ui.aiMode === 'ide-mcp'}
+        onclick={() => {
+          if (ui.aiMode !== 'ide-mcp') {
+            ui.setAiMode('ide-mcp');
+            toasts.show('Đã chuyển sang chế độ IDE (MCP): các nút AI sẽ tự gửi sang Antigravity IDE.');
+          }
+        }}
+        title="Mặc định: Kounter chuẩn bị dữ liệu & gửi lệnh MCP sang khung chat Antigravity IDE"
+        class={cx(
+          'inline-flex h-6 items-center gap-1 rounded-full px-2 font-medium whitespace-nowrap transition-colors',
+          ui.aiMode === 'ide-mcp'
+            ? 'bg-fg-strong text-bg'
+            : 'text-muted hover:text-fg-strong',
+        )}
+      >
+        <ExternalLink size={10.5} aria-hidden="true" />
+        <span>IDE (MCP)</span>
+      </button>
+      <button
+        type="button"
+        aria-pressed={ui.aiMode === 'builtin'}
+        onclick={() => {
+          if (ui.aiMode !== 'builtin') {
+            ui.setAiMode('builtin');
+            toasts.show('Đã chuyển sang chế độ chạy AI trong Kounter.');
+          } else {
+            ui.openAgentDrawer();
+          }
+        }}
+        title={`Chạy AI trực tiếp trong Kounter / mở ngăn Tiến độ (${modKey}J)`}
+        class={cx(
+          'inline-flex h-6 items-center gap-1 rounded-full px-2 font-medium whitespace-nowrap transition-colors',
+          ui.aiMode === 'builtin'
+            ? 'bg-fg-strong text-bg'
+            : 'text-muted hover:text-fg-strong',
+        )}
+      >
+        <KounterIcon name="antigravity" size={11} active={running} />
+        <span class="hidden lg:inline">{running ? 'Đang chạy…' : 'Trong app'}</span>
+      </button>
+    </div>
+
+    {#if running || ui.aiMode === 'builtin'}
+      <button
+        type="button"
+        onclick={() => (ui.agentDrawerOpen ? ui.closeAgentDrawer() : ui.openAgentDrawer())}
+        title={`Mở/đóng ngăn Tiến độ AI (${modKey}J)`}
+        aria-label="Mở ngăn Tiến độ AI"
+        class={cx(
+          'inline-flex h-7 shrink-0 items-center gap-1 rounded-md border px-2 text-[11px] whitespace-nowrap transition-colors',
+          ui.agentDrawerOpen || running
+            ? 'border-line-strong bg-surface-2 text-fg-strong'
+            : 'border-line bg-surface text-muted hover:text-fg-strong',
+        )}
+      >
+        <Terminal size={11.5} aria-hidden="true" />
+        <span class="hidden xl:inline">Tiến độ</span>
+      </button>
+    {/if}
 
     <ThemeSwitcherPopover />
 

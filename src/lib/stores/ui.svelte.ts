@@ -1,6 +1,7 @@
 import type { AppInfo, EnvCheckResponse, PromptImageAttachment, RunMode, TabId } from '../types';
 import type { BridgeState } from '../api';
 import { isTauri } from '../api';
+import { buildChatMcpPrompt, handoffToIde } from '../ideHandoff';
 
 const THEME_ID_KEY = 'studio.lhThemeId.v1';
 const CUSTOM_ACCENT_KEY = 'studio.lhCustomAccent.v1';
@@ -20,12 +21,24 @@ export const CURATED_ACCENT_SWATCHES: { name: string; hex: string }[] = [
 const COMPACT_LIST_KEY = 'studio.lhCompactList.v1';
 const SIDEBAR_KEY = 'studio.sidebarCollapsed.lg.v1';
 const SIDEBAR_WIDTH_KEY = 'studio.sidebarWidth.lg.v1';
-const AGENT_DOCKED_KEY = 'studio.agentDocked.v1';
+const AGENT_DOCKED_KEY = 'studio.agentDocked.v2';
+const AI_MODE_KEY = 'studio.aiExecutionMode.v1';
 const AGENT_WIDTH_KEY = 'studio.agentPaneWidth.v1';
 const TERMINAL_HEIGHT_KEY = 'studio.terminalHeight.v1';
 const REDUCE_MOTION_KEY = 'studio.reduceMotion.v1';
 
 export type Theme = 'dark' | 'light';
+export type AiExecutionMode = 'ide-mcp' | 'builtin';
+
+function readAiMode(): AiExecutionMode {
+  try {
+    const raw = localStorage.getItem(AI_MODE_KEY);
+    if (raw === 'builtin' || raw === 'ide-mcp') return raw;
+  } catch {
+    // ignore storage errors
+  }
+  return 'ide-mcp';
+}
 
 export type SettingsSectionId =
   | 'agent'
@@ -809,7 +822,10 @@ class UiStore {
   notificationsOpen = $state(false);
   themePopoverOpen = $state(false);
   agentDrawerOpen = $state(false);
-  agentDocked = $state<boolean>(readBool(AGENT_DOCKED_KEY, true));
+  /** Default false: slide-over Run Drawer so Kounter's main workspace stays 100% full-width. */
+  agentDocked = $state<boolean>(readBool(AGENT_DOCKED_KEY, false));
+  /** Where AI tasks execute: 'ide-mcp' hands off to Antigravity/Cursor IDE via MCP; 'builtin' runs inside Kounter. */
+  aiMode = $state<AiExecutionMode>(readAiMode());
   agentPaneWidth = $state<number>(readNum(AGENT_WIDTH_KEY, 540, 380, 960));
   terminalOpen = $state<boolean>(false);
   terminalHeight = $state<number>(readNum(TERMINAL_HEIGHT_KEY, 240, 140, 560));
@@ -1064,7 +1080,28 @@ class UiStore {
     this.themePopoverOpen = false;
   }
 
+  setAiMode(mode: AiExecutionMode): void {
+    this.aiMode = mode;
+    try {
+      localStorage.setItem(AI_MODE_KEY, mode);
+    } catch {
+      // ignore
+    }
+    if (mode === 'ide-mcp') {
+      this.agentDrawerOpen = false;
+    }
+  }
+
+  toggleAiMode(): void {
+    this.setAiMode(this.aiMode === 'ide-mcp' ? 'builtin' : 'ide-mcp');
+  }
+
   sendToAgentChat(req: Omit<AgentChatDispatch, 'seq'>): void {
+    if (this.aiMode === 'ide-mcp') {
+      const prompt = buildChatMcpPrompt(null, req.prompt, req.contextLabel);
+      void handoffToIde(prompt, req.contextLabel || 'Hỏi AI');
+      return;
+    }
     this.agentChatDispatch = {
       ...req,
       seq: (this.agentChatDispatch?.seq ?? 0) + 1,

@@ -84,6 +84,90 @@ pub(crate) fn merge(a: &Value, b: &Value) -> Value {
     Value::Object(m)
 }
 
+/// Ordered IDE candidates to focus after copying an MCP handoff prompt.
+fn ide_candidates(preferred: &str) -> Vec<String> {
+    let mut candidates: Vec<String> = Vec::new();
+    let pref = preferred.trim();
+    if !pref.is_empty() {
+        candidates.push(pref.to_string());
+    }
+    for name in [
+        "Antigravity IDE",
+        "Antigravity",
+        "Cursor",
+        "Claude",
+        "Visual Studio Code",
+    ] {
+        if !candidates.iter().any(|c| c.eq_ignore_ascii_case(name)) {
+            candidates.push(name.to_string());
+        }
+    }
+    candidates
+}
+
+#[cfg(target_os = "macos")]
+fn is_macos_app_running(app_name: &str) -> bool {
+    let pattern = format!("/{app_name}.app/");
+    std::process::Command::new("/usr/bin/pgrep")
+        .args(["-f", &pattern])
+        .stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .status()
+        .map(|s| s.success())
+        .unwrap_or(false)
+}
+
+#[cfg(target_os = "macos")]
+fn is_macos_app_installed(app_name: &str) -> bool {
+    let bundle = format!("/Applications/{app_name}.app");
+    if Path::new(&bundle).is_dir() {
+        return true;
+    }
+    dirs::home_dir()
+        .map(|h| h.join("Applications").join(format!("{app_name}.app")).is_dir())
+        .unwrap_or(false)
+}
+
+#[cfg(target_os = "macos")]
+fn activate_macos_app(app_name: &str) -> bool {
+    std::process::Command::new("/usr/bin/open")
+        .args(["-a", app_name])
+        .stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .spawn()
+        .is_ok()
+}
+
+/// Bring the user's IDE app (Antigravity IDE / Antigravity / Cursor / Claude / VS Code) to the foreground
+/// after copying an MCP handoff command to the clipboard. Prefers an already-running IDE first.
+fn open_ide_window(preferred: &str) -> Value {
+    #[cfg(target_os = "macos")]
+    {
+        let installed: Vec<String> = ide_candidates(preferred)
+            .into_iter()
+            .filter(|name| is_macos_app_installed(name))
+            .collect();
+        for app_name in installed.iter().filter(|name| is_macos_app_running(name)) {
+            if activate_macos_app(app_name) {
+                return json!({ "ok": true, "opened": true, "app": app_name });
+            }
+        }
+        for app_name in &installed {
+            if activate_macos_app(app_name) {
+                return json!({ "ok": true, "opened": true, "app": app_name });
+            }
+        }
+        return json!({ "ok": true, "opened": false, "app": "" });
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        let _ = ide_candidates(preferred);
+        json!({ "ok": true, "opened": false, "app": "" })
+    }
+}
+
 async fn route(
     state: Arc<AppState>,
     method: &str,
@@ -100,6 +184,12 @@ async fn route(
             "version": env!("CARGO_PKG_VERSION"),
             "defaultRepoPath": path_str(&default_repo),
         }))));
+    }
+
+    if method == "POST" && path == "/api/open-ide" {
+        let preferred = js::trim_str(body.get("ide"));
+        let res = blocking(move || Ok(open_ide_window(&preferred))).await?;
+        return Ok(Some(ApiResponse::ok(res)));
     }
 
     if method == "GET" && path == "/api/git/status" {
@@ -2376,4 +2466,28 @@ fn apply_default_settings_to_task(task: &mut Value, s: &crate::state::AppSetting
         o.insert("effort".into(), json!(def_effort));
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::ide_candidates;
+
+    #[test]
+    fn ide_candidates_defaults_and_deduplicates_preferred() {
+        let def = ide_candidates("");
+        assert_eq!(
+            def,
+            vec!["Antigravity IDE", "Antigravity", "Cursor", "Claude", "Visual Studio Code"]
+        );
+
+        let cursor_first = ide_candidates("  cursor ");
+        assert_eq!(cursor_first[0], "cursor");
+        assert_eq!(cursor_first.len(), 5);
+        assert!(cursor_first.iter().filter(|c| c.eq_ignore_ascii_case("cursor")).count() == 1);
+
+        let custom = ide_candidates("Zed");
+        assert_eq!(custom[0], "Zed");
+        assert_eq!(custom.len(), 6);
+    }
+}
+
 
